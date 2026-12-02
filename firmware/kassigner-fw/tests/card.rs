@@ -741,9 +741,10 @@ fn the_descriptors_are_listed() {
 
 /// **A group's addresses, listed apart from every other text file.**
 /// `MSnnnn.TXT` holding a multisig address on Kaspa's main network, a line
-/// end after it or not, and one sealed as text: listed. A single key's
-/// address, one on another network, a note, and a multisig address under
-/// another name: not.
+/// end after it or not, one sealed as text, and a key's address, which a
+/// group of one key has as rusty-kaspa's wallet makes it: listed. An ECDSA
+/// key's address, one on another network, a note, and a multisig address
+/// under another name: not.
 #[test]
 fn the_multisig_addresses_are_listed() {
     use kassigner_crypto::container::{seal, SealKdf};
@@ -770,6 +771,8 @@ fn the_multisig_addresses_are_listed() {
     .unwrap();
     let single = address(Prefix::Mainnet, Version::PubKey);
     let testnet = address(Prefix::Testnet, Version::ScriptHash);
+    let mut ecdsa = [0u8; MAX_ADDRESS_LEN];
+    let e = encode(Prefix::Mainnet, Version::PubKeyEcdsa, &[7; 33], &mut ecdsa).unwrap();
 
     let mut c = formatted();
     for (name, bytes) in [
@@ -779,6 +782,7 @@ fn the_multisig_addresses_are_listed() {
         (b"MS0004  TXT", &single[..]),
         (b"MS0005  TXT", &testnet[..]),
         (b"MS0006  TXT", b"hello"),
+        (b"MS0007  TXT", &ecdsa[..e]),
         (b"AD0001  TXT", &group[..]),
     ] {
         let info = mount_fat32(&mut c).unwrap();
@@ -794,10 +798,15 @@ fn the_multisig_addresses_are_listed() {
     };
     assert_eq!(
         card::run(Job::ListAddresses, Kind::SdV2High, &mut c, &mut ask),
-        Outcome::Listed { count: 3, extra: 0 }
+        Outcome::Listed { count: 4, extra: 0 }
     );
     assert_eq!(
-        ask.names[..3],
-        [*b"MS0001  TXT", *b"MS0002  TXT", *b"MS0003  TXT"]
+        ask.names[..4],
+        [
+            *b"MS0001  TXT",
+            *b"MS0002  TXT",
+            *b"MS0003  TXT",
+            *b"MS0004  TXT"
+        ]
     );
 }

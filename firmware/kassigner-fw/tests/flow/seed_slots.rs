@@ -502,8 +502,8 @@ fn camera_samples_for(bits: u32) -> u8 {
     bits.div_ceil(512 / kassigner_fw::limits::CAMERA_BYTES_PER_BIT) as u8
 }
 
-/// A seed is made from the unit's sources, its words shown, and stored;
-/// LATER on BACKUP CHECK leaves it with no backup.
+/// A seed is made from the unit's sources, its words shown, its passphrase
+/// asked, and stored; LATER on BACKUP CHECK leaves it with no backup.
 #[test]
 fn a_seed_is_generated_from_every_source_then_stored() {
     let mut m = Memory::new();
@@ -563,11 +563,79 @@ fn a_seed_is_generated_from_every_source_then_stored() {
     }
     assert_eq!(f.state(), State::BackupAsk { by: Check::Words });
     f.touch(answer(dialog::Target::Accept));
+    // Its passphrase next, as a dice seed's: nothing stored until then.
+    assert_eq!(f.state(), State::Passphrase { page: 0 });
+    assert_eq!(f.seed_count(), 0);
+    f.step(no_passphrase(), &mut Live);
     assert_eq!(f.seed_count(), 1);
     opened(&mut f);
     assert_eq!(f.state(), State::Seeds { page: 0 });
     assert!(f.fingerprint().is_some());
+    assert!(!f.seed(0).expect("the seed").passphrase, "none was typed");
     assert!(!in_use_backed(&f), "LATER: no backup yet");
+}
+
+/// New Seed up to BACKUP CHECK answered LATER: the passphrase keyboard is
+/// up and the seed waits, unstored.
+fn new_seed_at_its_passphrase(f: &mut Flow<'_, 2>) {
+    assert_eq!(new_seed(f, &mut Live), Some(Command::SamplesOn));
+    for salt in 0..camera_samples_for(kassigner_fw::limits::SEED_MIN_BITS) {
+        let s = camera_sample(salt);
+        f.step(Event::CameraSample(&s), &mut Live);
+    }
+    for i in 0..12u8 {
+        assert_eq!(f.state(), State::ShowWords { pos: i });
+        f.step(on_choice(0), &mut Live);
+    }
+    assert_eq!(f.state(), State::BackupAsk { by: Check::Words });
+    f.touch(answer(dialog::Target::Accept));
+    assert_eq!(f.state(), State::Passphrase { page: 0 });
+    assert_eq!(f.seed_count(), 0);
+}
+
+/// New Seed's passphrase is typed twice, as every seed's: a mismatch starts
+/// both again and stores nothing; the same twice stores the seed with it.
+/// The backup mark follows the words, not the passphrase.
+#[test]
+fn a_new_seed_takes_a_passphrase_typed_twice() {
+    let mut m = Memory::new();
+    let mut f: Flow<'_, 2> = booted(&mut m, &[Source::Camera]);
+    new_seed_at_its_passphrase(&mut f);
+
+    // Two different lines: asked again from the start, nothing stored.
+    type_on(&mut f, b"one");
+    press(&mut f, keyboard::Key::Ok);
+    assert!(matches!(f.state(), State::PassphraseAgain { .. }));
+    type_on(&mut f, b"two");
+    press(&mut f, keyboard::Key::Ok);
+    assert!(matches!(f.state(), State::Passphrase { .. }));
+    assert_eq!(f.typed().0, "");
+    assert_eq!(f.seed_count(), 0);
+
+    // The same twice: stored with it.
+    type_on(&mut f, b"one");
+    press(&mut f, keyboard::Key::Ok);
+    type_on(&mut f, b"one");
+    press(&mut f, keyboard::Key::Ok);
+    assert_eq!(f.seed_count(), 1);
+    opened(&mut f);
+    let seed = f.seed(0).expect("the seed");
+    assert!(seed.passphrase, "stored with its passphrase");
+    assert!(!seed.backed, "LATER: a passphrase is not a backup");
+}
+
+/// Back on New Seed's passphrase drops the seed, as on any seed's: nothing
+/// is stored and nothing waits.
+#[test]
+fn back_on_a_new_seeds_passphrase_drops_it() {
+    let mut m = Memory::new();
+    let mut f: Flow<'_, 2> = booted(&mut m, &[Source::Camera]);
+    new_seed_at_its_passphrase(&mut f);
+    type_on(&mut f, b"x");
+    f.step(back_button(), &mut Live);
+    assert_eq!(f.state(), State::Home);
+    assert_eq!(f.seed_count(), 0);
+    assert_eq!(f.typed().0, "");
 }
 
 /// A dead generator refuses the seed at the last step; nothing is stored.

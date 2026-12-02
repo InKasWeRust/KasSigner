@@ -181,7 +181,8 @@ From `firmware/kassigner-signer`, with the unit on USB:
 | Unit | Build, flash and open the console | With bench logging |
 | --- | --- | --- |
 | M5Stack CoreS3 | `cargo +esp195 m5` | `cargo +esp195 m5-diag` |
-| Waveshare ESP32-S3-Touch-LCD-2 | `cargo +esp195 ws` | `cargo +esp195 ws-diag` |
+| Waveshare ESP32-S3-Touch-LCD-2, autofocus camera | `cargo +esp195 ws-af` | `cargo +esp195 ws-af-diag` |
+| Waveshare ESP32-S3-Touch-LCD-2, fixed-focus camera | `cargo +esp195 ws-ff` | `cargo +esp195 ws-ff-diag` |
 | Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5 | `cargo +esp195 p4` | `cargo +esp195 p4-diag` |
 
 The hardware tests: `cargo +esp195 m5-hwtest` or `cargo +esp195 ws-hwtest` from

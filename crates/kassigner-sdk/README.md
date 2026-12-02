@@ -60,7 +60,8 @@ the same names in each language's own style: `readImport` in JavaScript,
 Each release carries the browser package and the bindings already built, in
 `kassigner-sdk-<version>-web.tar.gz` and
 `kassigner-sdk-<version>-bindings.tar.gz`, both in the release's signed
-`SHA256SUMS`.
+`SHA256SUMS`. Nothing of the SDK is on crates.io, npm or any other package
+registry: a package under the KasSigner name anywhere else is not ours.
 
 ## A first round trip, in JavaScript
 

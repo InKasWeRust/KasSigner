@@ -615,8 +615,10 @@ pub fn list_groups<D: BlockDevice>(
 }
 
 /// The multisig addresses, into `names`: files of `pattern`'s two letters
-/// and extension (`MSnnnn.TXT`) holding a multisig (script-hash) address on
-/// Kaspa's main network, or sealed as text and checked when opened.
+/// and extension (`MSnnnn.TXT`) holding a multisig group's address on
+/// Kaspa's main network (a script's hash, or a group of one key's key,
+/// [`crate::checks::group_address_version`]), or sealed as text and checked
+/// when opened.
 ///
 /// # Errors
 ///
@@ -626,14 +628,14 @@ pub fn list_addresses<D: BlockDevice>(
     pattern: &[u8; 11],
     names: &mut [[u8; 11]],
 ) -> Result<(usize, u16), Error> {
-    use kassigner_kaspa::address::{Prefix, Version};
+    use kassigner_kaspa::address::Prefix;
 
     // The shared rule for a network's address, as when the file opens.
     named_text(dev, pattern, names, |text| {
         let mut payload = [0u8; 33];
         matches!(
             crate::checks::decode_expecting(Prefix::Mainnet, text.trim_ascii(), &mut payload),
-            Ok((Version::ScriptHash, _))
+            Ok((v, _)) if crate::checks::group_address_version(v)
         )
     })
 }

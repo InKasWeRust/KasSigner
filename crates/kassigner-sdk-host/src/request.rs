@@ -58,6 +58,12 @@ enum Spent {
         chain: u32,
         index: u32,
     },
+    OneOfOne {
+        group: Box<watch::Group>,
+        cosigner: u32,
+        chain: u32,
+        index: u32,
+    },
     Kcc3 {
         address: watch::Kcc3Address,
         hint: Option<(u32, u32)>,
@@ -431,7 +437,8 @@ impl RequestBuilder {
         ));
     }
 
-    /// Spend `coin`, of a `45'` group's `cosigner`/`chain`/`index`.
+    /// Spend `coin`, of a `45'` group's `cosigner`/`chain`/`index`: its
+    /// script's hash, or for a group of one key that key.
     pub fn spend_group(
         &mut self,
         group: &Group,
@@ -443,6 +450,29 @@ impl RequestBuilder {
         self.coins.push((
             *coin,
             Spent::Group {
+                group: Box::new(*group.inner()),
+                cosigner,
+                chain,
+                index,
+            },
+        ));
+    }
+
+    /// Spend `coin`, of a group of one key's 1-of-1 script address at
+    /// `cosigner`/`chain`/`index` ([`Group::one_of_one_address`]), the
+    /// address releases v1.0.6 to v1.1.1 gave that place. A group of more
+    /// keys is refused when the request is built.
+    pub fn spend_group_one_of_one(
+        &mut self,
+        group: &Group,
+        cosigner: u32,
+        chain: u32,
+        index: u32,
+        coin: &Coin,
+    ) {
+        self.coins.push((
+            *coin,
+            Spent::OneOfOne {
                 group: Box::new(*group.inner()),
                 cosigner,
                 chain,
@@ -611,9 +641,10 @@ impl RequestBuilder {
         index: u32,
     ) -> Result<(), Fault> {
         let group = *group.inner();
-        let script = watch::group_script(&group, cosigner, chain, index).map_err(Fault::of)?;
+        let (script, len) =
+            watch::group_script(&group, cosigner, chain, index).map_err(Fault::of)?;
         self.sweep = Some((
-            script.to_vec(),
+            script[..len].to_vec(),
             ChangeTo::Group {
                 group: Box::new(group),
                 cosigner,
@@ -868,6 +899,17 @@ impl RequestBuilder {
                         chain,
                         index,
                     } => Source::Group {
+                        group,
+                        cosigner: *cosigner,
+                        chain: *chain,
+                        index: *index,
+                    },
+                    Spent::OneOfOne {
+                        group,
+                        cosigner,
+                        chain,
+                        index,
+                    } => Source::OneOfOne {
                         group,
                         cosigner: *cosigner,
                         chain: *chain,

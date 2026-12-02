@@ -101,7 +101,8 @@ impl Group {
         Ok(self.inner.redeem(cosigner, chain, index)?)
     }
 
-    /// The locking script at `cosigner`/`chain`/`index`.
+    /// The locking script at `cosigner`/`chain`/`index`: its script's hash,
+    /// or for a group of one key that key.
     pub fn script(&self, cosigner: u32, chain: u32, index: u32) -> Result<Vec<u8>, Fault> {
         Ok(self.inner.script(cosigner, chain, index)?)
     }
@@ -109,6 +110,27 @@ impl Group {
     /// The mainnet address at `cosigner`/`chain`/`index`.
     pub fn address(&self, cosigner: u32, chain: u32, index: u32) -> Result<String, Fault> {
         Ok(self.inner.address(cosigner, chain, index)?)
+    }
+
+    /// Whether the group's addresses pay a key rather than a script: a group
+    /// of one key.
+    #[wasm_bindgen(getter, js_name = paysAKey)]
+    pub fn pays_a_key(&self) -> bool {
+        self.inner.pays_a_key()
+    }
+
+    /// For a group of one key, the mainnet address of its 1-of-1 script at
+    /// `cosigner`/`chain`/`index`: the address releases v1.0.6 to v1.1.1
+    /// gave that place, where coins may still sit (spent with
+    /// `spendGroupOneOfOne`). Throws for a group of more keys.
+    #[wasm_bindgen(js_name = oneOfOneAddress)]
+    pub fn one_of_one_address(
+        &self,
+        cosigner: u32,
+        chain: u32,
+        index: u32,
+    ) -> Result<String, Fault> {
+        Ok(self.inner.one_of_one_address(cosigner, chain, index)?)
     }
 }
 

@@ -23,7 +23,8 @@
 //! An address derives every key at the same cosigner index, chain and index,
 //! and the redeem script takes them in the group's order, not sorted again:
 //! [`address_keys`] (upstream: `WalletDerivationManager::derive_public_key`,
-//! `create_multisig_address`).
+//! `create_multisig_address`). A group of one key has no script: its address
+//! pays that key, as upstream's `create_address` makes it ([`payee`]).
 //!
 //! As upstream, the sort refuses nothing (an empty group, a repeated key),
 //! and the builder only an empty key set and a threshold above the count: a
@@ -49,7 +50,11 @@ pub enum MultisigError {
     Derivation(Bip32Error),
 }
 
+use crate::address::Version;
 use crate::bip32_public::{Bip32Error, ChildNumber, ExtendedPublicKey};
+use crate::script::{
+    pay_to_pubkey, pay_to_script_hash, redeem_hash, PAY_TO_PUBKEY_LEN, PAY_TO_SCRIPT_HASH_LEN,
+};
 
 /// Sort key strings into cosigner order in place: index `i` is then cosigner
 /// `i`. Bytes compared, as upstream's `sort_unstable`; an insertion sort, as
@@ -197,4 +202,66 @@ pub fn redeem_script(m: usize, keys: &[[u8; 32]], out: &mut [u8]) -> Result<usiz
     w += write_number(n, &mut out[w..]);
     out[w] = 0xae; // OP_CHECKMULTISIG
     Ok(w + 1)
+}
+
+/// What one address of a group pays, as upstream's wallet decides it
+/// (`create_address`, `wallet/core/src/derivation.rs`): with two keys or
+/// more, the hash of their [`redeem_script`]; with one key, that key itself,
+/// with no script, whatever the threshold. So upstream's multisig account of
+/// one key shows pay-to-public-key addresses on its `45'` branch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Payee {
+    /// One key: pay-to-public-key, the x-only key.
+    Key([u8; 32]),
+    /// Two keys or more: pay-to-script-hash, the redeem script's hash.
+    ScriptHash([u8; 32]),
+}
+
+impl Payee {
+    /// The address's version.
+    pub const fn version(&self) -> Version {
+        match self {
+            Payee::Key(_) => Version::PubKey,
+            Payee::ScriptHash(_) => Version::ScriptHash,
+        }
+    }
+
+    /// The address's payload: the key, or the script's hash.
+    pub const fn payload(&self) -> &[u8; 32] {
+        match self {
+            Payee::Key(k) | Payee::ScriptHash(k) => k,
+        }
+    }
+
+    /// The locking script, into the front of `out`; returns its length,
+    /// [`PAY_TO_PUBKEY_LEN`] or [`PAY_TO_SCRIPT_HASH_LEN`].
+    pub fn script(&self, out: &mut [u8; PAY_TO_SCRIPT_HASH_LEN]) -> usize {
+        match self {
+            Payee::Key(k) => {
+                out[..PAY_TO_PUBKEY_LEN].copy_from_slice(&pay_to_pubkey(k));
+                PAY_TO_PUBKEY_LEN
+            }
+            Payee::ScriptHash(h) => {
+                *out = pay_to_script_hash(h);
+                PAY_TO_SCRIPT_HASH_LEN
+            }
+        }
+    }
+}
+
+/// The [`Payee`] of one address, its keys in cosigner order as
+/// [`address_keys`] writes them.
+///
+/// # Errors
+///
+/// What [`check_threshold`] refuses; `BufferTooSmall` past [`MAX_KEYS`]
+/// keys, a script no engine checks.
+pub fn payee(m: usize, keys: &[[u8; 32]]) -> Result<Payee, MultisigError> {
+    check_threshold(m, keys.len())?;
+    if let [key] = keys {
+        return Ok(Payee::Key(*key));
+    }
+    let mut script = [0u8; redeem_script_len(MAX_KEYS, MAX_KEYS)];
+    let n = redeem_script(m, keys, &mut script)?;
+    Ok(Payee::ScriptHash(redeem_hash(&script[..n])))
 }

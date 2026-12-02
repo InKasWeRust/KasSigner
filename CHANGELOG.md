@@ -25,6 +25,34 @@ Every notable change to KasSigner is recorded here. The format follows
 The history of v1.0.0 to v1.0.7 is on the
 [`v1.0.x` branch](https://github.com/InKasWeRust/KasSigner/blob/v1.0.x/CHANGELOG.md).
 
+## [1.1.2]: 2026-12-02
+
+### Changed
+
+- **A multisig group of one key pays its key**, as rusty-kaspa's wallet makes
+  the address: a `kaspa:q…` address at the group's `45'` places. v1.0.6 to
+  v1.1.1 gave it the address of a 1-of-1 script (`kaspa:p…`), which no other
+  wallet finds. Coins at those old addresses are still signed, and the SDK
+  and the test tool still find and spend them. Groups of two keys or more are
+  unchanged.
+
+- **The Waveshare S3 firmware comes for each of its two camera modules**:
+  `waveshare-ff` for the fixed-focus module and `waveshare-af` for the
+  autofocus one, which is mounted rotated. v1.1.0 and v1.1.1 had one
+  `waveshare` file, made for the autofocus module: a unit with the
+  fixed-focus module showed its camera picture upside down and mirrored,
+  and still read QR codes. The `waveshare` files are gone; `waveshare-af`
+  is what they were. A build with `--features waveshare` alone is refused.
+
+- **New Seed asks for a passphrase**, as Dice Seed and a loaded seed do:
+  after the words and BACKUP CHECK, typed twice, or OK on an empty line for
+  none. v1.1.0 and v1.1.1 stored a new seed with no passphrase. A BIP85
+  child is still stored with none. A passphrase is not a backup: the seed is
+  marked as backed up by its words only.
+
+Also: the multisig group rules are checked against vectors made by
+rusty-kaspa 2.1.0's own wallet.
+
 ## [1.1.1]: 2026-11-24
 
 ### Changed
@@ -137,5 +165,6 @@ wallet can use.
   which ended in v1.0.5, are not recognised: move their funds with an earlier
   release first.
 
+[1.1.2]: https://github.com/InKasWeRust/KasSigner/releases/tag/v1.1.2
 [1.1.1]: https://github.com/InKasWeRust/KasSigner/releases/tag/v1.1.1
 [1.1.0]: https://github.com/InKasWeRust/KasSigner/releases/tag/v1.1.0

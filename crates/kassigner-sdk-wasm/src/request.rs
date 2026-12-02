@@ -53,6 +53,23 @@ impl RequestBuilder {
             .spend_group(group.inner(), cosigner, chain, index, coin.inner());
     }
 
+    /// Spend `coin`, of a group of one key's 1-of-1 script address at
+    /// `cosigner`/`chain`/`index` (`Group.oneOfOneAddress`), the address
+    /// releases v1.0.6 to v1.1.1 gave that place. A group of more keys is
+    /// refused when the request is built.
+    #[wasm_bindgen(js_name = spendGroupOneOfOne)]
+    pub fn spend_group_one_of_one(
+        &mut self,
+        group: &Group,
+        cosigner: u32,
+        chain: u32,
+        index: u32,
+        coin: &Coin,
+    ) {
+        self.inner
+            .spend_group_one_of_one(group.inner(), cosigner, chain, index, coin.inner());
+    }
+
     /// Spend `coin`, of a `22'` address, with its `chain`/`index` below the
     /// `22'` account when the app knows it (both or neither).
     #[wasm_bindgen(js_name = spendKcc3)]

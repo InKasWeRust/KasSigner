@@ -123,7 +123,7 @@ and signs mainnet only.
 | Board | Screen | Power | Camera |
 | --- | --- | --- | --- |
 | M5Stack CoreS3 | 320×240 | Battery | Built in |
-| Waveshare ESP32-S3-Touch-LCD-2 | 320×240 | USB | An OV5640 module you add |
+| Waveshare ESP32-S3-Touch-LCD-2 | 320×240 | USB | An OV5640 module you add, fixed focus or autofocus |
 | Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5, chip revision 1.3 only | 480×320 | Battery | Built in |
 
 ESP32 chips, made by Espressif, run millions of everyday devices. These three
@@ -175,6 +175,13 @@ server. It holds no seed and can never reach the key crate.
 | Rust | [`kassigner-sdk`](crates/kassigner-sdk/README.md#packages), [`kassigner-sdk-host`](crates/kassigner-sdk/README.md#packages) |
 | JavaScript, TypeScript | [`kassigner-sdk-wasm`](crates/kassigner-sdk/README.md#packages) |
 | Swift, Kotlin, Python | [`kassigner-sdk-ffi`](crates/kassigner-sdk/README.md#packages) |
+
+The SDK is not on crates.io, npm or any other package registry. The only
+official packages are this repository and the two archives on each
+[release](https://github.com/InKasWeRust/KasSigner/releases) page,
+`kassigner-sdk-<version>-web.tar.gz` and
+`kassigner-sdk-<version>-bindings.tar.gz`, whose hashes are in the signed
+`SHA256SUMS`. A package under the KasSigner name anywhere else is not ours.
 
 [**KaChat**](https://home.kachat.app/), on iPhone, iPad, Android and in the
 browser, works with KasSigner: the Cold Storage of its wallet, where KaPay now

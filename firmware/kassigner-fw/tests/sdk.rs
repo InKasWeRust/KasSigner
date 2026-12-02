@@ -844,7 +844,8 @@ fn a_sweep_to_the_wallets_own_address_is_marked() {
         );
     }
 
-    let gathered = kassigner_sdk::watch::group_script(&g, 0, CHANGE, 7).unwrap();
+    let (gathered, len) = kassigner_sdk::watch::group_script(&g, 0, CHANGE, 7).unwrap();
+    let gathered = &gathered[..len];
     let (_, bytes) = request(
         &[Coin {
             outpoint: outpoint(3),
@@ -858,7 +859,7 @@ fn a_sweep_to_the_wallets_own_address_is_marked() {
             },
         }],
         Payment::Sweep {
-            to: &gathered,
+            to: gathered,
             own: Change::Group {
                 group: &g,
                 cosigner: 0,
@@ -1025,6 +1026,143 @@ fn a_group_spend_goes_through_two_cosigners() {
             present: 2,
             required: 2
         })
+    );
+}
+
+/// A group of one key pays that key, as rusty-kaspa's wallet makes its
+/// addresses: the coin's script and the change are pay-to-public-key at the
+/// group's `45'` places, the request carries the `45'` hint, the unit finds
+/// its key by it and signs, and the app finishes a one-signature spend. A
+/// coin at the 1-of-1 script's address that releases v1.0.6 to v1.1.1 gave
+/// is still spent, with that script, and the unit still signs it; for a
+/// group of more keys such a coin is refused.
+#[test]
+fn a_group_of_one_key_spends_as_its_key() {
+    use kassigner_kaspa::multisig::{redeem_script, redeem_script_len};
+    use kassigner_kaspa::script::{pay_to_pubkey, pay_to_script_hash, redeem_hash};
+    use kassigner_protocol::group::GroupError;
+    use kassigner_sdk::watch::WatchError;
+
+    let one = Group::from_descriptor(&format!("multi_hd45(1,{ABANDON12_KPUB45})")).unwrap();
+    let abandon = wallet(ABANDON12);
+    let key = |chain, index| {
+        abandon
+            .signing_key(Path::Multisig {
+                cosigner: 0,
+                chain,
+                index,
+            })
+            .unwrap()
+            .x_only()
+    };
+    let pay_to = account().script(RECEIVE, 1).unwrap();
+    let pays = [Pay {
+        script: &pay_to,
+        value: KAS,
+        own: None,
+    }];
+    fn outputs<'a>(pays: &'a [Pay<'a>], group: &'a Group) -> Payment<'a> {
+        Payment::Outputs {
+            outputs: pays,
+            change: Change::Group {
+                group,
+                cosigner: 0,
+                chain: CHANGE,
+                index: 1,
+            },
+        }
+    }
+    let coin = |source| Coin {
+        outpoint: outpoint(5),
+        amount: 4 * KAS,
+        covenant_id: None,
+        source,
+    };
+
+    // The coin and the change pay keys; the hints travel.
+    let (r, bytes) = request(
+        &[coin(Source::Group {
+            group: &one,
+            cosigner: 0,
+            chain: RECEIVE,
+            index: 2,
+        })],
+        outputs(&pays, &one),
+    )
+    .expect("built");
+    assert_eq!(r.signatures, 1);
+    let k = kspt::parse(&bytes, &P).unwrap();
+    let input = k.inputs().next().unwrap();
+    assert_eq!(input.spk, &pay_to_pubkey(&key(0, 2))[..]);
+    assert!(input.redeem.is_empty(), "no script for one key");
+    assert_eq!(input.sig_op_count, 1);
+    let change = k.outputs().nth(1).unwrap();
+    assert_eq!(change.spk, &pay_to_pubkey(&key(1, 1))[..]);
+    let recs = records(&bytes);
+    assert!(recs.contains(&Record::InputHint(Hint {
+        index: 0,
+        cosigner: 0,
+        chain: 0,
+        addr_index: 2
+    })));
+    assert!(recs.contains(&Record::OutputHint(Hint {
+        index: 1,
+        cosigner: 0,
+        chain: 1,
+        addr_index: 1
+    })));
+    let (plan, reply, verified) = unit_signs(&bytes, &abandon);
+    assert_eq!((plan.signatures, plan.group), (1, None));
+    assert_eq!(verified, 1);
+    let f = app_finalizes(&bytes, &reply).expect("finished");
+    assert_eq!(
+        f.scripts[0].len(),
+        unlock::SIGNATURE_PUSH_LEN,
+        "one signature"
+    );
+
+    // A coin at the old 1-of-1 address: its script, and the unit signs it.
+    let (r, bytes) = request(
+        &[coin(Source::OneOfOne {
+            group: &one,
+            cosigner: 0,
+            chain: RECEIVE,
+            index: 2,
+        })],
+        outputs(&pays, &one),
+    )
+    .expect("built");
+    assert_eq!(r.signatures, 1);
+    let mut redeem = [0u8; redeem_script_len(1, 1)];
+    let len = redeem_script(1, &[key(0, 2)], &mut redeem).unwrap();
+    let k = kspt::parse(&bytes, &P).unwrap();
+    let input = k.inputs().next().unwrap();
+    assert_eq!(input.redeem, &redeem[..len]);
+    assert_eq!(
+        input.spk,
+        &pay_to_script_hash(&redeem_hash(&redeem[..len]))[..]
+    );
+    let (plan, reply, verified) = unit_signs(&bytes, &abandon);
+    assert_eq!((plan.signatures, plan.group), (1, Some((1, 1))));
+    assert_eq!(verified, 1);
+    app_finalizes(&bytes, &reply).expect("finished");
+
+    // A group of more keys has no such address.
+    let g = group();
+    assert_eq!(
+        request(
+            &[coin(Source::OneOfOne {
+                group: &g,
+                cosigner: 0,
+                chain: RECEIVE,
+                index: 2,
+            })],
+            outputs(&pays, &g),
+        )
+        .err(),
+        Some(RequestError::Watch(WatchError::Group(
+            GroupError::NotOneKey
+        )))
     );
 }
 

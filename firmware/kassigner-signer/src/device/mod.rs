@@ -170,10 +170,10 @@ macro_rules! out {
     };
 }
 
-/// [`out!`] in a `diag` build only (`m5-diag`, `ws-diag`, `p4-diag`):
-/// measurements and what the user is doing, screen by screen, kpubs and
-/// codes read, which a shipping build never says. A branch on a
-/// constant, so the arguments count as used and the text is dropped.
+/// [`out!`] in a `diag` build only (`m5-diag`, `ws-af-diag`, `ws-ff-diag`,
+/// `p4-diag`): measurements and what the user is doing, screen by screen,
+/// kpubs and codes read, which a shipping build never says. A branch on
+/// a constant, so the arguments count as used and the text is dropped.
 macro_rules! diag {
     ($($t:tt)*) => {
         if cfg!(feature = "diag") {

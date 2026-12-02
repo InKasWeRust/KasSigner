@@ -368,12 +368,13 @@ jobs:
 
   s3:
     name: the ${{ matrix.board }} signer, built as the release builds it
-    # The two S3 units, each its own build: they share a target and differ
-    # by feature, and one failing does not stop the other.
+    # The S3 units, each its own build: they share a target and differ by
+    # feature, and one failing does not stop the other. The Waveshare is
+    # built once for each of its two camera modules.
     strategy:
       fail-fast: false
       matrix:
-        board: [m5stack, waveshare]
+        board: [m5stack, waveshare-ff, waveshare-af]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:

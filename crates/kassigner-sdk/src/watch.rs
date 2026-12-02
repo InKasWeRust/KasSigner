@@ -10,7 +10,10 @@
 //! - An [`Account`], a `44'` kpub: receive and change chains of
 //!   pay-to-public-key addresses.
 //! - A [`Group`], a `45'` multisig: the same chains under each cosigner index,
-//!   paying to its redeem script's hash.
+//!   paying to its redeem script's hash; a group of one key pays that key, as
+//!   rusty-kaspa's wallet makes its addresses. The 1-of-1 script's address,
+//!   the one releases v1.0.6 to v1.1.1 gave a group of one key, is kept to
+//!   find and spend coins sent there ([`group_one_of_one_address`]).
 //! - A [`Kcc3Address`], a `22'` address held as text. Under KCC-3 a leaked kpub
 //!   exposes every key, so a unit exports none, and the address is spent whole.
 //!
@@ -161,8 +164,9 @@ impl Account {
 
 // ── A 45' group ─────────────────────────────────────────────────────────────
 
-/// The locking script of a group's `cosigner`/`chain`/`index`: its redeem
-/// script's hash.
+/// The locking script of a group's `cosigner`/`chain`/`index`, in the front
+/// of the array, and its length: its redeem script's hash, or for a group of
+/// one key that key ([`Group::script`]).
 ///
 /// # Errors
 ///
@@ -172,7 +176,28 @@ pub fn group_script(
     cosigner: u32,
     chain: u32,
     index: u32,
+) -> Result<([u8; PAY_TO_SCRIPT_HASH_LEN], usize), WatchError> {
+    let mut script = [0u8; PAY_TO_SCRIPT_HASH_LEN];
+    let n = group.script(cosigner, chain, index, &mut script)?;
+    Ok((script, n))
+}
+
+/// The locking script of a group of one key's 1-of-1 script at
+/// `cosigner`/`chain`/`index`: the script's hash, the address releases
+/// v1.0.6 to v1.1.1 gave that place.
+///
+/// # Errors
+///
+/// `Group(NotOneKey)` for a group of more keys; as [`group_script`].
+pub fn group_one_of_one_script(
+    group: &Group,
+    cosigner: u32,
+    chain: u32,
+    index: u32,
 ) -> Result<[u8; PAY_TO_SCRIPT_HASH_LEN], WatchError> {
+    if !group.pays_a_key() {
+        return Err(WatchError::Group(GroupError::NotOneKey));
+    }
     let mut redeem = [0u8; MAX_REDEEM];
     let n = group.redeem(cosigner, chain, index, &mut redeem)?;
     Ok(pay_to_script_hash(&redeem_hash(&redeem[..n])))
@@ -194,6 +219,30 @@ pub fn group_address(
 ) -> Result<usize, WatchError> {
     group
         .address(Network::Mainnet, cosigner, chain, index, out)
+        .map_err(|e| match e {
+            GroupError::BufferTooSmall => WatchError::BufferTooSmall,
+            other => WatchError::Group(other),
+        })
+}
+
+/// The mainnet address of a group of one key's 1-of-1 script at
+/// `cosigner`/`chain`/`index`, as text into `out`: its length. Releases
+/// v1.0.6 to v1.1.1 gave that place this address; coins there are spent as
+/// [`crate::request::Source::OneOfOne`].
+///
+/// # Errors
+///
+/// As [`group_one_of_one_script`]; `BufferTooSmall` for a short `out`
+/// ([`MAX_ADDRESS_LEN`] always fits).
+pub fn group_one_of_one_address(
+    group: &Group,
+    cosigner: u32,
+    chain: u32,
+    index: u32,
+    out: &mut [u8],
+) -> Result<usize, WatchError> {
+    group
+        .one_of_one_address(Network::Mainnet, cosigner, chain, index, out)
         .map_err(|e| match e {
             GroupError::BufferTooSmall => WatchError::BufferTooSmall,
             other => WatchError::Group(other),

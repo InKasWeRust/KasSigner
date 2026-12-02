@@ -45,7 +45,14 @@ pub(super) fn bring_up(
     unit::Failed<impl Display>,
 > {
     use kassigner_hal_esp32s3::waveshare::sensor;
-    let (u, c) = unit::bring_up(p, sensor::Module::AutoFocus, heap)?;
+    // The camera module this build is for (`main.rs` refuses a Waveshare
+    // build naming none, or both): the autofocus one is mounted rotated.
+    let module = if cfg!(feature = "waveshare-af") {
+        sensor::Module::AutoFocus
+    } else {
+        sensor::Module::FixedFocus
+    };
+    let (u, c) = unit::bring_up(p, module, heap)?;
     out!(
         "sensor product id {:04X}, expected {:04X}",
         c.sensor_id,

@@ -50,3 +50,10 @@ pub fn decode_expecting(
     }
     Ok((version, len))
 }
+
+/// Whether an address of `version` can be a multisig group's: a script's
+/// hash, or for a group of one key that key, as rusty-kaspa's wallet makes
+/// the address (`create_address`). An ECDSA key's never is.
+pub const fn group_address_version(version: Version) -> bool {
+    matches!(version, Version::ScriptHash | Version::PubKey)
+}

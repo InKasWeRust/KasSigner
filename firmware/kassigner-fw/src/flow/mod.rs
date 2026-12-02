@@ -373,7 +373,8 @@ enum AfterWords {
     Passphrase,
     /// A BIP85 child: stored with no passphrase.
     Store,
-    /// New Seed's: stored with no passphrase.
+    /// New Seed's: its passphrase, then stored, as a dice seed; Back from
+    /// its words goes to Seed Tools, not to the dice.
     NewSeed,
     /// Show Seed Words: the seed in use's words, read from its slot, then
     /// back to Seed Backup.

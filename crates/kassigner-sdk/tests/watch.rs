@@ -9,12 +9,14 @@
 
 use kassigner_kaspa::address::{decode, encode, Version, MAX_ADDRESS_LEN};
 use kassigner_kaspa::kat::MULTISIG_45;
-use kassigner_kaspa::script::{pay_to_pubkey, pay_to_script_hash};
+use kassigner_kaspa::script::{
+    pay_to_pubkey, pay_to_script_hash, redeem_hash, PAY_TO_PUBKEY_LEN, PAY_TO_SCRIPT_HASH_LEN,
+};
 use kassigner_protocol::kpub;
 use kassigner_sdk::request::script_of_address;
 use kassigner_sdk::watch::{
-    address_of_script, group_address, group_script, Account, Group, Kcc3Address, WatchError,
-    CHANGE, RECEIVE,
+    address_of_script, group_address, group_one_of_one_address, group_one_of_one_script,
+    group_script, Account, Group, Kcc3Address, WatchError, CHANGE, MAX_REDEEM, RECEIVE,
 };
 use kassigner_sdk::Network;
 
@@ -89,7 +91,7 @@ fn a_group_derives_the_go_wallets_address() {
             MULTISIG_45.chain,
             MULTISIG_45.index
         ),
-        Ok(pay_to_script_hash(&hash))
+        Ok((pay_to_script_hash(&hash), PAY_TO_SCRIPT_HASH_LEN))
     );
     assert!(matches!(
         group_script(&group, 0x8000_0000, 0, 0),
@@ -103,6 +105,51 @@ fn a_group_derives_the_go_wallets_address() {
         group_address(&group, 0, 0, 0, &mut [0u8; 8]),
         Err(WatchError::BufferTooSmall)
     );
+}
+
+/// A group of one key pays its key, as rusty-kaspa's wallet makes the
+/// address; the 1-of-1 script's address releases v1.0.6 to v1.1.1 gave is
+/// still made, and only for one key.
+#[test]
+fn a_group_of_one_key_pays_its_key() {
+    let one = Group::from_descriptor(&format!("multi_hd45(1,{})", MULTISIG_45.kpubs[0])).unwrap();
+    let mut x = [[0u8; 32]; 1];
+    kassigner_kaspa::multisig::address_keys(one.keys(), 0, 1, 4, &mut x).unwrap();
+    let (script, len) = group_script(&one, 0, 1, 4).unwrap();
+    assert_eq!(len, PAY_TO_PUBKEY_LEN);
+    assert_eq!(script[..len], pay_to_pubkey(&x[0]));
+    let mut out = [0u8; MAX_ADDRESS_LEN];
+    let n = group_address(&one, 0, 1, 4, &mut out).unwrap();
+    let mut want = [0u8; MAX_ADDRESS_LEN];
+    let m = encode(Network::Mainnet, Version::PubKey, &x[0], &mut want).unwrap();
+    assert_eq!(out[..n], want[..m]);
+
+    let mut redeem = [0u8; MAX_REDEEM];
+    let r = one.redeem(0, 1, 4, &mut redeem).unwrap();
+    assert_eq!(
+        group_one_of_one_script(&one, 0, 1, 4),
+        Ok(pay_to_script_hash(&redeem_hash(&redeem[..r])))
+    );
+    let n = group_one_of_one_address(&one, 0, 1, 4, &mut out).unwrap();
+    let m = encode(
+        Network::Mainnet,
+        Version::ScriptHash,
+        &redeem_hash(&redeem[..r]),
+        &mut want,
+    )
+    .unwrap();
+    assert_eq!(out[..n], want[..m]);
+
+    let line = format!("multi_hd45(1,{})", MULTISIG_45.kpubs[..2].join(","));
+    let two = Group::from_descriptor(&line).unwrap();
+    assert_eq!(
+        group_script(&two, 0, 0, 0).unwrap().1,
+        PAY_TO_SCRIPT_HASH_LEN
+    );
+    assert!(matches!(
+        group_one_of_one_address(&two, 0, 0, 0, &mut out),
+        Err(WatchError::Group(_))
+    ));
 }
 
 /// A `22'` address is held as text, with its hash and script.

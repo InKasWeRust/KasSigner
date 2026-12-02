@@ -1,0 +1,455 @@
+{
+  "account_kpubs": [
+    "kpub2JKepGqGb3usUsEfD7JgwbFZav8Nu2z4dBZQ42hg8JUGnCbLUb9phbpZW2TQuk2DmayefGMiVzCK7EL9hPbr2K2vVzSk8SpuUwwqTLq8y14",
+    "kpub2KWW4FkPpbY693iKs1QkHfEx4FnWb1Zjxnj2jJnHgeLdxZ9qTVcw6oFqesB4ESG6kkXuYnBTFbZEB6fxVH8n12pLg2VgwrRnXm27PDKhSJb",
+    "kpub2HsSgXYHwaKBsnGum6TqSMwDxSftigsAo47YMMKBNiGs48fNFdaiVN8H2yrj4yPbNxWtXDfTc7biouRN8bnMtMzydz6ddGko1eK9y5QewD9",
+    "kpub2HgQUMVzkWe8YCDJDEg5zdMAiKnFE3inHgrv7VRUCxKanfXpGnPpSut8MQUHYBcSFKxDhNJKCFJTy6BSdUhXKd1VbrFdFRrJ2thq3ZJfPUU",
+    "kpub2J8u7SorV6VNRyewqNDD6RQ9Y5TGBxfkMeLc97iwqVxbK82o2uHZUZrUNaNWXHyt1M6dAUfQ7JeFbwj6BFahSBdNQwEURUYqJ3eqTHrN21y"
+  ],
+  "account_path": "m/45'/111111'/0'",
+  "groups": [
+    {
+      "members": [
+        0
+      ],
+      "required": 1,
+      "stored_order_kpub": [
+        "kpub2JKepGqGb3usUsEfD7JgwbFZav8Nu2z4dBZQ42hg8JUGnCbLUb9phbpZW2TQuk2DmayefGMiVzCK7EL9hPbr2K2vVzSk8SpuUwwqTLq8y14"
+      ],
+      "wallets": [
+        {
+          "change": [
+            "kaspa:qzghq36yw7anzqjt8dj2t8ynnz3nhcca9rxzm403usy7a2s97mp0c0lm9ya6s",
+            "kaspa:qz8hs5002khvfd9xcm2ltfje6x3fnmpkwz3jht586jewufjpu86v23uw53nq8",
+            "kaspa:qqs5dezea2qnguer9hl2k9gchpazuxxzlyvdhls0jgqpa3szy0xs2yxgtypg9"
+          ],
+          "cosigner_index": 0,
+          "member": 0,
+          "receive": [
+            "kaspa:qpd02v9ld655qskfpggpuljgm00e2ylmdyjwvan24kuqqpw25r39q4xyg3rd5",
+            "kaspa:qrzsngd9nhpdp6fxr2z3427uhsu4rrtnt6npq6xd5wwkdpnqypxuykj6s4zsu",
+            "kaspa:qpy5q5d6mtgeallar2ncg02gfar9fywyx7xx33t6sw6nu54wk78vuednk6r7y"
+          ]
+        }
+      ]
+    },
+    {
+      "members": [
+        3
+      ],
+      "required": 1,
+      "stored_order_kpub": [
+        "kpub2HgQUMVzkWe8YCDJDEg5zdMAiKnFE3inHgrv7VRUCxKanfXpGnPpSut8MQUHYBcSFKxDhNJKCFJTy6BSdUhXKd1VbrFdFRrJ2thq3ZJfPUU"
+      ],
+      "wallets": [
+        {
+          "change": [
+            "kaspa:qp9tgge7xt8uvwfah2rkx50euegwk752wgzxk86hk8wfrs599luakjn7dse2s",
+            "kaspa:qp4ruh6e8kz6z98j3uke845cg8g3wrsr3man9hhrmgauafvr5ddwxpre885lv",
+            "kaspa:qpn2a73gmcv0fx579kcphfv24qhuxqjpal8lym0cyd9s7mfctk37gay7tf0v4"
+          ],
+          "cosigner_index": 0,
+          "member": 3,
+          "receive": [
+            "kaspa:qzw9t0ytx5wag9cmjmu57nmr7kw07z9a872efkzprec4ucgs76qxkwxvenxl8",
+            "kaspa:qqvgc5clyjuun932gz9ulk4vedu5wjknunwc2epxva08wvy0xf6yyeq3t0jdj",
+            "kaspa:qzwz7ts08wqn99cs7m7x2ta6hkme6fu4egqvt72vuwzxkuz5y94ccyu93std8"
+          ]
+        }
+      ]
+    },
+    {
+      "members": [
+        0,
+        1
+      ],
+      "required": 1,
+      "stored_order_kpub": [
+        "kpub2JKepGqGb3usUsEfD7JgwbFZav8Nu2z4dBZQ42hg8JUGnCbLUb9phbpZW2TQuk2DmayefGMiVzCK7EL9hPbr2K2vVzSk8SpuUwwqTLq8y14",
+        "kpub2KWW4FkPpbY693iKs1QkHfEx4FnWb1Zjxnj2jJnHgeLdxZ9qTVcw6oFqesB4ESG6kkXuYnBTFbZEB6fxVH8n12pLg2VgwrRnXm27PDKhSJb"
+      ],
+      "wallets": [
+        {
+          "change": [
+            "kaspa:prlzeqssth6sqzwh856cwdxg5fpkh8z90w7w2hafrhdlw9prr0utxl34uq9ev",
+            "kaspa:pzl5425yfwf6u2melgf7qwzqrtrnvtf8fnllgg2ujkdwvvx5ckp7qe6qc7z0t",
+            "kaspa:prsrlk75dc6r97y87cyw2yrpp8ags3lfzznxy3qxswm8klzhjnnyjnhcuz09a"
+          ],
+          "cosigner_index": 0,
+          "member": 0,
+          "receive": [
+            "kaspa:pzedndpcg8rfkq44fgtmenxxjz4qlwkvu28k5jvh4cey95jkxmgggv3ncmkwe",
+            "kaspa:pzzpcsjchly4jc55cw4z5rdek4hsduh5g4dmhdjuqn3jfg3uck3xqsjh2fwal",
+            "kaspa:pz6xvc8av5unj45ylxlqd9mr329de64ktg3hz4f7zxla648hn7ecy2madmvh6"
+          ]
+        },
+        {
+          "change": [
+            "kaspa:pqtatxgmcjxsfrpw8s083tjpassfl2lcesm54yn5zy5jm64j4pm2cjn8mkp8q",
+            "kaspa:ppekuaapuyy6sx8w5qrernwafqynzmal0n2eynfadkl7hv5xe8e0ur7zneke3",
+            "kaspa:pzzg0ltp9d5pt7xzsj8kp8hpa20l3s7rlfm6xfypz5a8ye0za45cqvhgyl44u"
+          ],
+          "cosigner_index": 1,
+          "member": 1,
+          "receive": [
+            "kaspa:pzs7763cy70m2cnaf3sa69r4qeerh5ke9al876t545tudjagqts6srt67jfna",
+            "kaspa:pqhesmcs3dtcpnj9y2kqx76lyralfd98pxull0pex38m2kzjznr2uqu8fmmun",
+            "kaspa:pqteftqu3ez4g8nm87z2rk8aly5e80ac70w4696yuadvmjfyrv56ulhje99y7"
+          ]
+        }
+      ]
+    },
+    {
+      "members": [
+        0,
+        1
+      ],
+      "required": 2,
+      "stored_order_kpub": [
+        "kpub2JKepGqGb3usUsEfD7JgwbFZav8Nu2z4dBZQ42hg8JUGnCbLUb9phbpZW2TQuk2DmayefGMiVzCK7EL9hPbr2K2vVzSk8SpuUwwqTLq8y14",
+        "kpub2KWW4FkPpbY693iKs1QkHfEx4FnWb1Zjxnj2jJnHgeLdxZ9qTVcw6oFqesB4ESG6kkXuYnBTFbZEB6fxVH8n12pLg2VgwrRnXm27PDKhSJb"
+      ],
+      "wallets": [
+        {
+          "change": [
+            "kaspa:pzyafl5k06dqzq7lg9amwstw5j7f6rfh0kp76n6na4m4t7wyyavcvuraly4y8",
+            "kaspa:pqvss8rjk38tygmftywscenqju484858fgusnghs9xwjc534w7hpkkdmu6t2h",
+            "kaspa:prmqp36hkxtp2rac6dsfd62ut870qypv4urg29t5aerq8kwacl40xmmrxnnmp"
+          ],
+          "cosigner_index": 0,
+          "member": 0,
+          "receive": [
+            "kaspa:pq2fsrfsh9ca0yca5thh7sn24pmrsaksmatqe0z6hl0hlu7aq6s4jv34xdwmn",
+            "kaspa:pphjst83cuwpg542wuet7vpu4m9ezesazhpjwd5d9tjaqvzhmg5m2f4662384",
+            "kaspa:ppananqac4fyrr37cpf5xw0tfwdlarrddv6a89ctqzlrs20e2fxqxlq4u5ley"
+          ]
+        },
+        {
+          "change": [
+            "kaspa:prg593hfzatxjkdnahkatl8zen49594z8x8k8zeaqsz20e52z9jpq9azhp6u7",
+            "kaspa:pze2p65eu3rrs9ayxpgx5leafqrq03pptd4dk0g67ctp96r59n6uwrln5uz0y",
+            "kaspa:pzyfkm9ajrquxfka5g5uxmkv2xwjqmlyyr6lwtwfwumum3dpaw4egmq8q0jfc"
+          ],
+          "cosigner_index": 1,
+          "member": 1,
+          "receive": [
+            "kaspa:prg4qvdef5eu7js9582nug84yfa3a2h0w3rdrdhr45lc2x545dmcg6l3f42pn",
+            "kaspa:prqn68d2jczc7xv94tlwt5c553fh6z305ng8p9nqn4ncng54pn65xwxlf7ham",
+            "kaspa:pryuyp525qu8sacyyrpmr3seyrr3ru7f6cr6elfkfa8yvfx5jc8nc56hqhanv"
+          ]
+        }
+      ]
+    },
+    {
+      "members": [
+        0,
+        1,
+        2
+      ],
+      "required": 2,
+      "stored_order_kpub": [
+        "kpub2HsSgXYHwaKBsnGum6TqSMwDxSftigsAo47YMMKBNiGs48fNFdaiVN8H2yrj4yPbNxWtXDfTc7biouRN8bnMtMzydz6ddGko1eK9y5QewD9",
+        "kpub2JKepGqGb3usUsEfD7JgwbFZav8Nu2z4dBZQ42hg8JUGnCbLUb9phbpZW2TQuk2DmayefGMiVzCK7EL9hPbr2K2vVzSk8SpuUwwqTLq8y14",
+        "kpub2KWW4FkPpbY693iKs1QkHfEx4FnWb1Zjxnj2jJnHgeLdxZ9qTVcw6oFqesB4ESG6kkXuYnBTFbZEB6fxVH8n12pLg2VgwrRnXm27PDKhSJb"
+      ],
+      "wallets": [
+        {
+          "change": [
+            "kaspa:prtts8sa5h5yk40gy4hrmp25w9a07dxmu5ha68a5gfcw643akyjas4myggsfn",
+            "kaspa:prn35zp65z7xfn9c32nnr4q7kteqefhfulhlcg6djfsagltnlmk9ye5c88gk2",
+            "kaspa:ppqu5tm4wunyf6096s4hyzp00c6urgxuzmt0t6vpwej39yu88m905rn4x5lem"
+          ],
+          "cosigner_index": 1,
+          "member": 0,
+          "receive": [
+            "kaspa:pzhy4cq7lm0fdzflz7jfl2szk3z68rzu3a6jjhm2l4nw8x73er93ua5uxelxn",
+            "kaspa:pqye3y779yq4tmj4sxm53kgejzwpvve5cn63wncj765z97h93p6g5pcw3yu7n",
+            "kaspa:pr6twf77ehumg3xjjs43jrsr5l48r3ws6a034setkpksz5c25twtv8z4mpyqj"
+          ]
+        },
+        {
+          "change": [
+            "kaspa:pp8qzkratxsaw7ztngrcr0z94fdrdhrktvd4fk2w06ugt9r32rc4wtcdk4hl3",
+            "kaspa:prq0vpeywcud3ywrvqaz0g7ekjhhpt9s4lqrnef3stwq9zc8hylzu8ry0g8tz",
+            "kaspa:pqhm64eqsngk7c8et44rsglt7w5gmwy3e8jysce52gev9exe3g8fj0nuwpugy"
+          ],
+          "cosigner_index": 2,
+          "member": 1,
+          "receive": [
+            "kaspa:ppc6q9l3n0mkekvc8mgl3g93hcqmxyt5ghatdju5uc3lgmgf58g0w6ajjv70k",
+            "kaspa:pz6j0e3x6yrdnhvlkkfslv7u7rjsgez7lkvek8lqf68hpm420rf2x529yvt3q",
+            "kaspa:pz9gtlpc88d5xj36ggglptn47eghwhxh87ce6gcljwdsvfutqq956nes9dxh6"
+          ]
+        },
+        {
+          "change": [
+            "kaspa:pzh7a0j8q0km5k2ya5d7nqhrtgavjut70zn8k430slcxxgwe5ceez2k45qf4q",
+            "kaspa:prsm3dux300nnq8pergyl2vffrmt8dxam76u8cr6fg05kur6zf802rwmnhs5w",
+            "kaspa:pzrqcygjrln2k368ys362rsrqp3d4erq6k6xz9tvp3kavmfxks34ylldydpg4"
+          ],
+          "cosigner_index": 0,
+          "member": 2,
+          "receive": [
+            "kaspa:pruvxj2m4sxchttdqt8ayu30ud4ehvsjwk82ck6wrecd34p80w605ckwtgdsy",
+            "kaspa:pq6wu7t7srufq8dnsspn0sqch3fyw5rraqpslw0eprnwx4nc7zapxj6y5jda5",
+            "kaspa:ppqsvdnh74qx5qm7ehy78yp60fq0teyugz94zcul78rs7ap24lsfjn6wcm7u4"
+          ]
+        }
+      ]
+    },
+    {
+      "members": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ],
+      "required": 3,
+      "stored_order_kpub": [
+        "kpub2HgQUMVzkWe8YCDJDEg5zdMAiKnFE3inHgrv7VRUCxKanfXpGnPpSut8MQUHYBcSFKxDhNJKCFJTy6BSdUhXKd1VbrFdFRrJ2thq3ZJfPUU",
+        "kpub2HsSgXYHwaKBsnGum6TqSMwDxSftigsAo47YMMKBNiGs48fNFdaiVN8H2yrj4yPbNxWtXDfTc7biouRN8bnMtMzydz6ddGko1eK9y5QewD9",
+        "kpub2J8u7SorV6VNRyewqNDD6RQ9Y5TGBxfkMeLc97iwqVxbK82o2uHZUZrUNaNWXHyt1M6dAUfQ7JeFbwj6BFahSBdNQwEURUYqJ3eqTHrN21y",
+        "kpub2JKepGqGb3usUsEfD7JgwbFZav8Nu2z4dBZQ42hg8JUGnCbLUb9phbpZW2TQuk2DmayefGMiVzCK7EL9hPbr2K2vVzSk8SpuUwwqTLq8y14",
+        "kpub2KWW4FkPpbY693iKs1QkHfEx4FnWb1Zjxnj2jJnHgeLdxZ9qTVcw6oFqesB4ESG6kkXuYnBTFbZEB6fxVH8n12pLg2VgwrRnXm27PDKhSJb"
+      ],
+      "wallets": [
+        {
+          "change": [
+            "kaspa:pp0srhherkfdatlg5l4crhqp7acuxt98jkwlugwn0a685z2p6cj9wm03373ld",
+            "kaspa:pr98rpl2fvp55u9wwhp3usg6snxlpjc4wwcnq4wm0kfar0us3rj4wfjja9j8k",
+            "kaspa:prhuyvu40scmrhtyw7edyjwjnjswvk8fy0arrxp8axygjac2vzqhx7qn89ez2"
+          ],
+          "cosigner_index": 3,
+          "member": 0,
+          "receive": [
+            "kaspa:pp3uyuw50zawkx95yyhxuks3ce5407mvgezhkjpwj5dr3xhcntty794jyp6r9",
+            "kaspa:pruja8lf64mdl89yldj47sk4k56fdkszf4syj38lm5nl26xq0tytxz0cexse4",
+            "kaspa:pqs8pe5jyydqhfwxprw2e0ungyrhuf3qxs3f8zcwj4qvemqqfwymysr5fyytw"
+          ]
+        },
+        {
+          "change": [
+            "kaspa:pqzrxwj8nlc0ll2qe78r90upjp7vw54wxdrnkr0almr9zvhhnyzkzmf9xn6ta",
+            "kaspa:prthf5j9rushk502p00wwmzymhrvgvrhzrkl50gunz9xpvpfuavhkluuh95da",
+            "kaspa:pqfpvlhxssw03jnksy4vmzavxqwuuzm43u8xlskzwggqrxer5nua6rernksxm"
+          ],
+          "cosigner_index": 4,
+          "member": 1,
+          "receive": [
+            "kaspa:pqlnkdnsfza4q64vxvqf8c5ls4n6x5ut79c6heyswegq3rzyjpsmclp02q7cx",
+            "kaspa:ppu665ypmvaerrnr7ks3rszhm9qah3dy0m72pasqslxaz4sf7a387exqjhsq9",
+            "kaspa:pzrz2dnul59l2welvvam7lt6q2xu5sk6eurdw5v0ydy8pqmnmg92x87wt6jwl"
+          ]
+        },
+        {
+          "change": [
+            "kaspa:pp6j9jq238w3shkyke8tmvek08n77jgqhmmfxehucvyjmqkythllsp72sla5n",
+            "kaspa:pzahy8eult48lv7p2cmev5gd2w56ctyuzwwl53c09x6ht7lws7lx6qdt4c2jh",
+            "kaspa:pqwxsy09rx6p2yevaleywxq6hmpznqd7yatrm534duv2p7xytgc7q74lwusuk"
+          ],
+          "cosigner_index": 1,
+          "member": 2,
+          "receive": [
+            "kaspa:prrvh7wjlptc0c5ygjf3qyuearv5vwmnvdrcjnppn9jv8pgj98fav6mhqjfh5",
+            "kaspa:pralka3jyktg0uq4tcv6pn9n8jtzt4w4wuldm5njtu6t03pf7fr3zzetkunp5",
+            "kaspa:pr3xc6xecwt2pat77e0v740dqthx5g2qaa72mnal6e24t3e6jhntuvzexq5my"
+          ]
+        },
+        {
+          "change": [
+            "kaspa:prfed4p6pwgedn9y5txvr6lgjcuezz235lh9ysrcfu4rmgt2808rvj6ncfdff",
+            "kaspa:ppum022jw3sctzatw50w7tfkykvj0w5hwqm5rxfjfm2dvl6g32l2jc2cnvrj8",
+            "kaspa:pz59gkmydjhf2uxy94yx8xhk7sfywmxcsenm5wuyupczw8n9aglvznlrzscpe"
+          ],
+          "cosigner_index": 0,
+          "member": 3,
+          "receive": [
+            "kaspa:pr0pa20yhx8jn6jc0vs5a3trvg8aqdwf3rku6vpreg64gmh9wgw0x936p02h2",
+            "kaspa:pzgh4st7cxvhaku0vt84zt390vhnhk9td5mm0uanmu5xawsers7xshdfqcs9y",
+            "kaspa:pqczmcr8gm6pum8xpcfj25pr7v77zlupnupqa05wltmkzll0tgxnjr4yk9fmm"
+          ]
+        },
+        {
+          "change": [
+            "kaspa:pqahcxdzga3zumulaad0eynmxy7us275y23lc33z0ljq3axpgkt2camq37uwr",
+            "kaspa:pq4ff23ug4mf2908297qjt6hmt5g999985d6wkrmje745e9nuvlwyfn5nt86s",
+            "kaspa:pp0e4jsnt4quwc7ycm3x887r4jwv7m2c76ertp4ywr4je0a2pt40250vv7yed"
+          ],
+          "cosigner_index": 2,
+          "member": 4,
+          "receive": [
+            "kaspa:pqndhaulnt9tv0zgvnc0u7cu9ezmgsyaws3l6f03zlmq90r9spemg5fcmgqc5",
+            "kaspa:prdlx95lfjwgwlzra4u32nkl2g7j66w2kht758rznejr5qfh9q4m5v03wx8sv",
+            "kaspa:pzcvdgqhj69y7570qz6k7xrj70pe7qglqrerkqgmgqtllrgktg2fwnxsdlcaq"
+          ]
+        }
+      ]
+    },
+    {
+      "members": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ],
+      "required": 5,
+      "stored_order_kpub": [
+        "kpub2HgQUMVzkWe8YCDJDEg5zdMAiKnFE3inHgrv7VRUCxKanfXpGnPpSut8MQUHYBcSFKxDhNJKCFJTy6BSdUhXKd1VbrFdFRrJ2thq3ZJfPUU",
+        "kpub2HsSgXYHwaKBsnGum6TqSMwDxSftigsAo47YMMKBNiGs48fNFdaiVN8H2yrj4yPbNxWtXDfTc7biouRN8bnMtMzydz6ddGko1eK9y5QewD9",
+        "kpub2J8u7SorV6VNRyewqNDD6RQ9Y5TGBxfkMeLc97iwqVxbK82o2uHZUZrUNaNWXHyt1M6dAUfQ7JeFbwj6BFahSBdNQwEURUYqJ3eqTHrN21y",
+        "kpub2JKepGqGb3usUsEfD7JgwbFZav8Nu2z4dBZQ42hg8JUGnCbLUb9phbpZW2TQuk2DmayefGMiVzCK7EL9hPbr2K2vVzSk8SpuUwwqTLq8y14",
+        "kpub2KWW4FkPpbY693iKs1QkHfEx4FnWb1Zjxnj2jJnHgeLdxZ9qTVcw6oFqesB4ESG6kkXuYnBTFbZEB6fxVH8n12pLg2VgwrRnXm27PDKhSJb"
+      ],
+      "wallets": [
+        {
+          "change": [
+            "kaspa:pp3slk7ucnpp0qmndsq08whrsjf6nrnnlpp8wrpgppxxdn5vjcxdj49tsxfch",
+            "kaspa:pzdsvqv585wzq64v4lcu7vh20v39ecf0dsag5y43axta73ku7wxg56cp22ucg",
+            "kaspa:pqvvjxt8eev4u85nxmt7u32td2ezu6fph2l908jzfs66vm0ksy44v5sgswz3x"
+          ],
+          "cosigner_index": 3,
+          "member": 0,
+          "receive": [
+            "kaspa:pq2q9s0g3fpy7n5sj2utjnjshzv8vw74yjms33j35ux5fpn5uw88gqt263490",
+            "kaspa:ppdg4hzvasrw2cxrwhzsvdhmj6z38cg9wvalulykverad5zl2x73wwt0anhv5",
+            "kaspa:pzdl6ljjd38kxhlrp3y3x9zq05x72q6mt4t4avnswv64xyv8dlyqvaa739h7t"
+          ]
+        },
+        {
+          "change": [
+            "kaspa:pz3udyltwa3mxsquww0nt25xxtzsfe9s0tzm5esergdl93lgpre9vns99u8ma",
+            "kaspa:pzlph3kj4lyjf7mve8pc4lxrw6vaz62kpuqxlgwdpkanrzu3fa2t2jkdumxst",
+            "kaspa:pq0pmetqzsrhjpqk72euaqhh2njw8j0hrg60unfknagxg9t9fpvwzdz7vknsr"
+          ],
+          "cosigner_index": 4,
+          "member": 1,
+          "receive": [
+            "kaspa:pr2cpa05h6ng5c4zw6auwlu3nq8ta69clrxlz2cfutmvzv8nhgal2nge275nw",
+            "kaspa:prgttdct63l0jrlg6ttr096278rs9zvz04a323qsptu2rrzqm7k3kzw4th66c",
+            "kaspa:pr3ptmzzuuzqg0k30tqu5he8axr3fe7emwhxf3xnrw63kqagualn20n8xjns6"
+          ]
+        },
+        {
+          "change": [
+            "kaspa:pzvy4t2s977ktfa8acmln0x98uakccv5n5w4qwttexfnrv4d2x3t5np69l542",
+            "kaspa:prj6nmt58nc52kl0ae252fn740kzuth0d3gxr76z342vcdfzl2sq7k5gqup3c",
+            "kaspa:pru9t779npa8haplfnt6dkps5ujy3h54xlarrcadjq26tzyem2q0g5m3derea"
+          ],
+          "cosigner_index": 1,
+          "member": 2,
+          "receive": [
+            "kaspa:pryk5mqu0gxzn6ha8kd9d6pnv50f82rrkluluksf3wvkccdp2fmfuv8ypk3kg",
+            "kaspa:pqyy08rd5afhk9cpt7kcu5n6xus2m42f3e74crmrnlrn7k4d3k0r2gzgg54xl",
+            "kaspa:przr23k52qxx4f3qxvjur5e86u9d6ne4vnlcvlmmgkjvuvpkc5j4jqc58a5pd"
+          ]
+        },
+        {
+          "change": [
+            "kaspa:ppadttnvqr0ypmqxh2jlk03sey4j0apw9j64c3m0dkrhrqatn8jazp32g6wku",
+            "kaspa:pqqwvdmu8qh6fz7cwkn580exp0mmtktmrs2yn3k0fwmagdg7us5l66q32yk2h",
+            "kaspa:pq632d5tdg0jra4yyj85d2hmq5hpckmd0us8mfn5gsmnlesymmms2t57dce2h"
+          ],
+          "cosigner_index": 0,
+          "member": 3,
+          "receive": [
+            "kaspa:pzyxdftye27llr0mrgw2j5tsz3qwlcd0xh5te035jdmc3ulrvg74cknw0juh3",
+            "kaspa:pzmte75f89aeyqca9dhmy3w60paejsr0kmwgt89sz79hf3svmzs7z4xt4l6x7",
+            "kaspa:pz3j30kv9swdyftqzjzv4wv42pk695gz2dutmnlwglc7um807rsfkhhjgk5lq"
+          ]
+        },
+        {
+          "change": [
+            "kaspa:prrgsh0cthmxkdzjsp5qvechxqufdq4n5t8tvlt78ldfyk82vgmsk95945rmg",
+            "kaspa:pzf63c47yns4rch8ka7eettukuwt9gf4zsjwjyszc3l2qd6sr5ufcfuclc5zy",
+            "kaspa:pzcrjn03ykcuuf4jcvsptxpfuhhcs3fdzrmpfakg6qg8qkakw8ex2m5eynzmy"
+          ],
+          "cosigner_index": 2,
+          "member": 4,
+          "receive": [
+            "kaspa:pzgwtxrxsss632rk2qmck2cjyalvm9cwh0q4afmg3sgckq4r4n9k2zhey8gfy",
+            "kaspa:pq4cnhy0gyrkl92xnsh3cjsm8u0c4ccpag7jvhk80eltrdxjvf49zhjzcnq65",
+            "kaspa:prz27s7r726fl9l9p3nfmg2dnzmegeqxrpusutf7cgzta60aplv5wgelxkgj0"
+          ]
+        }
+      ]
+    }
+  ],
+  "mnemonics": [
+    "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+    "legal winner thank year wave sausage worth useful legal winner thank yellow",
+    "letter advice cage absurd amount doctor acoustic avoid letter advice cage above",
+    "zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo wrong",
+    "jelly better achieve collect unaware mountain thought cargo oxygen act hood bridge"
+  ],
+  "network": "mainnet",
+  "one_of_one_script_addresses": [
+    {
+      "change": [
+        "kaspa:pqu58hra229dzwf27sljlprqfhqp7e0jnwx9ceety2ft0eguw9632vhgwhenz",
+        "kaspa:pry7ku5jumf0urjyfa2phf66jknwvv80u66v9cs5vqkt4e3zaz59qz2a80afu",
+        "kaspa:pq9vrq3zxxrc6lu9sz4qa5x73mgstnkumve3ecaspcmfd4jrydpjxcwy8q462"
+      ],
+      "mnemonic": 0,
+      "receive": [
+        "kaspa:pqu9a9cncs2hk86rrp322ny3fu3nt25rvsqh43jukl848eh5sjuz7dl0fxy5n",
+        "kaspa:pzn2a8qsecfy3lj2eesk9w6jhcraqyzp0mm3gz9xl6w4uuclmp84y3ejfdlre",
+        "kaspa:pzwsg2ep7jtf6fxc2ah7zxesqps2s2rq6yf4e90ywphdtep3ttaxj8fugxm3y"
+      ]
+    },
+    {
+      "change": [
+        "kaspa:pq8a0dgfh27mgz3z47rvagusw4mq9g0wcrlr6qrwtanrwncr4mdlcs5egtgqa",
+        "kaspa:pqsa5kuvxujutnxarpm6y5ec4usmrcu8vyrpe7mtwvdq7hksm2lg62m04txyc",
+        "kaspa:pq96h2jk4cf26sc9kzksvx9f895hznq3r0a0rfjlp7rr2xrhgcww2h5mkeeh5"
+      ],
+      "mnemonic": 1,
+      "receive": [
+        "kaspa:pqqtp35d4496w9xrxq5ukst4v677w9727x7a7zaw5dykanz7uu9r2h4j5g2hs",
+        "kaspa:pzateuz4qm9d27e7jcj6secgmq6ceqvg6p90eu4kh6c7qnp99rpvwwlq9qmxr",
+        "kaspa:prhf7ekc7mxdpmqwmxhm9vyvhwesq33ss4khqzzn2f5h8yvdh4nvq05g2vky5"
+      ]
+    },
+    {
+      "change": [
+        "kaspa:pqxk5um34phqg0cjcwwyf6lj24qmye0ggfq5py7mtame6n4fufracmaxjsaqx",
+        "kaspa:pr6ga8gkmtthajjkf70vwv0xs2tlg4yrcgarq3kjhjjkuluh8x8swqyh4knsj",
+        "kaspa:ppzctr6lpylmxnkla55fdgv6uhwpha7exwc4a9g6rakq0afqefga5guy8e0mf"
+      ],
+      "mnemonic": 2,
+      "receive": [
+        "kaspa:pqlny34r4xaln4e6f7p2emqqjts5e9gy53p0hfku3g4tvzr8wus8jsxg7679w",
+        "kaspa:pzn39haehnt82df3jstjcf0h9nmuzv02vxjc79tk8enx6gjl56mt60us22llt",
+        "kaspa:preff3xgx7hpvlpwdeucykhs99xgcz6ylhjqkgxand5f80my9u52k6x8d8xzk"
+      ]
+    },
+    {
+      "change": [
+        "kaspa:ppr87rpgwkwz2qqqa8rlz7w6mfeklwcyetp0xvyhawcl3zpqwt83g65h36cwh",
+        "kaspa:pq8ca4uznemt2z82lsyhk6jvahrgjglu4v3lv84h5tx5jha5as7zzgf290c0q",
+        "kaspa:pqy5nzuqwckplyp5dk2304f8sdppf79nwmvulw9hlu595gx8sw06suhlj2drz"
+      ],
+      "mnemonic": 3,
+      "receive": [
+        "kaspa:pzeyupg4ehtgkt53rftumwjsta44z9sgl3e6nvdrpd58xnu6x659scfsg3h8p",
+        "kaspa:pzj7kc0spw7824r2x3l7t80dc6e2a92z08ryzytjsk52vh956mwx53p5xdc4a",
+        "kaspa:pq45uff6xszs95djmf50puv3059fpc027hsrj8l5d72y6cg20j3cwyt30lc5n"
+      ]
+    },
+    {
+      "change": [
+        "kaspa:ppcyyyzad2ulgc2vttpyqjnwxcvdwall7fgw3qn4etulzujqjsxrvphc2udpy",
+        "kaspa:pr4dprwphhzcq39qxuyeapc3m2z2mqzzg93cpx3tp5p9rgyp3axzksm78nk63",
+        "kaspa:pr75uteae3xpx7rmvx6jx3njxka5j9q6pprwk0w5q0645mlmevhfs90wytraa"
+      ],
+      "mnemonic": 4,
+      "receive": [
+        "kaspa:pzzs6gl247sq9ay4qymmaqsa3m2l73f9msz8ctctgq2ngt7wdvfyylpydzp64",
+        "kaspa:ppdqrh9crwvp9jlafnfq8p0n29dj2hstxz9npkmt835qz62mymksc2nulxll6",
+        "kaspa:prqu9es9v484pj9t35h6kevxa6mdfnwmcj5dpg88yftcks2vul9nsrpte2tk6"
+      ]
+    }
+  ],
+  "source": "rusty-kaspa 01b532e8b553523216471682649693af92f0fd16 (v2.1.0), wallet-core import_multisig_with_mnemonic"
+}

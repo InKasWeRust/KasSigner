@@ -30,11 +30,20 @@ screen.
 | Board | Chip | Its release image |
 | --- | --- | --- |
 | M5Stack CoreS3 | ESP32-S3 | `kassigner-<version>-m5stack-full.bin` |
-| Waveshare ESP32-S3-Touch-LCD-2 | ESP32-S3 | `kassigner-<version>-waveshare-full.bin` |
+| Waveshare ESP32-S3-Touch-LCD-2, fixed-focus camera | ESP32-S3 | `kassigner-<version>-waveshare-ff-full.bin` |
+| Waveshare ESP32-S3-Touch-LCD-2, autofocus camera | ESP32-S3 | `kassigner-<version>-waveshare-af-full.bin` |
 | Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5 | ESP32-P4, revision 1.3 only | `kassigner-<version>-p4-full.bin` |
 
 - **A camera on the Waveshare ESP32-S3 board.** It takes an OV5640 module on
-  its camera connector. The other two boards have theirs built in.
+  its camera connector. The other two boards have theirs built in. The
+  module comes in two kinds, fixed focus and autofocus, which sit opposite
+  ways up on the board, so each has its own image: `waveshare-ff` and
+  `waveshare-af`. The firmware cannot tell them apart; on the modules we
+  have used, the autofocus one has `FD5640` printed on its ribbon and the
+  fixed-focus one `5640` alone. Neither focuses by itself: the board does
+  not power the autofocus lens, which is not driven without extra
+  soldering. Releases 1.1.0 and 1.1.1 have one `waveshare` image, made for
+  the autofocus module.
 - **The right P4 chip: revision 1.3 only.** The P4 firmware is built for chip
   revision 1.3 and checks for it at boot. A board with a v3.x chip is not
   supported yet: the firmware stops at boot and the unit does not start.
@@ -54,7 +63,7 @@ screen.
 From the [release page](https://github.com/InKasWeRust/KasSigner/releases),
 take your board's `-full.bin`, `SHA256SUMS` and the signed message,
 `KasSg<digits>.txt`: the digits are the version's without its dots, so
-`KasSg111.txt` for 1.1.1. Then four checks, each proving one thing:
+`KasSg112.txt` for 1.1.2. Then four checks, each proving one thing:
 
 | Check | Proves |
 | --- | --- |
@@ -127,11 +136,21 @@ M5Stack CoreS3:
 espflash write-bin 0x0 kassigner-<version>-m5stack-full.bin
 ```
 
-Waveshare ESP32-S3-Touch-LCD-2:
+Waveshare ESP32-S3-Touch-LCD-2 with the fixed-focus camera:
 
 ```sh
-espflash write-bin 0x0 kassigner-<version>-waveshare-full.bin
+espflash write-bin 0x0 kassigner-<version>-waveshare-ff-full.bin
 ```
+
+Waveshare ESP32-S3-Touch-LCD-2 with the autofocus camera:
+
+```sh
+espflash write-bin 0x0 kassigner-<version>-waveshare-af-full.bin
+```
+
+If the camera picture on the Waveshare ESP32-S3 then shows upside down and
+mirrored, the unit carries the other module: write the other image the same
+way. QR codes are read either way.
 
 Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5, chip revision 1.3 only, which needs
 `--no-stub`:

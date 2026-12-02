@@ -227,8 +227,8 @@ pub enum State {
     /// The child being derived, on the next tick.
     Bip85Deriving,
     /// A new seed's words, one at a time, at `pos`, to write down before the
-    /// seed goes on (a dice seed to its passphrase, a new seed or BIP85 child
-    /// stored); or Show Seed Words' for the seed in use.
+    /// seed goes on (a new seed or a dice seed to its passphrase, a BIP85
+    /// child stored); or Show Seed Words' for the seed in use.
     ShowWords { pos: u8 },
     /// BACKUP CHECK: a seed made here, its words or code just shown, checked
     /// now or LATER. Until it is checked, it can only be backed up.

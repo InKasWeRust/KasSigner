@@ -1669,12 +1669,23 @@ fn a_multisig_address_is_read_from_the_card() {
         &mut testnet,
     )
     .unwrap();
+    // A group of one key's address pays its key, as rusty-kaspa's wallet
+    // makes it.
+    let mut one_key = [0u8; 80];
+    let k = kassigner_kaspa::address::encode(
+        kassigner_kaspa::address::Prefix::Mainnet,
+        kassigner_kaspa::address::Version::PubKey,
+        &[9; 32],
+        &mut one_key,
+    )
+    .unwrap();
     let mut sd = card_with(&[
         (b"MS0001  TXT", format!("{address}\r\n").as_bytes()),
         (b"MS0002  TXT", &sealed(address.as_bytes())),
         (b"MS0003  TXT", &sealed(b"hello")),
         (b"MS0004  TXT", &sealed(&testnet[..n])),
         (b"MS0005  TXT", &testnet[..n]),
+        (b"MS0006  TXT", &one_key[..k]),
         (b"KP0001  TXT", ZOO12_KPUB45.as_bytes()),
     ]);
 
@@ -1734,7 +1745,8 @@ fn a_multisig_address_is_read_from_the_card() {
             *b"MS0001  TXT",
             *b"MS0002  TXT",
             *b"MS0003  TXT",
-            *b"MS0004  TXT"
+            *b"MS0004  TXT",
+            *b"MS0006  TXT"
         ],
         "the group's addresses, and not the kpub nor another network's"
     );
@@ -1806,8 +1818,20 @@ fn a_multisig_address_is_read_from_the_card() {
     run_job(&mut f, &mut sd, Job::ListAddresses);
     assert_eq!(
         f.backups(),
-        &[*b"MS0001  TXT", *b"MS0002  TXT", *b"MS0004  TXT"]
+        &[
+            *b"MS0001  TXT",
+            *b"MS0002  TXT",
+            *b"MS0004  TXT",
+            *b"MS0006  TXT"
+        ]
     );
+
+    // A group of one key's: shown as any group's.
+    f.step(at(&f, b"MS0006  TXT", Pick::Row), &mut Live);
+    assert_eq!(opened(&mut f, &mut sd, b""), shown(b"MS0006  TXT"));
+    assert_eq!(f.file_address().as_bytes(), &one_key[..k]);
+    f.step(back_button(), &mut Live);
+    assert_eq!(f.state(), State::RestoreList { page: 0 });
 
     // An empty card.
     let mut empty = card_with(&[]);
@@ -2173,4 +2197,127 @@ fn inputs_of_two_shapes_are_still_said_unchecked() {
     f.step(scan(), &mut Live);
     deliver(&mut f, &req);
     assert_eq!(f.state(), State::Refused(Refusal::NotTheGroups));
+}
+
+/// **A group of one key: its coins and change pay its key, as rusty-kaspa's
+/// wallet makes them.** A request spending the group's pay-to-public-key
+/// coin, with the change to its change address, as a KSPT and as a bundle:
+/// with the group held its change says CHANGE; with no group held it is
+/// warned unchecked, as any group's spend, its change not marked; with
+/// another group held it is refused, its input not that group's. A coin at
+/// the 1-of-1 script's address that releases v1.0.6 to v1.1.1 gave is the
+/// held group's too, says 1-of-1, and its change, sent to the new address,
+/// says CHANGE.
+#[test]
+fn a_group_of_one_key_spends_as_its_key() {
+    use kassigner_fw::ui::review::Shown;
+    use kassigner_sdk_host::request::{Coin, RequestBuilder};
+    use kassigner_sdk_host::watch::Group as HostGroup;
+    use kassigner_sdk_host::{Profile as HostProfile, Rates};
+
+    let one = HostGroup::from_descriptor(&format!("multi_hd45(1,{ABANDON12_KPUB45})")).unwrap();
+    let coin = Coin::with_entry(&"05".repeat(32), 5, 4 * KAS, 90_000_000, false).unwrap();
+    let pay_to = one.address(0, 0, 7).unwrap();
+    let requests = |old: bool| {
+        let mut b = RequestBuilder::new();
+        match old {
+            true => b.spend_group_one_of_one(&one, 0, 0, 2, &coin),
+            false => b.spend_group(&one, 0, 0, 2, &coin),
+        }
+        b.pay(&pay_to, KAS).unwrap();
+        b.change_to_group(&one, 0, 1, 1);
+        let (rates, p) = (Rates::mainnet(), HostProfile::esp32s3());
+        [
+            b.build(100, &rates, &p).unwrap().bytes,
+            b.build_bundle(100, &rates, &p).unwrap().bytes,
+        ]
+    };
+    /// TX REVIEW's group and warning, and each output page's CHANGE.
+    fn reviewed(
+        f: &mut Flow<'_, 6>,
+        req: &[u8],
+    ) -> (Option<(usize, usize)>, bool, Vec<review::Change>) {
+        f.step(scan(), &mut Live);
+        deliver(f, req);
+        assert_eq!(f.state(), State::Reviewing);
+        let (group, unchecked) = f
+            .review(|s| match *s {
+                Shown::Summary {
+                    group, unchecked, ..
+                } => (group, unchecked),
+                _ => panic!("TX REVIEW first"),
+            })
+            .unwrap();
+        let mut change = Vec::new();
+        loop {
+            arrow(f, RIGHT);
+            if f.state() != State::Reviewing {
+                break;
+            }
+            change.push(
+                f.review(|s| match *s {
+                    Shown::Output { change, .. } => change,
+                    _ => panic!("an output"),
+                })
+                .unwrap(),
+            );
+        }
+        assert_eq!(f.state(), State::Confirming);
+        f.touch(home_button());
+        let now_us = f.now_us() + REFUSED_US + 1;
+        f.step(Event::Tick { now_us }, &mut Live);
+        assert_eq!(f.state(), State::Home);
+        (group, unchecked, change)
+    }
+    const NO: review::Change = review::Change::No;
+    const AT_1: review::Change = review::Change::At(1);
+
+    let mut m = Memory::new();
+    let mut f: Flow<'_, 6> = booted(&mut m, &[]);
+    load(&mut f, corpus!("seedqr/abandon12.standard"));
+    f.step(home_button(), &mut Live);
+
+    // No group held: warned, the old coin a 1-of-1.
+    for req in requests(false) {
+        assert_eq!(reviewed(&mut f, &req), (None, true, vec![NO, NO]));
+    }
+    for req in requests(true) {
+        assert_eq!(reviewed(&mut f, &req), (Some((1, 1)), true, vec![NO, NO]));
+    }
+
+    // The group held: its change, the old coin's included.
+    create_group(&mut f, 1, 1);
+    scan_cosigner(&mut f, ABANDON12_KPUB45.as_bytes());
+    f.step(home_button(), &mut Live);
+    for req in requests(false) {
+        assert_eq!(reviewed(&mut f, &req), (None, false, vec![NO, AT_1]));
+    }
+    for req in requests(true) {
+        assert_eq!(
+            reviewed(&mut f, &req),
+            (Some((1, 1)), false, vec![NO, AT_1])
+        );
+    }
+    // Its keys worked out by Multisig Address: the same.
+    f.step(card(2), &mut Live);
+    f.step(item(&menu::TOOLS, 3), &mut Live);
+    open_group_address(&mut f);
+    group_derived(&mut f);
+    f.step(home_button(), &mut Live);
+    for req in requests(false) {
+        assert_eq!(reviewed(&mut f, &req), (None, false, vec![NO, AT_1]));
+    }
+
+    // Another group held: the input is not its, refused.
+    create_group(&mut f, 1, 1);
+    scan_cosigner(&mut f, ZOO12_KPUB45.as_bytes());
+    f.step(home_button(), &mut Live);
+    for req in requests(false).iter().chain(&requests(true)) {
+        f.step(scan(), &mut Live);
+        deliver(&mut f, req);
+        assert_eq!(f.state(), State::Refused(Refusal::NotTheGroups));
+        let now_us = f.now_us() + REFUSED_US + 1;
+        f.step(Event::Tick { now_us }, &mut Live);
+        assert_eq!(f.state(), State::Home);
+    }
 }

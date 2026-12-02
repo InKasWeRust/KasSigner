@@ -24,8 +24,10 @@ exactly the code in this repository, without trusting whoever built it.
 
 ## What a release holds
 
-One Docker build makes every file, for `<board>` in `m5stack`, `waveshare`
-and `p4`:
+One Docker build makes every file, for `<board>` in `m5stack`,
+`waveshare-ff`, `waveshare-af` and `p4`. The Waveshare S3 is two of them, one
+for each camera module it takes, fixed focus and autofocus; releases 1.1.0
+and 1.1.1 have one, `waveshare`:
 
 | File | What it is |
 | --- | --- |
@@ -136,8 +138,8 @@ hash as an unlocked one.
    Message, with the release address. The unit refuses a text ending in a
    line break, which is why `SIGN.TXT` has none.
 4. The unit saves the signed message unencrypted, under the name given to it
-   there: `KasSg` and the version's digits without its dots, `KasSg111.txt`
-   for 1.1.1. It is published beside `SHA256SUMS` under that name.
+   there: `KasSg` and the version's digits without its dots, `KasSg112.txt`
+   for 1.1.2. It is published beside `SHA256SUMS` under that name.
 
 ## The same build in CI
 

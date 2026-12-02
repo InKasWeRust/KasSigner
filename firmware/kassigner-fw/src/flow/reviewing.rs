@@ -20,7 +20,7 @@
 use super::*;
 
 use kassigner_kaspa::derivation::CHANGE;
-use kassigner_kaspa::multisig::redeem_script;
+use kassigner_kaspa::multisig::{address_keys, redeem_script};
 use kassigner_kaspa::pskb::signature::derivations;
 use kassigner_protocol::group::MAX_REDEEM;
 
@@ -35,13 +35,15 @@ pub(super) enum Place {
 /// How a request's inputs stand against the group held.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Inputs {
-    /// None spends a multisig.
+    /// None spends a multisig or a group's coin.
     Plain,
     /// A group is held, and every input spends its script at a place the
-    /// request names for that input.
+    /// request names for that input: for a group of one key, its key there,
+    /// or the 1-of-1 script earlier releases gave that place.
     Group,
-    /// One spends a multisig, and nothing proves them all the held group's:
-    /// no group is held, or an input is not its.
+    /// One spends a multisig, or a key's coin the request places below a
+    /// group (a group of one key's), and nothing proves them all the held
+    /// group's: no group is held, or an input is not its.
     Unchecked,
 }
 
@@ -49,6 +51,16 @@ pub(super) enum Inputs {
 /// not: anything [`check::multisig`] does not call some other script.
 fn is_multisig(redeem: &[u8]) -> bool {
     !matches!(check::multisig(redeem), Ok(None))
+}
+
+/// The key a pay-to-public-key script pays; `None` for any other script.
+fn paid_key(spk: &ScriptPublicKey<'_>) -> Option<[u8; 32]> {
+    if classify(spk) != ScriptClass::PubKey {
+        return None;
+    }
+    spk.script
+        .get(1..33)
+        .and_then(|k| <[u8; 32]>::try_from(k).ok())
 }
 
 /// [`Flow::read_inputs`]'s count, and the script of the last address made,
@@ -117,12 +129,43 @@ impl<'g> Tally<'g> {
         self.script[..self.len] == *redeem
     }
 
+    /// Whether `key`, a pay-to-public-key input's, is the held group's at
+    /// `place`, for a group of one key, which pays its key as rusty-kaspa's
+    /// wallet makes the address. The branch keys where Multisig Address
+    /// keeps them; the three steps from the group's key where not.
+    fn pays(&self, key: &[u8; 32], place: Path) -> bool {
+        let (
+            Some(group),
+            Path::Multisig {
+                cosigner,
+                chain,
+                index,
+            },
+        ) = (self.group, place)
+        else {
+            return false;
+        };
+        if !group.pays_a_key() {
+            return false;
+        }
+        let mut keys = [[0u8; 32]; limits::MAX_MULTISIG_KEYS];
+        let made = if self.branches.ready() {
+            usize::try_from(cosigner)
+                .ok()
+                .and_then(|c| self.branches.keys_at(c, chain == CHANGE, index, &mut keys))
+        } else {
+            address_keys(group.keys(), cosigner, chain, index, &mut keys).ok()
+        };
+        made == Some(1) && keys[0] == *key
+    }
+
     /// An input that spends no multisig.
     fn plain(&mut self) {
         self.plain += 1;
     }
 
-    /// An input that spends a multisig: the held group's (`ours`) or not.
+    /// An input that spends a multisig, the held group's (`ours`) or not,
+    /// or a held group of one key's coin.
     fn spent(&mut self, ours: bool) {
         self.multisig += 1;
         self.held += usize::from(ours);
@@ -408,8 +451,9 @@ impl<'b, const N: usize> Flow<'b, N> {
 
     /// In a spend of the held group's M of N, each output to a script
     /// address the request places on the group's change chain, against the
-    /// group's address there. No search: searching the change chain took
-    /// seconds on the M5. A failed step marks nothing.
+    /// group's address there; for a group of one key, an output to a key's
+    /// address, its address paying the key. No search: searching the change
+    /// chain took seconds on the M5. A failed step marks nothing.
     pub(super) fn mark_group_change(&mut self, places: &[Option<Place>; limits::MAX_OUTPUTS]) {
         // Change comes back to where the inputs left: marked only when the
         // inputs are the held group's too.
@@ -420,26 +464,35 @@ impl<'b, const N: usize> Flow<'b, N> {
             return;
         };
         let held = (group.required(), group.total());
-        if self
-            .review_group
-            .map(|(m, n)| (usize::from(m), usize::from(n)))
-            != Some(held)
+        // A group of one key's inputs pay its key and show no M of N; the
+        // inputs being the group's is what counts.
+        let one_key = group.pays_a_key();
+        if !one_key
+            && self
+                .review_group
+                .map(|(m, n)| (usize::from(m), usize::from(n)))
+                != Some(held)
         {
             return;
         }
-        // The outputs to a script's address, as text.
+        // The outputs to the kind of address the group's change is, as text:
+        // a script's, or for a group of one key a key's.
+        let (class, version, payload) = if one_key {
+            (ScriptClass::PubKey, Version::PubKey, 1..33)
+        } else {
+            (ScriptClass::ScriptHash, Version::ScriptHash, 2..34)
+        };
         let mut wanted = [[0u8; MAX_ADDRESS_LEN]; limits::MAX_OUTPUTS];
         let mut lens = [0usize; limits::MAX_OUTPUTS];
         let read = self.with_session(|s| {
             let outputs = s.transaction().outputs.iter().take(limits::MAX_OUTPUTS);
             for ((out, text), len) in outputs.zip(wanted.iter_mut()).zip(lens.iter_mut()) {
                 let spk = &out.script_public_key;
-                if classify(spk) != ScriptClass::ScriptHash {
+                if classify(spk) != class {
                     continue;
                 }
-                if let Some(hash) = spk.script.get(2..34) {
-                    *len = kaspa_address::encode(Prefix::Mainnet, Version::ScriptHash, hash, text)
-                        .unwrap_or(0);
+                if let Some(p) = spk.script.get(payload.clone()) {
+                    *len = kaspa_address::encode(Prefix::Mainnet, version, p, text).unwrap_or(0);
                 }
             }
         });
@@ -536,10 +589,54 @@ impl<'b, const N: usize> Flow<'b, N> {
             let (Ok(bundle), Ok((count, _))) = (pskb::check(doc), pskb_tx::counts(doc, 0)) else {
                 return Inputs::Unchecked;
             };
+            // Each input's key when it pays one, read once, and only for a
+            // request with a key's coin a key path places below a group.
+            let mut paid: Option<[Option<[u8; 32]>; limits::MAX_INPUTS]> = None;
             let mut redeem = [0u8; MAX_REDEEM];
             for i in 0..count {
                 let script = match pskb_tx::input_extras(bundle, 0, i, &mut redeem) {
                     Ok(extras) if is_multisig(extras.redeem) => extras.redeem,
+                    // No script pushed: a key's coin, a group of one key's
+                    // when a key path places it below a group, and then the
+                    // held group's if its key there.
+                    Ok(extras) if extras.redeem.is_empty() => {
+                        let mut grouped = false;
+                        let read = derivations(bundle, 0, i, |entry| {
+                            let place = entry.source.and_then(|(_, p)| keyring::path_of(p));
+                            grouped = matches!(place, Some(Path::Multisig { .. }));
+                            !grouped
+                        });
+                        if !grouped || read.is_err() {
+                            tally.plain();
+                            continue;
+                        }
+                        if paid.is_none() {
+                            let mut keys = [None; limits::MAX_INPUTS];
+                            let read = self.with_session(|s| {
+                                for (input, key) in s.transaction().inputs.iter().zip(&mut keys) {
+                                    *key = paid_key(&input.utxo_entry.script_public_key);
+                                }
+                            });
+                            if read.is_err() {
+                                return Inputs::Unchecked;
+                            }
+                            paid = Some(keys);
+                        }
+                        let Some(key) = paid.and_then(|k| k.get(i).copied().flatten()) else {
+                            tally.plain();
+                            continue;
+                        };
+                        let mut ours = false;
+                        let read = derivations(bundle, 0, i, |entry| {
+                            let place = entry.source.and_then(|(_, p)| keyring::path_of(p));
+                            if let Some(p @ Path::Multisig { .. }) = place {
+                                ours = tally.pays(&key, p);
+                            }
+                            !ours
+                        });
+                        tally.spent(ours && read.is_ok());
+                        continue;
+                    }
                     // A script past a multisig's room is none the unit signs.
                     Ok(_) | Err(pskb_tx::ReadError::BufferTooSmall) => {
                         tally.plain();
@@ -562,11 +659,20 @@ impl<'b, const N: usize> Flow<'b, N> {
             return Inputs::Unchecked;
         };
         for (i, input) in parsed.inputs().enumerate() {
+            let place = reply::input_hint(&parsed, i).and_then(keyring::path_of_hint);
             if !is_multisig(input.redeem) {
-                tally.plain();
+                // A key's coin with a group's hint: a group of one key's, the
+                // held group's if its key there.
+                let spk = ScriptPublicKey {
+                    version: input.spk_version,
+                    script: input.spk,
+                };
+                match (paid_key(&spk), place) {
+                    (Some(key), Some(p)) => tally.spent(tally.pays(&key, p)),
+                    _ => tally.plain(),
+                }
                 continue;
             }
-            let place = reply::input_hint(&parsed, i).and_then(keyring::path_of_hint);
             let ours = place.is_some_and(|p| tally.makes(input.redeem, p));
             tally.spent(ours);
         }

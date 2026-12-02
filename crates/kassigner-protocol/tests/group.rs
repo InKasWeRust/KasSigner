@@ -259,3 +259,70 @@ fn an_address_of_derived_keys_is_the_groups() {
         Err(GroupError::BufferTooSmall)
     );
 }
+
+/// A group of one key pays that key, as upstream's wallet makes the address
+/// (`create_address`): its address and locking script are the derived key's,
+/// pay-to-public-key. The 1-of-1 script's address, the one releases v1.0.6
+/// to v1.1.1 gave, is still made, for coins sent there; a group of more keys
+/// has none.
+#[test]
+fn a_group_of_one_key_pays_the_key() {
+    use kassigner_kaspa::address::{self, Version};
+    use kassigner_kaspa::multisig::{address_keys, redeem_script, redeem_script_len};
+    use kassigner_kaspa::script::{pay_to_pubkey, pay_to_script_hash, redeem_hash};
+    use kassigner_kaspa::script::{PAY_TO_PUBKEY_LEN, PAY_TO_SCRIPT_HASH_LEN};
+
+    let one = Group::<5>::new(1, &go_keys()[..1]).unwrap();
+    assert!(one.pays_a_key());
+    for (chain, index) in [(0, 0), (1, 3), (0, 99_999)] {
+        let mut x = [[0u8; 32]; 1];
+        address_keys(one.keys(), 0, chain, index, &mut x).unwrap();
+
+        let mut out = [0u8; 128];
+        let n = address::encode(Network::Mainnet, Version::PubKey, &x[0], &mut out).unwrap();
+        let key_address = core::str::from_utf8(&out[..n]).unwrap().to_owned();
+        assert!(key_address.starts_with("kaspa:q"));
+        assert_eq!(address(&one, 0, chain, index), key_address);
+
+        let mut script = [0u8; PAY_TO_SCRIPT_HASH_LEN];
+        assert_eq!(
+            one.script(0, chain, index, &mut script),
+            Ok(PAY_TO_PUBKEY_LEN)
+        );
+        assert_eq!(script[..PAY_TO_PUBKEY_LEN], pay_to_pubkey(&x[0]));
+
+        let mut redeem = [0u8; redeem_script_len(1, 1)];
+        let len = redeem_script(1, &x, &mut redeem).unwrap();
+        assert_eq!(one.redeem(0, chain, index, &mut [0u8; 40]), Ok(len));
+        let n = address::encode(
+            Network::Mainnet,
+            Version::ScriptHash,
+            &redeem_hash(&redeem[..len]),
+            &mut out,
+        )
+        .unwrap();
+        let old = core::str::from_utf8(&out[..n]).unwrap().to_owned();
+        let mut got = [0u8; 128];
+        let m = one
+            .one_of_one_address(Network::Mainnet, 0, chain, index, &mut got)
+            .unwrap();
+        assert_eq!(core::str::from_utf8(&got[..m]).unwrap(), old);
+        assert!(old.starts_with("kaspa:p"));
+    }
+
+    // More keys: a script's hash, as before, 1-of-2 included.
+    for (required, total) in [(1, 2), (2, 2), (2, 3)] {
+        let g = Group::<5>::new(required, &go_keys()[..total]).unwrap();
+        assert!(!g.pays_a_key());
+        let mut redeem = [0u8; 256];
+        let len = g.redeem(0, 0, 0, &mut redeem).unwrap();
+        let mut script = [0u8; PAY_TO_SCRIPT_HASH_LEN];
+        assert_eq!(g.script(0, 0, 0, &mut script), Ok(PAY_TO_SCRIPT_HASH_LEN));
+        assert_eq!(script, pay_to_script_hash(&redeem_hash(&redeem[..len])));
+        assert!(address(&g, 0, 0, 0).starts_with("kaspa:p"));
+        assert_eq!(
+            g.one_of_one_address(Network::Mainnet, 0, 0, 0, &mut [0u8; 128]),
+            Err(GroupError::NotOneKey)
+        );
+    }
+}

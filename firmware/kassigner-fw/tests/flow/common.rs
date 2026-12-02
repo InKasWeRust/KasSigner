@@ -625,7 +625,9 @@ pub(crate) fn keyboard_page<const N: usize>(f: &Flow<'_, N>) -> u8 {
         State::BackupName { page }
         | State::BackupPassword { page, .. }
         | State::RestorePassword { page }
-        | State::OverwritePassword { page } => page,
+        | State::OverwritePassword { page }
+        | State::Passphrase { page }
+        | State::PassphraseAgain { page } => page,
         other => panic!("no keyboard: {other:?}"),
     }
 }

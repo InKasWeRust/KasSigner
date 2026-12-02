@@ -149,8 +149,19 @@ pub enum Source<'a> {
         chain: u32,
         index: u32,
     },
-    /// A `45'` group's `cosigner`/`chain`/`index`.
+    /// A `45'` group's `cosigner`/`chain`/`index`: its script's hash, or for
+    /// a group of one key that key.
     Group {
+        group: &'a Group,
+        cosigner: u32,
+        chain: u32,
+        index: u32,
+    },
+    /// A group of one key's coin at the 1-of-1 script's address of its
+    /// `cosigner`/`chain`/`index`, the address releases v1.0.6 to v1.1.1
+    /// gave that place ([`watch::group_one_of_one_address`]). Spent with the
+    /// 1-of-1 script; refused for a group of more keys.
+    OneOfOne {
         group: &'a Group,
         cosigner: u32,
         chain: u32,
@@ -695,6 +706,12 @@ pub fn bundle<'s>(
                 cosigner,
                 chain,
                 index,
+            }
+            | Source::OneOfOne {
+                group,
+                cosigner,
+                chain,
+                index,
             } => Some(BundleHint::Group {
                 group,
                 cosigner,
@@ -1047,21 +1064,22 @@ fn assemble<'s>(
                 cosigner,
                 chain,
                 index,
+            }
+            | Source::OneOfOne {
+                group,
+                cosigner,
+                chain,
+                index,
             } => {
                 if !is_hint_level(chain, index) || cosigner & 0x8000_0000 != 0 {
                     return Err(RequestError::BadHint { coin: i });
                 }
-                let len = group.redeem(cosigner, chain, index, &mut redeems[i])?;
-                let ms = check::multisig(&redeems[i][..len])
-                    .map_err(RequestError::Multisig)?
-                    .ok_or(RequestError::Multisig(MultisigError::Unsupported {
-                        required: 0,
-                        keys: 0,
-                    }))?;
-                scripts[i] =
-                    pay_to_script_hash(&kassigner_kaspa::script::redeem_hash(&redeems[i][..len]));
-                script_lens[i] = PAY_TO_SCRIPT_HASH_LEN;
-                redeem_lens[i] = len;
+                let old = matches!(coin.source, Source::OneOfOne { .. });
+                if old && !group.pays_a_key() {
+                    return Err(kassigner_protocol::group::GroupError::NotOneKey.into());
+                }
+                // The 45' hint either way: the unit finds a group's key by
+                // it alone, one key's pay-to-public-key coin included.
                 input_hints[hints] = Hint {
                     index: i as u8,
                     cosigner,
@@ -1069,8 +1087,29 @@ fn assemble<'s>(
                     addr_index: index,
                 };
                 hints += 1;
-                min_sigs = min_sigs.max(u16::from(ms.required));
-                (ms.total, usize::from(ms.required))
+                if group.pays_a_key() && !old {
+                    // One key pays the key: no script, one signature.
+                    let (script, len) = watch::group_script(group, cosigner, chain, index)?;
+                    scripts[i] = script;
+                    script_lens[i] = len;
+                    redeem_lens[i] = 0;
+                    (1u8, 1usize)
+                } else {
+                    let len = group.redeem(cosigner, chain, index, &mut redeems[i])?;
+                    let ms = check::multisig(&redeems[i][..len])
+                        .map_err(RequestError::Multisig)?
+                        .ok_or(RequestError::Multisig(MultisigError::Unsupported {
+                            required: 0,
+                            keys: 0,
+                        }))?;
+                    scripts[i] = pay_to_script_hash(&kassigner_kaspa::script::redeem_hash(
+                        &redeems[i][..len],
+                    ));
+                    script_lens[i] = PAY_TO_SCRIPT_HASH_LEN;
+                    redeem_lens[i] = len;
+                    min_sigs = min_sigs.max(u16::from(ms.required));
+                    (ms.total, usize::from(ms.required))
+                }
             }
             Source::Kcc3 { address, hint } => {
                 if let Some((chain, index)) = hint {
@@ -1154,7 +1193,9 @@ fn assemble<'s>(
         .zip(redeem_lens.iter())
         .map(|(coin, &len)| match coin.source {
             Source::Account { .. } => 0,
-            Source::Group { .. } => push_len(len) as u64,
+            // One key's coin pushes no script.
+            Source::Group { .. } | Source::OneOfOne { .. } if len == 0 => 0,
+            Source::Group { .. } | Source::OneOfOne { .. } => push_len(len) as u64,
             Source::Kcc3 { .. } => push_len(KCC3_REDEEM_LEN) as u64,
             Source::Card { .. } => CARD_SCRIPT_LEN as u64 - SIGNATURE_SCRIPT_SIZE,
         })
@@ -1191,7 +1232,7 @@ fn assemble<'s>(
                 && crate::watch::group_script(group, cosigner, chain, index)
                     .ok()
                     .as_ref()
-                    .map(|s| &s[..])
+                    .map(|(s, n)| &s[..*n])
                     == sweep_to
         }
     };
@@ -1221,8 +1262,9 @@ fn assemble<'s>(
             if !is_hint_level(chain, index) || cosigner & 0x8000_0000 != 0 {
                 return Err(RequestError::BadChange);
             }
-            **change_script = crate::watch::group_script(group, cosigner, chain, index)?;
-            PAY_TO_SCRIPT_HASH_LEN
+            let (script, len) = crate::watch::group_script(group, cosigner, chain, index)?;
+            **change_script = script;
+            len
         }
     };
     let with_change = change_len > 0;

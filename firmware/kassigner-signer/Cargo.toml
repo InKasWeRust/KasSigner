@@ -69,8 +69,16 @@ esp-bootloader-esp-idf = { version = "=0.6.0", features = ["esp32p4"] }
 default = []
 # The M5Stack CoreS3 unit.
 m5stack = ["dep:kassigner-hal-esp32s3", "kassigner-hal-esp32s3/m5stack", "kassigner-hal-esp32s3/decode"]
-# The Waveshare ESP32-S3-Touch-LCD-2 unit.
+# The Waveshare ESP32-S3-Touch-LCD-2 unit: the board. The firmware is built
+# with one of the two features below, which name the camera module the unit
+# carries; `main.rs` refuses this one alone.
 waveshare = ["dep:kassigner-hal-esp32s3", "kassigner-hal-esp32s3/waveshare", "kassigner-hal-esp32s3/decode"]
+# The Waveshare with the fixed-focus camera module, mounted upright.
+waveshare-ff = ["waveshare"]
+# The Waveshare with the autofocus camera module, mounted rotated 180
+# degrees: its picture is flipped on both axes. No autofocus runs on either
+# (`kassigner_hal_esp32s3::waveshare::sensor`).
+waveshare-af = ["waveshare"]
 # The Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5 unit, RISC-V, on the esp-hal fork.
 # Without the board crate's `unstable`, which makes its register-level
 # modules public for its own hardware tests (`p4-hwtest` turns it on
@@ -79,8 +87,8 @@ p4 = ["dep:kassigner-hal-esp32p4"]
 
 # Says on the console bring-up's measurements and what the user is doing:
 # screens, review pages, kpubs, codes read, timings. For the bench, through
-# `m5-diag`, `ws-diag` and `p4-diag`; the shipping build says only the boot,
-# the checks and what went wrong.
+# `m5-diag`, `ws-af-diag`, `ws-ff-diag` and `p4-diag`; the shipping build
+# says only the boot, the checks and what went wrong.
 diag = []
 
 # The seed probe, one file for all three units. It derives receive address

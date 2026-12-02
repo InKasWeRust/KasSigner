@@ -127,10 +127,8 @@ fn imports_and_addresses_are_the_sdks() {
     let mut redeem = [0u8; kassigner_sdk::watch::MAX_REDEEM];
     let m = sdk_g.redeem(0, RECEIVE, 0, &mut redeem).unwrap();
     assert_eq!(g.redeem(0, RECEIVE, 0).unwrap(), &redeem[..m]);
-    assert_eq!(
-        g.script(0, RECEIVE, 0).unwrap(),
-        kassigner_sdk::watch::group_script(&sdk_g, 0, RECEIVE, 0).unwrap()
-    );
+    let (script, len) = kassigner_sdk::watch::group_script(&sdk_g, 0, RECEIVE, 0).unwrap();
+    assert_eq!(g.script(0, RECEIVE, 0).unwrap(), &script[..len]);
     assert_eq!(Group::from_descriptor(&g.descriptor().unwrap()).unwrap(), g);
     assert!(Group::from_descriptor("multi_hd45(2,kpubnonsense)").is_err());
 
@@ -1547,4 +1545,25 @@ fn a_request_over_the_block_storage_limit_is_refused() {
         ok.build(100, &rates, &p).is_ok(),
         "a healthy send still builds"
     );
+}
+
+/// A group of one key: its address and script pay the key, its old 1-of-1
+/// address is the SDK's, and a coin there is spent with the 1-of-1 script.
+#[test]
+fn a_group_of_one_key_pays_its_key() {
+    let line = format!("multi_hd45(1,{ABANDON12_KPUB45})");
+    let g = Group::from_descriptor(&line).unwrap();
+    let sdk_g = kassigner_sdk::watch::Group::from_descriptor(&line).unwrap();
+    assert!(g.pays_a_key());
+    assert!(g.address(0, RECEIVE, 0).unwrap().starts_with("kaspa:q"));
+    assert_eq!(g.script(0, RECEIVE, 0).unwrap().len(), 34);
+    let mut out = [0u8; MAX_ADDRESS_LEN];
+    let n = kassigner_sdk::watch::group_one_of_one_address(&sdk_g, 0, CHANGE, 3, &mut out).unwrap();
+    let old = g.one_of_one_address(0, CHANGE, 3).unwrap();
+    assert_eq!(old.as_bytes(), &out[..n]);
+    assert!(old.starts_with("kaspa:p"));
+    assert!(Group::from_descriptor(&descriptor())
+        .unwrap()
+        .one_of_one_address(0, RECEIVE, 0)
+        .is_err());
 }

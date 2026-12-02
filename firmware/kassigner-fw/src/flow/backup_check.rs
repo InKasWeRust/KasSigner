@@ -212,12 +212,12 @@ impl<'b, const N: usize> Flow<'b, N> {
         }
     }
 
-    /// After the words: a dice seed to its passphrase, a new seed or BIP85
+    /// After the words: a new seed or a dice seed to its passphrase, a BIP85
     /// child stored, Show Seed Words back to Seed Backup.
     pub(super) fn words_done(&mut self) {
         match self.after_words {
-            AfterWords::Passphrase => self.ask_passphrase(),
-            AfterWords::Store | AfterWords::NewSeed => match self.pending.take() {
+            AfterWords::Passphrase | AfterWords::NewSeed => self.ask_passphrase(),
+            AfterWords::Store => match self.pending.take() {
                 Some(mut m) => self.store(&mut m, b""),
                 None => self.state = State::Home,
             },

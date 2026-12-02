@@ -119,6 +119,32 @@ impl RequestBuilder {
         Ok(())
     }
 
+    /// Spend `coin`, of a group of one key's 1-of-1 script address at
+    /// `cosigner`/`chain`/`index` ([`Group::one_of_one_address`]), the
+    /// address releases v1.0.6 to v1.1.1 gave that place. A group of more
+    /// keys is refused when the request is built.
+    ///
+    /// # Errors
+    ///
+    /// As [`RequestBuilder::spend_account`].
+    pub fn spend_group_one_of_one(
+        &self,
+        group: &Group,
+        cosigner: u32,
+        chain: u32,
+        index: u32,
+        coin: Coin,
+    ) -> Result<(), Fault> {
+        lock(&self.inner).spend_group_one_of_one(
+            group.inner(),
+            cosigner,
+            chain,
+            index,
+            &coin.host()?,
+        );
+        Ok(())
+    }
+
     /// Spend `coin`, of a `22'` address, with its `chain`/`index` under the
     /// `22'` account if known.
     ///

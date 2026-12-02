@@ -55,10 +55,25 @@ compile_error!("pick one unit: --features m5stack, --features waveshare or --fea
     target_arch = "xtensa",
     not(any(feature = "m5stack", feature = "waveshare"))
 ))]
-compile_error!("an S3 build needs a unit: --features m5stack or --features waveshare");
+compile_error!(
+    "an S3 build needs a unit: --features m5stack, --features waveshare-ff or --features waveshare-af"
+);
 
 #[cfg(all(target_arch = "riscv32", not(feature = "p4")))]
 compile_error!("a RISC-V build is the P4: --features p4");
+
+// The Waveshare carries one of two camera modules, mounted opposite ways,
+// and nothing on the board says which: the build names it.
+#[cfg(all(
+    feature = "waveshare",
+    not(any(feature = "waveshare-ff", feature = "waveshare-af"))
+))]
+compile_error!(
+    "a Waveshare build names its camera module: --features waveshare-ff or --features waveshare-af"
+);
+
+#[cfg(all(feature = "waveshare-ff", feature = "waveshare-af"))]
+compile_error!("pick one camera module: --features waveshare-ff or --features waveshare-af");
 
 // The stack probe is the S3 units' alone: the P4's crate has none.
 #[cfg(all(feature = "p4", feature = "stackprobe"))]

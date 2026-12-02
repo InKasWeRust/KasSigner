@@ -26,13 +26,14 @@ Step by step, from nothing. No experience with terminals is assumed.
 | --- | --- | --- | --- | --- |
 | Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5 | ESP32-P4, revision v1.3 | macOS, esptool 4.13.0 | 15 November 2026 | Every step run: locked from blank, Verified OK; updated with signed firmware; unsigned firmware refused; brought back with the signed firmware |
 | M5Stack CoreS3 | ESP32-S3 | macOS, esptool 4.13.0 | 15 November 2026 | On a unit locked earlier: step 10b, and an update with signed firmware (1.2 MB in 18 seconds, in one go). Locking from blank (steps 8 and 9) not run with this guide |
-| Waveshare ESP32-S3-Touch-LCD-2 | ESP32-S3 | macOS, esptool 4.13.0 | 15 November 2026 | On a unit locked earlier: step 10b, and an update with signed firmware (1.2 MB in 21 seconds, in one go). Locking from blank (steps 8 and 9) not run with this guide |
+| Waveshare ESP32-S3-Touch-LCD-2 | ESP32-S3 | macOS, esptool 4.13.0 | 15 November and 1 December 2026 | On 1 December, a new unit as it came from its box, nothing of ours installed first, with the autofocus camera and the 1.1.1 files: steps 5 to 10 run, locked from blank, Verified OK, step 10b as the guide says (the three files written in under 10 seconds). That run was a test of the guide: installing the firmware first and seeing the unit work, as "What you need" says, is still the advice. On 15 November, on a unit locked earlier: step 10b, and an update with signed firmware (1.2 MB in 21 seconds, in one go) |
 
 Steps 4 to 6 (the key, signing, checking) touch no unit and are the same
 for all three. Step 10b and the update have been run on all three units.
-For the two S3 units, locking from blank (steps 7 to 9) is written from
-the tools' and the chip's source: it is the same bootloader code that
-locked the P4, in the S3's own build.
+Locking from blank (steps 7 to 9) has been run on the P4 and on the
+Waveshare S3. For the M5 it is written from the tools' and the chip's
+source: it is the same chip, and the same bootloader file, as the Waveshare
+S3's.
 
 Each step says what you should see. **If you see something else, stop there
 and do not go on.**
@@ -75,30 +76,31 @@ Time needed: about 30 minutes the first time.
 - Optional: an offline storage device, to keep a copy of the key.
 - A charged unit (M5) or a steady USB port (Waveshare). Power must not drop
   during step 8.
-- Three files from the KasSigner 1.1.1 release (next section).
+- Three files from the KasSigner 1.1.2 release (next section).
 
 ## The release files
 
-Everything comes from one page, the KasSigner 1.1.1 release:
+Everything comes from one page, the KasSigner 1.1.2 release:
 
-**https://github.com/InKasWeRust/KasSigner/releases/tag/v1.1.1**
+**https://github.com/InKasWeRust/KasSigner/releases/tag/v1.1.2**
 
 Scroll down to **Assets**. The release holds these files:
 
 | File | What it is | Needed to lock? |
 | --- | --- | --- |
-| `kassigner-1.1.1-esp32s3-secure-bootloader.bin` | The Secure Boot bootloader for the two S3 units, unsigned | **yes**, M5 and Waveshare |
-| `kassigner-1.1.1-partition-table.bin` | The flash layout for the two S3 units | **yes**, M5 and Waveshare |
-| `kassigner-1.1.1-m5stack.bin` | The firmware for the M5Stack CoreS3 | **yes**, M5 only |
-| `kassigner-1.1.1-waveshare.bin` | The firmware for the Waveshare ESP32-S3-Touch-LCD-2 | **yes**, Waveshare only |
-| `kassigner-1.1.1-m5stack-full.bin` | Everything in one file, for a first install on a new M5 | no |
-| `kassigner-1.1.1-waveshare-full.bin` | The same for the Waveshare | no |
-| `kassigner-1.1.1-esp32p4-secure-bootloader.bin` | The Secure Boot bootloader for the P4, unsigned | **yes**, P4 only |
-| `kassigner-1.1.1-partition-table-p4-secure.bin` | The flash layout for a locked P4 | **yes**, P4 only |
-| `kassigner-1.1.1-p4.bin` | The firmware for the P4 | **yes**, P4 only |
-| `kassigner-1.1.1-p4-full.bin` | Everything in one file, for a first install on a new P4 | no |
+| `kassigner-1.1.2-esp32s3-secure-bootloader.bin` | The Secure Boot bootloader for the two S3 units, unsigned | **yes**, M5 and Waveshare |
+| `kassigner-1.1.2-partition-table.bin` | The flash layout for the two S3 units | **yes**, M5 and Waveshare |
+| `kassigner-1.1.2-m5stack.bin` | The firmware for the M5Stack CoreS3 | **yes**, M5 only |
+| `kassigner-1.1.2-waveshare-ff.bin` | The firmware for the Waveshare ESP32-S3-Touch-LCD-2 with the fixed-focus camera | **yes**, that Waveshare only |
+| `kassigner-1.1.2-waveshare-af.bin` | The firmware for the Waveshare ESP32-S3-Touch-LCD-2 with the autofocus camera | **yes**, that Waveshare only |
+| `kassigner-1.1.2-m5stack-full.bin` | Everything in one file, for a first install on a new M5 | no |
+| `kassigner-1.1.2-waveshare-ff-full.bin`, `kassigner-1.1.2-waveshare-af-full.bin` | The same for the Waveshare, one for each camera | no |
+| `kassigner-1.1.2-esp32p4-secure-bootloader.bin` | The Secure Boot bootloader for the P4, unsigned | **yes**, P4 only |
+| `kassigner-1.1.2-partition-table-p4-secure.bin` | The flash layout for a locked P4 | **yes**, P4 only |
+| `kassigner-1.1.2-p4.bin` | The firmware for the P4 | **yes**, P4 only |
+| `kassigner-1.1.2-p4-full.bin` | Everything in one file, for a first install on a new P4 | no |
 | `SHA256SUMS` | The list of every file's SHA-256 | to check the downloads |
-| `KasSg111.txt` | That list's signature, made on a KasSigner | to check the list |
+| `KasSg112.txt` | That list's signature, made on a KasSigner | to check the list |
 | `COPYING`, `THIRD_PARTY_NOTICES` | The licenses | no |
 
 **Download three files**: the bootloader, the partition table, and the
@@ -106,9 +108,10 @@ firmware for your unit.
 
 | Your unit | The three files |
 | --- | --- |
-| M5Stack CoreS3 | `kassigner-1.1.1-esp32s3-secure-bootloader.bin`, `kassigner-1.1.1-partition-table.bin`, `kassigner-1.1.1-m5stack.bin` |
-| Waveshare ESP32-S3-Touch-LCD-2 | `kassigner-1.1.1-esp32s3-secure-bootloader.bin`, `kassigner-1.1.1-partition-table.bin`, `kassigner-1.1.1-waveshare.bin` |
-| Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5 | `kassigner-1.1.1-esp32p4-secure-bootloader.bin`, `kassigner-1.1.1-partition-table-p4-secure.bin`, `kassigner-1.1.1-p4.bin` |
+| M5Stack CoreS3 | `kassigner-1.1.2-esp32s3-secure-bootloader.bin`, `kassigner-1.1.2-partition-table.bin`, `kassigner-1.1.2-m5stack.bin` |
+| Waveshare ESP32-S3-Touch-LCD-2, fixed-focus camera | `kassigner-1.1.2-esp32s3-secure-bootloader.bin`, `kassigner-1.1.2-partition-table.bin`, `kassigner-1.1.2-waveshare-ff.bin` |
+| Waveshare ESP32-S3-Touch-LCD-2, autofocus camera | `kassigner-1.1.2-esp32s3-secure-bootloader.bin`, `kassigner-1.1.2-partition-table.bin`, `kassigner-1.1.2-waveshare-af.bin` |
+| Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5 | `kassigner-1.1.2-esp32p4-secure-bootloader.bin`, `kassigner-1.1.2-partition-table-p4-secure.bin`, `kassigner-1.1.2-p4.bin` |
 
 The P4's bootloader and partition table are **not** the S3's. Each chip
 takes only its own.
@@ -118,7 +121,7 @@ Mind the names: the firmware you need is the one **without** `-full`. The
 here.
 
 **Check them before you use them.** Download `SHA256SUMS` and
-`KasSg111.txt` too, and follow [INSTALL.md](INSTALL.md) step 1: it shows
+`KasSg112.txt` too, and follow [INSTALL.md](INSTALL.md) step 1: it shows
 how to check the list's signature and each file's SHA-256 against the list.
 Do not sign a file you have not checked.
 
@@ -273,20 +276,20 @@ locked with it.
 M5Stack CoreS3 and Waveshare ESP32-S3-Touch-LCD-2:
 
 ```
-python -m espsecure sign_data --version 2 --keyfile my-kassigner-key.pem --output bootloader-signed.bin kassigner-1.1.1-esp32s3-secure-bootloader.bin
+python -m espsecure sign_data --version 2 --keyfile my-kassigner-key.pem --output bootloader-signed.bin kassigner-1.1.2-esp32s3-secure-bootloader.bin
 ```
 
 Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5:
 
 ```
-python -m espsecure sign_data --version 2 --keyfile my-kassigner-key.pem --output bootloader-signed.bin kassigner-1.1.1-esp32p4-secure-bootloader.bin
+python -m espsecure sign_data --version 2 --keyfile my-kassigner-key.pem --output bootloader-signed.bin kassigner-1.1.2-esp32p4-secure-bootloader.bin
 ```
 
 **You should see** lines like these:
 
 ```
 1 signing key(s) found.
-Signed 24576 bytes of data from kassigner-1.1.1-esp32s3-secure-bootloader.bin. Signature sector now has 1 signature blocks.
+Signed 24576 bytes of data from kassigner-1.1.2-esp32s3-secure-bootloader.bin. Signature sector now has 1 signature blocks.
 ```
 
 The number of bytes may differ. A line about "Padding data contents" may
@@ -297,19 +300,25 @@ come first. Both are normal.
 M5Stack CoreS3:
 
 ```
-python -m espsecure sign_data --version 2 --keyfile my-kassigner-key.pem --output firmware-signed.bin kassigner-1.1.1-m5stack.bin
+python -m espsecure sign_data --version 2 --keyfile my-kassigner-key.pem --output firmware-signed.bin kassigner-1.1.2-m5stack.bin
 ```
 
-Waveshare ESP32-S3-Touch-LCD-2:
+Waveshare ESP32-S3-Touch-LCD-2 with the fixed-focus camera:
 
 ```
-python -m espsecure sign_data --version 2 --keyfile my-kassigner-key.pem --output firmware-signed.bin kassigner-1.1.1-waveshare.bin
+python -m espsecure sign_data --version 2 --keyfile my-kassigner-key.pem --output firmware-signed.bin kassigner-1.1.2-waveshare-ff.bin
+```
+
+Waveshare ESP32-S3-Touch-LCD-2 with the autofocus camera:
+
+```
+python -m espsecure sign_data --version 2 --keyfile my-kassigner-key.pem --output firmware-signed.bin kassigner-1.1.2-waveshare-af.bin
 ```
 
 Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5:
 
 ```
-python -m espsecure sign_data --version 2 --keyfile my-kassigner-key.pem --output firmware-signed.bin kassigner-1.1.1-p4.bin
+python -m espsecure sign_data --version 2 --keyfile my-kassigner-key.pem --output firmware-signed.bin kassigner-1.1.2-p4.bin
 ```
 
 **You should see** `1 signing key(s) found.` and a `Signed … bytes` line.
@@ -431,13 +440,13 @@ do not remove it.
 M5Stack CoreS3 and Waveshare ESP32-S3-Touch-LCD-2:
 
 ```
-python -m esptool --chip esp32s3 --after no_reset write_flash 0x0 bootloader-signed.bin 0x8000 kassigner-1.1.1-partition-table.bin 0x10000 firmware-signed.bin
+python -m esptool --chip esp32s3 --after no_reset write_flash 0x0 bootloader-signed.bin 0x8000 kassigner-1.1.2-partition-table.bin 0x10000 firmware-signed.bin
 ```
 
 Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5:
 
 ```
-python -m esptool --chip esp32p4 --no-stub --after no_reset write_flash 0x2000 bootloader-signed.bin 0xC000 kassigner-1.1.1-partition-table-p4-secure.bin 0x10000 firmware-signed.bin
+python -m esptool --chip esp32p4 --no-stub --after no_reset write_flash 0x2000 bootloader-signed.bin 0xC000 kassigner-1.1.2-partition-table-p4-secure.bin 0x10000 firmware-signed.bin
 ```
 
 The three numbers (`0x0`, `0x8000`, `0x10000`, or the P4's `0x2000`,
@@ -490,8 +499,9 @@ That is it: the unit is locked with your key.
 
 **10a. On the unit.** The hash on the verification screen shows the first 8
 and the last 8 characters of the firmware's SHA-256. Compare them with the
-line for your unit's firmware file (`kassigner-1.1.1-m5stack.bin`,
-`kassigner-1.1.1-waveshare.bin` or `kassigner-1.1.1-p4.bin`) in the
+line for your unit's firmware file (`kassigner-1.1.2-m5stack.bin`,
+`kassigner-1.1.2-waveshare-ff.bin`, `kassigner-1.1.2-waveshare-af.bin` or
+`kassigner-1.1.2-p4.bin`) in the
 release's `SHA256SUMS`. They must match. Signing does not change this hash.
 
 **10b. From the computer.** M5 and Waveshare S3: put the unit in download
@@ -577,13 +587,13 @@ state it is in:
 To write all three files again to a **locked** unit, M5 or Waveshare S3:
 
 ```
-python -m esptool --chip esp32s3 --no-stub write_flash 0x0 bootloader-signed.bin 0x8000 kassigner-1.1.1-partition-table.bin 0x10000 firmware-signed.bin
+python -m esptool --chip esp32s3 --no-stub write_flash 0x0 bootloader-signed.bin 0x8000 kassigner-1.1.2-partition-table.bin 0x10000 firmware-signed.bin
 ```
 
 P4:
 
 ```
-python -m esptool --chip esp32p4 --no-stub write_flash 0x2000 bootloader-signed.bin 0xC000 kassigner-1.1.1-partition-table-p4-secure.bin 0x10000 firmware-signed.bin
+python -m esptool --chip esp32p4 --no-stub write_flash 0x2000 bootloader-signed.bin 0xC000 kassigner-1.1.2-partition-table-p4-secure.bin 0x10000 firmware-signed.bin
 ```
 
 then press reset. A locked unit always comes back with files signed by its
@@ -674,7 +684,7 @@ The differences from the S3 units, all already in the steps above:
 | Chip revision | any | v1.3 only |
 | Bootloader file | `…-esp32s3-secure-bootloader.bin` | `…-esp32p4-secure-bootloader.bin` |
 | Table file | `…-partition-table.bin` | `…-partition-table-p4-secure.bin` |
-| Firmware file | `…-m5stack.bin`, `…-waveshare.bin` | `…-p4.bin` |
+| Firmware file | `…-m5stack.bin`, `…-waveshare-ff.bin`, `…-waveshare-af.bin` | `…-p4.bin` |
 | Places in the write command | `0x0`, `0x8000`, `0x10000` | `0x2000`, `0xC000`, `0x10000` |
 | Signed bootloader's size | 28672 expected, 32768 at most | 32768 expected, 40960 at most |
 

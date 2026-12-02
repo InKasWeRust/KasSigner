@@ -159,9 +159,9 @@ impl<'b, const N: usize> Flow<'b, N> {
         self.addr_len = 0;
         wipe::wipe(&mut self.key_text);
         self.key_len = 0;
-        // A group's P2SH address from its keys at the cosigner's branch,
-        // chain and index: one step from the kept keys once worked out, else
-        // all three.
+        // A group's address from its keys at the cosigner's branch, chain
+        // and index (its script's hash, or a group of one key's key): one
+        // step from the kept keys once worked out, else all three.
         if self.addr_group {
             if let Some(group) = self.group.as_ref() {
                 let (cosigner, change, index) =

@@ -57,7 +57,7 @@
 #                               published as `KasSg<digits>.txt`, the
 #                               version's digits without its dots
 #
-# for <board> in m5stack, waveshare, p4, and <version> the root
+# for <board> in m5stack, waveshare-ff, waveshare-af, p4, and <version> the root
 # `Cargo.toml`'s (`release/version.sh`), so two releases' files never share
 # a name. No key of any kind enters this build or is needed to reproduce it.
 #

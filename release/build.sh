@@ -31,6 +31,10 @@
 # unit. A blank unit says it is not provisioned; one provisioned by its
 # owner, running it signed with the owner's key, says Verified OK.
 #
+# The Waveshare S3 is two boards here, `waveshare-ff` and `waveshare-af`,
+# for its two camera modules (fixed focus, and autofocus mounted rotated):
+# nothing on the unit says which it carries, so each has its own files.
+#
 # Nothing may depend on the time or the folder: the Dockerfile pins the
 # folder and `SOURCE_DATE_EPOCH`, which `esp-bootloader-esp-idf` writes into
 # the app descriptor as the build date.
@@ -49,7 +53,7 @@ NAME="kassigner-$(sh "$ROOT/release/version.sh")"
 sh "$ROOT/firmware/kassigner-hal-esp32p4/esp-hal-fork/fork.sh"
 
 # One board: build it and write its two images before the next board is
-# built, since the two S3 boards build to the same path.
+# built, since the S3 boards build to the same path.
 board() {
     name="$1"
     target="$2"
@@ -67,7 +71,8 @@ board() {
 }
 
 board m5stack xtensa-esp32s3-none-elf esp32s3
-board waveshare xtensa-esp32s3-none-elf esp32s3
+board waveshare-ff xtensa-esp32s3-none-elf esp32s3
+board waveshare-af xtensa-esp32s3-none-elf esp32s3
 board p4 riscv32imafc-unknown-none-elf esp32p4
 
 espflash partition-table -S --to-binary \

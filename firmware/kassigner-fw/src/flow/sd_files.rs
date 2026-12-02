@@ -679,7 +679,9 @@ impl<'b, const N: usize> Flow<'b, N> {
         let mut payload = [0u8; 33];
         // The shared address check, as for a signed message's.
         match crate::checks::decode_expecting(Prefix::Mainnet, text, &mut payload) {
-            Ok((Version::ScriptHash, _)) if text.len() <= MAX_ADDRESS_LEN => {
+            Ok((v, _))
+                if crate::checks::group_address_version(v) && text.len() <= MAX_ADDRESS_LEN =>
+            {
                 self.file_addr[..text.len()].copy_from_slice(text);
                 self.file_addr_len = text.len();
                 self.state = State::FileAddress;

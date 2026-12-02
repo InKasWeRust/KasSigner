@@ -17,8 +17,16 @@
 //! its place in that order ([`Group::position`]); an address derives every
 //! key at one cosigner index, chain and index
 //! ([`kassigner_kaspa::multisig::address_keys`]) into upstream's redeem
-//! script. Only kpubs are taken, so the text sorts as upstream's; an `xpub`
-//! or a `ktub` is refused ([`GroupError::NotAKpub`]), not converted.
+//! script, and pays its hash; a group of one key has no script, and its
+//! addresses pay that key ([`kassigner_kaspa::multisig::payee`], upstream's
+//! `create_address`). Only kpubs are taken, so the text sorts as upstream's;
+//! an `xpub` or a `ktub` is refused ([`GroupError::NotAKpub`]), not
+//! converted.
+//!
+//! Releases v1.0.6 to v1.1.1 gave a group of one key the address of its
+//! 1-of-1 script instead, an address no other wallet derives. Coins sent
+//! there are still found and spent: [`Group::one_of_one_address`] and
+//! [`Group::redeem`].
 //!
 //! Stricter than upstream, never contrary: at most `N` keys, a device's
 //! limit, and no key twice, by its public key whatever its text says, as its
@@ -33,10 +41,10 @@
 use kassigner_kaspa::address::{self, Prefix as Network, Version};
 use kassigner_kaspa::bip32_public::{ExtendedPublicKey, Prefix};
 use kassigner_kaspa::multisig::{
-    address_keys, check_threshold, redeem_script, redeem_script_len, sort_cosigners, MultisigError,
-    MAX_KEYS,
+    address_keys, check_threshold, payee, redeem_script, redeem_script_len, sort_cosigners,
+    MultisigError, Payee, MAX_KEYS,
 };
-use kassigner_kaspa::script::{multisig_shape, redeem_hash};
+use kassigner_kaspa::script::{multisig_shape, redeem_hash, PAY_TO_SCRIPT_HASH_LEN};
 
 use crate::descriptor::{self, DescriptorError, KPUB_STR_LEN};
 
@@ -58,6 +66,9 @@ pub enum GroupError {
     TooManyKeys { found: usize, limit: usize },
     /// A threshold of zero: such a script is spent with no signature.
     NoThreshold,
+    /// A 1-of-1 script's address asked of a group of more keys, whose
+    /// addresses are its scripts' anyway.
+    NotOneKey,
     /// What the multisig rules refuse: no keys, a threshold above them, a
     /// derivation that fails, a buffer too small.
     Multisig(MultisigError),
@@ -177,9 +188,17 @@ impl<const N: usize> Group<N> {
         self.keys().iter().position(|k| k == account)
     }
 
+    /// Whether the group's addresses pay a key rather than a script: a group
+    /// of one key.
+    pub const fn pays_a_key(&self) -> bool {
+        self.total == 1
+    }
+
     /// The redeem script of the address at `cosigner`, `chain`, `index`, into
     /// `out`; returns its length. `cosigner` is the branch: whose index every
-    /// key is derived at.
+    /// key is derived at. For a group of one key, the 1-of-1 script that
+    /// [`Group::one_of_one_address`] pays: none of its addresses pays it now,
+    /// but coins sent there by earlier releases are spent with it.
     ///
     /// # Errors
     ///
@@ -197,6 +216,31 @@ impl<const N: usize> Group<N> {
         Ok(redeem_script(self.required, &xs[..n], out)?)
     }
 
+    /// What the address at `cosigner`, `chain`, `index` pays: its script's
+    /// hash, or for a group of one key that key.
+    fn payee(&self, cosigner: u32, chain: u32, index: u32) -> Result<Payee, GroupError> {
+        let mut xs = [[0u8; 32]; MAX_KEYS];
+        let n = address_keys(self.keys(), cosigner, chain, index, &mut xs)?;
+        Ok(payee(self.required, &xs[..n])?)
+    }
+
+    /// The locking script of the address at `cosigner`, `chain`, `index`,
+    /// into the front of `out`; returns its length: pay-to-script-hash of
+    /// [`Group::redeem`], or for a group of one key pay-to-public-key.
+    ///
+    /// # Errors
+    ///
+    /// As [`Group::redeem`].
+    pub fn script(
+        &self,
+        cosigner: u32,
+        chain: u32,
+        index: u32,
+        out: &mut [u8; PAY_TO_SCRIPT_HASH_LEN],
+    ) -> Result<usize, GroupError> {
+        Ok(self.payee(cosigner, chain, index)?.script(out))
+    }
+
     /// The address at `cosigner`, `chain`, `index`, on `network`, as text
     /// into `out`; returns its length.
     ///
@@ -212,6 +256,30 @@ impl<const N: usize> Group<N> {
         index: u32,
         out: &mut [u8],
     ) -> Result<usize, GroupError> {
+        let p = self.payee(cosigner, chain, index)?;
+        payee_address(network, &p, out)
+    }
+
+    /// The address of a group of one key's 1-of-1 script at `cosigner`,
+    /// `chain`, `index`, on `network`, as text into `out`; returns its
+    /// length. The address releases v1.0.6 to v1.1.1 gave that place; no
+    /// address of the group pays it now ([`Group::address`]), and it is kept
+    /// so coins sent there are found and spent.
+    ///
+    /// # Errors
+    ///
+    /// `NotOneKey` for a group of more keys; as [`Group::address`].
+    pub fn one_of_one_address(
+        &self,
+        network: Network,
+        cosigner: u32,
+        chain: u32,
+        index: u32,
+        out: &mut [u8],
+    ) -> Result<usize, GroupError> {
+        if !self.pays_a_key() {
+            return Err(GroupError::NotOneKey);
+        }
         let mut script = [0u8; MAX_REDEEM];
         let n = self.redeem(cosigner, chain, index, &mut script)?;
         script_address(network, &script[..n], out)
@@ -231,9 +299,8 @@ impl<const N: usize> Group<N> {
         keys: &[[u8; 32]; N],
         out: &mut [u8],
     ) -> Result<usize, GroupError> {
-        let mut script = [0u8; MAX_REDEEM];
-        let n = redeem_script(self.required, &keys[..self.total], &mut script)?;
-        script_address(network, &script[..n], out)
+        let p = payee(self.required, &keys[..self.total])?;
+        payee_address(network, &p, out)
     }
 
     /// The group's descriptor, `multi_hd45(M,<kpub>,...)`, keys in cosigner
@@ -291,8 +358,14 @@ fn first_key(texts: &[&str]) -> Result<ExtendedPublicKey, GroupError> {
     kpub(first).ok_or(GroupError::NotAKpub { index: 0 })
 }
 
+/// A payee's address on `network`, as text into `out`; returns its length.
+/// Every address of a group is made here.
+fn payee_address(network: Network, p: &Payee, out: &mut [u8]) -> Result<usize, GroupError> {
+    address::encode(network, p.version(), p.payload(), out).map_err(|_| GroupError::BufferTooSmall)
+}
+
 /// A redeem script's pay-to-script-hash address on `network`, as text into
-/// `out`; returns its length. Every address a group writes is made here.
+/// `out`; returns its length: [`Group::one_of_one_address`]'s.
 fn script_address(network: Network, script: &[u8], out: &mut [u8]) -> Result<usize, GroupError> {
     address::encode(network, Version::ScriptHash, &redeem_hash(script), out)
         .map_err(|_| GroupError::BufferTooSmall)

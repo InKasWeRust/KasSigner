@@ -124,17 +124,39 @@ impl Group {
     }
 
     /// The locking script at `cosigner`/`chain`/`index`, paying the redeem
-    /// script's hash.
+    /// script's hash, or for a group of one key that key.
     pub fn script(&self, cosigner: u32, chain: u32, index: u32) -> Result<Vec<u8>, Fault> {
-        Ok(watch::group_script(&self.inner, cosigner, chain, index)
-            .map_err(Fault::of)?
-            .to_vec())
+        let (script, len) =
+            watch::group_script(&self.inner, cosigner, chain, index).map_err(Fault::of)?;
+        Ok(script[..len].to_vec())
     }
 
     /// The mainnet address at `cosigner`/`chain`/`index`.
     pub fn address(&self, cosigner: u32, chain: u32, index: u32) -> Result<String, Fault> {
         let mut out = [0u8; MAX_ADDRESS_LEN];
         let n = watch::group_address(&self.inner, cosigner, chain, index, &mut out)
+            .map_err(Fault::of)?;
+        Ok(text(&out[..n]))
+    }
+
+    /// Whether the group's addresses pay a key rather than a script: a group
+    /// of one key.
+    pub fn pays_a_key(&self) -> bool {
+        self.inner.pays_a_key()
+    }
+
+    /// For a group of one key, the mainnet address of its 1-of-1 script at
+    /// `cosigner`/`chain`/`index`: the address releases v1.0.6 to v1.1.1
+    /// gave that place, where coins may still sit
+    /// ([`spend_group_one_of_one`](crate::request::RequestBuilder::spend_group_one_of_one)).
+    pub fn one_of_one_address(
+        &self,
+        cosigner: u32,
+        chain: u32,
+        index: u32,
+    ) -> Result<String, Fault> {
+        let mut out = [0u8; MAX_ADDRESS_LEN];
+        let n = watch::group_one_of_one_address(&self.inner, cosigner, chain, index, &mut out)
             .map_err(Fault::of)?;
         Ok(text(&out[..n]))
     }

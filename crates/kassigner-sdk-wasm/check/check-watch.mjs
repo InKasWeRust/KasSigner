@@ -39,6 +39,15 @@ check(receive0.startsWith("kaspa:q"), receive0);
 check(sdk.addressOfScript(a.script(0, 0)) === receive0, "the address of a script");
 check(same(sdk.scriptOfAddress(receive0), a.script(0, 0)), "the script of an address");
 
+// A vault of one key pays its key, as rusty-kaspa 2.1.0's own wallet makes the
+// address (spec/vectors/v110/multisig); its old 1-of-1 address, the one
+// v1.0.6 to v1.1.1 gave, is still made.
+const groups = JSON.parse(readFileSync(join(vectors, "multisig", "groups.json"), "utf8"));
+const one = sdk.Group.fromDescriptor(`multi_hd45(1,${groups.account_kpubs[0]})`);
+check(one.paysAKey && one.address(0, 0, 0) === groups.groups[0].wallets[0].receive[0], "a vault of one key pays its key");
+check(one.script(0, 0, 0).length === 34, "its key's script");
+check(one.oneOfOneAddress(0, 0, 0) === groups.one_of_one_script_addresses[0].receive[0], "its old 1-of-1 address");
+
 // A mining reward waits to mature.
 const mined = 90_000_000n;
 const reward = sdk.Coin.withEntry("01".repeat(32), 1, 3n * KAS, mined, true);
