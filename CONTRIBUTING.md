@@ -51,7 +51,8 @@ Open an issue with:
 - what you did, step by step;
 - what you expected, and what happened instead;
 - the console log, if you can; a `diag` build adds what the unit was doing
-  ([On a unit](#on-a-unit)).
+  ([On a unit](#on-a-unit)). Use a test seed for it: a `diag` log prints
+  kpubs, fingerprints and every review page.
 
 **Never post your words, a SeedQR, a backup, or a photo of a screen showing a
 secret.**
@@ -78,7 +79,11 @@ Some things will not be merged, however well they are done:
 
    ```sh
    cargo fmt --all -- --check && cargo +esp195 test-all && cargo +esp195 clippy-all && cargo deny check
+   cargo +esp195 test --locked --release -p kassigner-fw --test flow
    ```
+
+   The second line runs the flow tests optimised, as CI does: the memory
+   tests run only there.
 
 5. If you touched one of these, check it as CI does:
 
@@ -228,7 +233,9 @@ From the two board crates, besides the hardware tests:
 
 The wipe probe is loaded with one seed only, the published test seed its
 notes give in words. Never load another on it: its console stays open on a
-locked unit too.
+locked unit too. The stack probe likewise takes the abandon test seeds only.
+Of the Waveshare lines, only the wipe probe's name the camera module; the
+other `ws-` lines build for the autofocus one.
 
 ### Auto-generated files
 

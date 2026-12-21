@@ -55,10 +55,10 @@ attacker has to get through all of them.
 | Wall | What it does |
 | --- | --- |
 | Air gap | No network stack. Switching the radio off is the first thing the firmware does at boot; on the P4 board, its separate Wi-Fi chip is held powered down. Data moves only as QR codes on a screen or files on an SD card, never across a cable. A unit not locked with Secure Boot (below) keeps its USB port open for flashing and logs, and runs whatever anyone flashes to it: it is for testing only. Locking is the owner's choice, and theirs to do: lock a unit before trusting it with a seed. |
-| Memory only | Nothing is ever written to flash, settings included. Seeds and keys live in RAM. A loaded seed stays until you delete it; a private key shown by Signing Keys is wiped when its screen is left. Everything is wiped on a 6-second hold of the logo, after 4 idle minutes, on a crash and at power-off. |
+| Memory only | Nothing is ever written to flash, settings included. Seeds and keys live in RAM. A loaded seed stays until you delete it; a private key shown by Signing Keys is wiped when its screen is left. Seeds, keys and everything typed are wiped on a 6-second hold of the logo, after 4 idle minutes, on a crash and at power-off. |
 | Boot self-tests | At every boot the unit checks its arithmetic, its memory and its cryptography against known answers, Kaspa's sighash among them. Any failure stops it. |
 | Secure Boot, your key | An owner can lock a unit to firmware signed with their own key. The release is built with no key of any kind, and no project key is ever trusted on a unit. The boot screen names every hole left open: a free key slot, JTAG, download mode. |
-| Image hash on screen | At every boot the unit hashes its own firmware and shows the hash, to compare with the release's signed list ([REPRODUCIBLE.md](REPRODUCIBLE.md)). The hash is the firmware's own report: it confirms a flash you made yourself, and says nothing for firmware someone else wrote. |
+| Image hash on screen | At every boot the unit hashes its own firmware and shows the hash's first and last 8 characters, to compare with the release's signed list ([REPRODUCIBLE.md](REPRODUCIBLE.md)). The hash is the firmware's own report: it confirms a flash you made yourself, and says nothing for firmware someone else wrote. |
 | Full review | Every output, amount and fee is shown before you sign. An output is labelled CHANGE or YOURS only when the unit works out the address itself. A request it cannot show or sign in full is refused on arrival. |
 | Checked twice | The request's bytes are checked against the ones reviewed, at confirm and at signing. Each reply is read back, and every signature verified, before it is shown. |
 | Rust, no OS | 100% Rust, `no_std`, on bare metal. `unsafe` lives only in the two board crates, each block with a `// SAFETY:` comment that a lint requires; every other crate of ours a unit runs forbids it, the vendored QR decoder included. Overflow checks stay on in release builds. |
@@ -154,8 +154,8 @@ is ever in a release, and each runs on your own unit:
 | Build | What it checks |
 | --- | --- |
 | Wipe probe | After the last seed is deleted and after a wipe, the unit searches its own memory for a published test seed's values. It runs on a locked unit, whose memory nothing reads over USB, through JTAG or download mode |
-| Seed probe | Deriving keys leaves no copy of the seed on the stack or in PSRAM |
-| Panic probe | A crash clears memory before the unit halts |
+| Seed probe | Deriving keys leaves no copy of the seed on the stack or in the 256 KB of PSRAM it searches |
+| Panic probe | A crash clears a marker planted in the regions it checks |
 | Watchdog probe | A unit that stops answering is reset |
 
 Their lines, unit by unit, and the file that explains each are in

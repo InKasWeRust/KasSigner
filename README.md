@@ -60,9 +60,9 @@ testing, and lock it before trusting it with a seed.
 
 ## New to signers?
 
-Your Kaspa is controlled by one secret: a **seed**, 12 or 24 words. Whoever
-has the seed has the funds. A wallet app keeps that secret on a phone or
-computer that is online all day.
+Your Kaspa is controlled by one secret: a **seed**, 12 or 24 words. Whoever has
+the seed, and its passphrase if it has one, has the funds. A wallet app keeps
+that secret on a phone or computer that is online all day.
 
 A **signer** splits the job in two. Your wallet keeps only your public key: it
 sees your balance and builds transactions, but it cannot spend. The signer
@@ -83,9 +83,9 @@ screen: it shows what is in the transaction, not what the wallet claims.
 **Nothing to target in the supply chain.** A device sold for crypto marks its
 buyer, and its firmware arrives from someone else's hands. A KasSigner unit
 starts as a general-purpose board from an electronics shop, blank of anything
-crypto. You flash it, compare the firmware hash on its screen with the signed
-list, and can lock it so it runs only firmware signed with your key. No key of
-ours is ever trusted on your unit.
+crypto. You flash it, compare the ends of the firmware's hash on its screen
+with the signed list, and can lock it so it runs only firmware signed with your
+key. No key of ours is ever trusted on your unit.
 
 **No company, no data.** No account, no vendor app, no cloud, no server of
 ours. Nobody holds a list of KasSigner owners, because there is nothing to
@@ -94,9 +94,9 @@ register and nothing to buy from us.
 **Cold and stateless.** The unit's radios stay off from boot: data moves only
 as QR codes on a screen or files on an SD card. Nothing is ever written to its
 flash: you load your seed when you need it, from a SeedQR, your words, an
-encrypted card backup or a photo, and power-off erases it. Use SD cards only
-for backups, and only ones you trust; the unit says so at every start. A unit
-at rest holds nothing to steal.
+encrypted card backup or a photo, and power-off erases it. Use an SD card
+only when you need one, and only one you trust. A unit at rest holds nothing
+to steal.
 
 **Open, so you can check it.** Every line is open source, and the firmware is
 100% Rust on bare metal, with no operating system underneath. The release

@@ -64,10 +64,10 @@ master key, on a seed that has none, says "Needs a master key".
 
 ### Fixed
 
-- **A wipe and a delete leave nothing in memory.** On v1.1.2 a wipe left
-  the seed's words and account keys in memory until power-off, readable
-  over USB on an unlocked unit. Reported by @umqualquer85, from a YouTube
-  comment. **On v1.1.2, power the unit off after use.**
+- **A wipe and a delete leave no secret in memory.** On v1.1.2 a wipe left
+  the seed's words and account keys until power-off, readable over USB on
+  an unlocked unit, and a delete left public keys. Reported by @umqualquer85,
+  from a YouTube comment. **On v1.1.2, power the unit off after use.**
 - **CHANGE only on the group's own branches.** A request could send change
   to the held group's address on a branch wallets do not look at, and have
   it shown as CHANGE. It is now shown as a payment.

@@ -23,6 +23,7 @@ Email kassigner@proton.me with the subject [SECURITY]. See SECURITY.md.
 From the repository root:
 
 - [ ] `cargo fmt --all -- --check && cargo +esp195 test-all && cargo +esp195 clippy-all && cargo deny check`
+- [ ] `cargo +esp195 test --locked --release -p kassigner-fw --test flow`
 
 If you touched them:
 

@@ -248,7 +248,8 @@ not use the unit.
 
 If the verification screen shows `Hash: not read` in red, the unit could not
 check its own firmware. It waits for a tap and then starts, but nothing has
-been verified: do not load a seed, and flash it again.
+been verified: do not load a seed, and flash it again (a locked unit:
+"Updating a locked unit" in [LOCKING.md](LOCKING.md)).
 
 ## 4. The SD card
 
