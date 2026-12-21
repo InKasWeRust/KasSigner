@@ -18,6 +18,8 @@
 
 use core::fmt;
 
+use zeroize::Zeroize;
+
 /// Length of a chain code.
 pub const CHAIN_CODE_SIZE: usize = 32;
 /// Length of a compressed public key.
@@ -193,6 +195,19 @@ pub struct ExtendedPublicKey {
     pub depth: u8,
     pub parent_fingerprint: [u8; FINGERPRINT_SIZE],
     pub child_number: ChildNumber,
+}
+
+/// Every field, where the key stands. Not a secret, but a public key and
+/// its chain code name a wallet and list its addresses: a holder that lets
+/// one go clears it first, rather than leave it behind an emptied tag.
+impl Zeroize for ExtendedPublicKey {
+    fn zeroize(&mut self) {
+        self.public_key.zeroize();
+        self.chain_code.zeroize();
+        self.depth.zeroize();
+        self.parent_fingerprint.zeroize();
+        self.child_number.0.zeroize();
+    }
 }
 
 impl fmt::Display for Prefix {

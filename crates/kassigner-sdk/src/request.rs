@@ -36,23 +36,25 @@
 //!
 //! # Fee
 //!
-//! As rusty-kaspa's wallet pays it: the mass as signed, estimated as the
-//! wallet does, times the app's rate in sompi a gram, never under the
-//! minimum relay fee over compute mass ([`kassigner_kaspa::mass`]). The mass
-//! is the greater of compute and storage mass, storage estimated with the
-//! change at what the coins leave over the outputs before the fee. A change
-//! that would be dust, or costs more fee than it is worth, goes to the fee;
-//! a sweep pays over compute mass alone. The app passes the fee rate and
+//! As rusty-kaspa 2.3.0's wallet pays it: the mass as signed, estimated as
+//! the wallet does, times the app's rate in sompi a gram, never under the
+//! minimum relay fee. That minimum is over the mass a node relays by:
+//! compute mass, or the bytes' mass where it weighs more
+//! ([`kassigner_kaspa::mass::relay_fee_mass`]). The fee's mass is the
+//! greater of that and storage mass, storage estimated with the change at
+//! what the coins leave over the outputs before the fee. A change that
+//! would be dust, or costs more fee than it is worth, goes to the fee; a
+//! sweep pays over the relay mass alone. The app passes the fee rate and
 //! the mass rates: nothing here reads the chain.
 //!
-//! The wallet's estimate (`calc_signature_compute_mass_for_inputs`) leaves
-//! out the redeem script a script-hash input pushes after its signatures,
-//! 104 bytes for a 2-of-3. It is counted here, or a group's spend would pay
-//! under the minimum relay fee.
+//! The wallet's estimate (`calc_unsigned_consensus_transaction_masses`)
+//! leaves out the redeem script a script-hash input pushes after its
+//! signatures, 104 bytes for a 2-of-3. It is counted here, or a group's
+//! spend can pay under the minimum relay fee.
 //!
 //! # As a bundle
 //!
-//! [`bundle`] writes the same transaction as rusty-kaspa 2.1.0 writes a
+//! [`bundle`] writes the same transaction as rusty-kaspa 2.3.0 writes a
 //! version zero bundle ([`kassigner_kaspa::pskb::write`]), which every
 //! release that reads bundles takes. Each input carries its whole
 //! `utxoEntry`, from the [`EntryDetails`] the app passes, and its zero
@@ -110,11 +112,11 @@
 
 use kassigner_kaspa::address::{self, Version};
 use kassigner_kaspa::bip32_public::PUBLIC_KEY_SIZE;
-use kassigner_kaspa::constants::checked_add_value;
+use kassigner_kaspa::constants::{checked_add_value, TRANSIENT_BYTE_TO_MASS_FACTOR};
 use kassigner_kaspa::mass::SIGNATURE_SCRIPT_SIZE;
 use kassigner_kaspa::mass::{
     compute_budget_for, is_dust, minimum_relay_fee, non_contextual_masses, plurality,
-    signature_compute_mass, storage_mass, wallet_storage_mass, Cell, MassRates,
+    relay_fee_mass, signature_compute_mass, storage_mass, wallet_storage_mass, Cell, MassRates,
     BLOCK_STORAGE_MASS_LIMIT,
 };
 use kassigner_kaspa::pskb::write::{self as pskb_write, Global, Member, Version as BundleVersion};
@@ -1185,10 +1187,10 @@ fn assemble<'s>(
     for (i, slot) in redeem_slices[..n].iter_mut().enumerate() {
         *slot = &redeems[i][..redeem_lens[i]];
     }
-    // What each script-hash input pushes besides the signatures the
+    // The bytes each script-hash input pushes besides the signatures the
     // wallet's estimate counts: a group's redeem script, KCC-3's as the unit
     // supplies it, and a card's signature script past its one signature.
-    let unlock_extra: u64 = coins
+    let unlock_bytes: u64 = coins
         .iter()
         .zip(redeem_lens.iter())
         .map(|(coin, &len)| match coin.source {
@@ -1199,8 +1201,7 @@ fn assemble<'s>(
             Source::Kcc3 { .. } => push_len(KCC3_REDEEM_LEN) as u64,
             Source::Card { .. } => CARD_SCRIPT_LEN as u64 - SIGNATURE_SCRIPT_SIZE,
         })
-        .sum::<u64>()
-        .saturating_mul(rates.mass_per_tx_byte);
+        .sum::<u64>();
 
     // The outputs and the change's script, then the fee over the mass, then
     // the change's value; no change output where it would be dust, the
@@ -1341,23 +1342,23 @@ fn assemble<'s>(
         };
     }
 
-    // The fee in one pass, as rusty-kaspa 2.1.0's generator finds it (see
+    // The fee in one pass, as rusty-kaspa 2.3.0's generator finds it (see
     // the module's Fee section): a payment keeps or drops its change as the
     // wallet would. The change, or the swept output, is what the fee leaves.
     let inputs: &'s [TransactionInput<'s>] = &inputs[..n];
-    let compute_of = |count: usize, outputs: &[TransactionOutput<'_>]| {
-        compute_mass(
+    let relay_of = |count: usize, outputs: &[TransactionOutput<'_>]| {
+        relay_mass(
             &transaction(version, inputs, &outputs[..count], lock_time),
             min_sigs,
-            unlock_extra,
+            unlock_bytes,
             rates,
         )
     };
-    let price = |compute: u64, mass: u64| -> Result<u64, RequestError> {
+    let price = |relay: u64, mass: u64| -> Result<u64, RequestError> {
         let asked = mass
             .checked_mul(rate.sompi_per_gram)
             .ok_or(RequestError::ValueOutOfRange)?;
-        Ok(asked.max(minimum_relay_fee(compute)))
+        Ok(asked.max(minimum_relay_fee(relay)))
     };
     let parameter = rates.storage_mass_parameter;
     // Each output's value for the wallet's estimate. A bound output's 32
@@ -1385,50 +1386,50 @@ fn assemble<'s>(
         })
         .sum();
     let (fee, change_value, mass) = if let Some(to) = sweep_to {
-        let compute = compute_of(1, outputs)?;
-        let fee = price(compute, compute)?;
+        let relay = relay_of(1, outputs)?;
+        let fee = price(relay, relay)?;
         let left = have.saturating_sub(fee);
         if is_dust(left, to.len()) {
             return Err(RequestError::SweepDust);
         }
         outputs[0].value = left;
-        (fee, None, compute)
+        (fee, None, relay)
     } else {
-        let compute_no = compute_of(no, outputs)?;
+        let relay_no = relay_of(no, outputs)?;
         let storage_no = wallet_storage_mass(values.clone(), have, units_in, parameter)
             .ok_or(RequestError::Mass)?;
         let before = have
             .checked_sub(paid)
             .filter(|&v| with_change && !is_dust(v, change_len));
-        let (keep, compute, storage) = match before {
+        let (keep, relay, storage) = match before {
             Some(v) => {
-                let compute_with = compute_of(no + 1, outputs)?;
+                let relay_with = relay_of(no + 1, outputs)?;
                 let storage_with =
                     wallet_storage_mass(values.chain([v]), have, units_in, parameter)
                         .ok_or(RequestError::Mass)?;
-                if storage_with == 0 || storage_with < compute_with {
-                    (true, compute_with, 0)
+                if storage_with == 0 || storage_with < relay_with {
+                    (true, relay_with, 0)
                 } else if storage_with < storage_no {
-                    (true, compute_with, storage_with)
+                    (true, relay_with, storage_with)
                 } else {
-                    let with = price(compute_with, compute_with.max(storage_with))?;
-                    let without = price(compute_no, compute_no.max(storage_no))?;
+                    let with = price(relay_with, relay_with.max(storage_with))?;
+                    let without = price(relay_no, relay_no.max(storage_no))?;
                     if with.saturating_sub(without) > v {
-                        (false, compute_no, storage_no)
+                        (false, relay_no, storage_no)
                     } else {
-                        (true, compute_with, storage_with)
+                        (true, relay_with, storage_with)
                     }
                 }
             }
-            None => (false, compute_no, storage_no),
+            None => (false, relay_no, storage_no),
         };
-        // The wallet caps storage mass at 100,000 grams; a node takes up to
-        // a block's limit, and so does this.
+        // The wallet caps storage mass at 500,000 grams, a block's limit,
+        // as a node does and as this does.
         if storage > BLOCK_STORAGE_MASS_LIMIT {
             return Err(RequestError::StorageMass { mass: storage });
         }
-        let mass = compute.max(storage);
-        let fee = price(compute, mass)?;
+        let mass = relay.max(storage);
+        let fee = price(relay, mass)?;
         let need = checked_add_value(paid, fee).ok_or(RequestError::ValueOutOfRange)?;
         if have < need {
             return Err(RequestError::Insufficient { have, need });
@@ -1606,17 +1607,135 @@ fn storage_of(
     .ok_or(RequestError::Mass)
 }
 
-/// The compute mass of `tx` as it will be signed: its own, the signatures'
-/// the wallet counts, and the redeem scripts the wallet leaves out.
-fn compute_mass(
+/// The mass a node relays `tx` by as it will be signed, as rusty-kaspa
+/// 2.3.0's wallet estimates it (`calc_unsigned_consensus_transaction_masses`,
+/// `calc_standard_non_contextual_mass`): compute mass, or the bytes' mass
+/// where it weighs more ([`relay_fee_mass`]). Each counts the transaction's
+/// own, the signatures the wallet counts, and `unlock_bytes`, what the
+/// inputs push beside those signatures and the wallet leaves out: a redeem
+/// script under its push, a card's signature script past its signature.
+fn relay_mass(
     tx: &Transaction<'_>,
     min_sigs: u16,
-    unlock_extra: u64,
+    unlock_bytes: u64,
     rates: &MassRates,
 ) -> Result<u64, RequestError> {
-    let (compute, _transient) = non_contextual_masses(tx, rates).ok_or(RequestError::Mass)?;
-    compute
-        .checked_add(signature_compute_mass(tx.inputs.len(), min_sigs, rates))
-        .and_then(|c| c.checked_add(unlock_extra))
-        .ok_or(RequestError::Mass)
+    let (compute, transient) = non_contextual_masses(tx, rates).ok_or(RequestError::Mass)?;
+    let compute = unlock_bytes
+        .checked_mul(rates.mass_per_tx_byte)
+        .and_then(|u| u.checked_add(signature_compute_mass(tx.inputs.len(), min_sigs, rates)))
+        .and_then(|u| u.checked_add(compute))
+        .ok_or(RequestError::Mass)?;
+    // The bytes the signatures and the pushes beside them will add.
+    let bytes = SIGNATURE_SCRIPT_SIZE
+        .checked_mul(u64::from(min_sigs.max(1)))
+        .and_then(|b| b.checked_mul(tx.inputs.len() as u64))
+        .and_then(|b| b.checked_add(unlock_bytes))
+        .ok_or(RequestError::Mass)?;
+    let transient = bytes
+        .checked_mul(TRANSIENT_BYTE_TO_MASS_FACTOR)
+        .and_then(|t| t.checked_add(transient))
+        .ok_or(RequestError::Mass)?;
+    Ok(relay_fee_mass(compute, transient))
+}
+
+#[cfg(test)]
+mod relay {
+    use super::{relay_mass, transaction, SIGNATURE_SCRIPT_SIZE};
+    use kassigner_kaspa::mass::{non_contextual_masses, relay_fee_mass, MassRates};
+    use kassigner_kaspa::tx::{
+        Outpoint, ScriptPublicKey, Transaction, TransactionInput, TransactionOutput, UtxoEntry,
+    };
+
+    /// **Relay mass is a node's, of the signed transaction.** A sweep's fee
+    /// is priced on it alone, a payment's on it or on storage mass where
+    /// that is more.
+    /// Where compute mass weighs more, as in every payment, it is compute
+    /// mass with the signature to come; where the bytes weigh more, here
+    /// under a long payload, it is their mass scaled as a node scales it,
+    /// the signature's bytes counted too.
+    #[test]
+    fn the_fees_mass_is_compute_mass_or_the_bytes_where_they_weigh_more() {
+        let rates = &MassRates::MAINNET;
+        let script = [0u8; 34];
+        let spk = ScriptPublicKey {
+            version: 0,
+            script: &script,
+        };
+        let inputs = [TransactionInput {
+            previous_outpoint: Outpoint {
+                transaction_id: [7; 32],
+                index: 0,
+            },
+            sequence: 0,
+            sig_op_count: 1,
+            compute_budget: 0,
+            signature_script: &[],
+            utxo_entry: UtxoEntry {
+                amount: 1_000_000_000,
+                script_public_key: spk,
+            },
+        }];
+        let outputs = [TransactionOutput {
+            value: 900_000_000,
+            script_public_key: spk,
+            covenant: None,
+        }];
+
+        // A payment: compute mass, and one signature's bytes at a gram each.
+        let plain = transaction(0, &inputs, &outputs, 0);
+        let (compute, transient) = non_contextual_masses(&plain, rates).unwrap();
+        let signed = compute + SIGNATURE_SCRIPT_SIZE;
+        assert!(signed > (transient + 4 * SIGNATURE_SCRIPT_SIZE).div_ceil(2));
+        assert_eq!(relay_mass(&plain, 1, 0, rates), Ok(signed));
+
+        // Under a long payload the bytes weigh more: four grams a byte,
+        // halved against compute mass's limit.
+        let payload = [0u8; 4000];
+        let heavy = Transaction {
+            payload: &payload,
+            ..plain
+        };
+        let (compute, transient) = non_contextual_masses(&heavy, rates).unwrap();
+        let signed = compute + SIGNATURE_SCRIPT_SIZE;
+        let bytes = transient + 4 * SIGNATURE_SCRIPT_SIZE;
+        assert!(bytes.div_ceil(2) > signed);
+        assert_eq!(
+            relay_mass(&heavy, 1, 0, rates),
+            Ok(relay_fee_mass(signed, bytes))
+        );
+        assert_eq!(relay_mass(&heavy, 1, 0, rates), Ok(bytes.div_ceil(2)));
+
+        // A redeem script's bytes are bytes in both: grams at the byte rate
+        // in compute mass, four grams each in the bytes' mass, whatever the
+        // rate. Here three grams a byte, two signatures and a 104-byte push.
+        let dear = &MassRates {
+            mass_per_tx_byte: 3,
+            ..MassRates::MAINNET
+        };
+        let (compute, transient) = non_contextual_masses(&plain, dear).unwrap();
+        let signed = compute + 3 * (2 * SIGNATURE_SCRIPT_SIZE + 104);
+        let bytes = transient + 4 * (2 * SIGNATURE_SCRIPT_SIZE + 104);
+        assert_eq!(
+            relay_mass(&plain, 2, 104, dear),
+            Ok(relay_fee_mass(signed, bytes))
+        );
+        assert_eq!(relay_mass(&plain, 2, 104, dear), Ok(signed));
+
+        // And where the bytes weigh more at a rate that is not one gram, here
+        // none under the long payload: the push is still 104 bytes of
+        // theirs, not 104 times the rate.
+        let free = &MassRates {
+            mass_per_tx_byte: 0,
+            ..MassRates::MAINNET
+        };
+        let (compute, transient) = non_contextual_masses(&heavy, free).unwrap();
+        let bytes = transient + 4 * (2 * SIGNATURE_SCRIPT_SIZE + 104);
+        assert!(bytes.div_ceil(2) > compute);
+        assert_eq!(
+            relay_mass(&heavy, 2, 104, free),
+            Ok(relay_fee_mass(compute, bytes))
+        );
+        assert_eq!(relay_mass(&heavy, 2, 104, free), Ok(bytes.div_ceil(2)));
+    }
 }

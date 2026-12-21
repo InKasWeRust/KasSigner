@@ -600,6 +600,7 @@ fn a_backup_line_that_is_not_its_card_is_refused() {
         assert_eq!(first, "Card backup not read");
         assert!(!second.is_empty(), "why, for {read:?}");
         assert_eq!(shown(&f), None, "nothing held");
+        first_tick(&mut f);
         let now_us = f.now_us() + ERROR_US;
         f.step(Event::Tick { now_us }, &mut Live);
         assert_eq!(f.state(), State::Home);
@@ -696,6 +697,7 @@ fn a_card_is_saved_to_the_sd_card_and_restored() {
     assert_eq!(f.saved_text(), "!! Card Saved !!");
     assert_eq!(on_card(&mut sd, b"CV0001  TXT"), LINE);
     t += 10_000_000;
+    first_tick(&mut f);
     f.step(Event::Tick { now_us: t }, &mut Live);
     assert_eq!(f.state(), State::Savings { page: 1 }, "the card again");
 
@@ -721,6 +723,7 @@ fn a_card_is_saved_to_the_sd_card_and_restored() {
     let opened = open(&sealed, password, &mut text, None).unwrap();
     assert_eq!(&text[..opened.len], LINE);
     t += 10_000_000;
+    first_tick(&mut f);
     f.step(Event::Tick { now_us: t }, &mut Live);
     assert_eq!(f.state(), State::Savings { page: 1 });
     on(&mut f, 1, false, Target::Nav(Nav::Home));
@@ -814,6 +817,7 @@ fn a_card_is_saved_to_the_sd_card_and_restored() {
         }
     );
     assert_eq!(f.card_said().failed, "Card Load Failed");
+    first_tick(&mut f);
     let now_us = f.now_us() + 10_000_000;
     f.step(Event::Tick { now_us }, &mut Live);
     assert_eq!(f.state(), State::RestoreList { page: 0 });
@@ -865,6 +869,7 @@ fn a_card_is_saved_to_the_sd_card_and_restored() {
     assert_eq!(out.command, Some(Command::Card(Job::ListCards)));
     run_job(&mut f, &mut empty, Job::ListCards);
     assert_eq!(f.card_said().empty, ("No card backups found", ""));
+    first_tick(&mut f);
     let now_us = f.now_us() + 10_000_000;
     f.step(Event::Tick { now_us }, &mut Live);
     assert_eq!(
@@ -877,6 +882,7 @@ fn a_card_is_saved_to_the_sd_card_and_restored() {
     tools(&mut f);
     f.step(item(&menu::IMPORT, 3), &mut Live);
     run_job(&mut f, &mut empty, Job::ListCards);
+    first_tick(&mut f);
     let now_us = f.now_us() + 10_000_000;
     f.step(Event::Tick { now_us }, &mut Live);
     assert_eq!(

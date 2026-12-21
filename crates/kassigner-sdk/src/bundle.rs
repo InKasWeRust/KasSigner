@@ -10,7 +10,7 @@
 //! ([`kassigner_protocol::check`]).
 //!
 //! [`prepare`] refuses what a unit would and writes the derivation hints
-//! rusty-kaspa 2.1.0 leaves out; without one, a unit searches up to a thousand
+//! rusty-kaspa 2.3.0 leaves out; without one, a unit searches up to a thousand
 //! keys a chain for an input. A `22'` input gets none: the app holds only its
 //! address.
 //!

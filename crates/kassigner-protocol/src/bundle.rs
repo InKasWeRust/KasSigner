@@ -23,7 +23,7 @@
 //!
 //! # No `payload`
 //!
-//! Upstream 2.1.0's `Global` requires `payload`, `null` for none, as does
+//! Upstream 2.3.0's `Global` requires `payload`, `null` for none, as does
 //! this device's reader; kassigner.org 1.0.7 never writes it.
 //! [`fill_payload`] adds `"payload":null` to every global map without one,
 //! growing the document by up to 15 bytes a map within its buffer. Its

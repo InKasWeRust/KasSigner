@@ -33,7 +33,7 @@ pub enum Type<'a> {
     Datasig,
     /// SilverScript's `temporal`, milliseconds as an `int`. Not a KCC-1 name,
     /// but SilverScript writes it into entrypoint signatures
-    /// (`silverscript-lang` 1.0.1, `write_dispatch_type_name`), so its tags
+    /// (`silverscript-lang` 1.0.3, `write_dispatch_type_name`), so its tags
     /// use it.
     Temporal,
     /// `T[N]`. `byte[N]` is a fixed byte string.

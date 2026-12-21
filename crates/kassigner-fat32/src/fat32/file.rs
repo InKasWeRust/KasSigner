@@ -497,16 +497,26 @@ fn delete_found<D: BlockDevice>(
 
 /// Replace a file's contents, or create it when there is none of that name.
 ///
-/// The new contents go into a chain of their own, the old entry is pointed
-/// at it in one sector write, and only then is the old chain zeroed and
-/// freed. Cut
-/// anywhere, the card holds the old file or the new one whole, at worst with
-/// used clusters nothing names. Delete-then-create would let the allocator
-/// hand the freed clusters straight back, and a cut between would leave
-/// neither: a seed backup lost while the seed is only in RAM.
+/// The new contents go into a chain of their own and are read back there,
+/// the old entry is pointed at it in one sector write, and only then is the
+/// old chain zeroed and freed. Cut anywhere, the card holds the old file or
+/// the new one whole, at worst with used clusters nothing names.
+/// Delete-then-create would let the allocator hand the freed clusters
+/// straight back, and a cut between would leave neither: a seed backup lost
+/// while the seed is only in RAM.
+///
+/// The read-back comes before the entry moves, so a card that keeps other
+/// bytes costs nothing already on it: the new chain is freed and the old
+/// file is as it was, where a check after the move would find the fault
+/// with the old backup already gone.
 ///
 /// The card needs room for both. The entry keeps its name, attributes and
 /// any long name.
+///
+/// # Errors
+///
+/// [`Fat32Error::ReadBack`] for new contents that read back other bytes,
+/// the old file untouched; else as the filesystem and the device say.
 pub fn overwrite_file<D: BlockDevice>(
     dev: &mut D,
     fat32: &Fat32Info,
@@ -525,6 +535,19 @@ pub fn overwrite_file<D: BlockDevice>(
 
     while_dirty(dev, fat32, |dev| {
         let first = write_chain(dev, fat32, data, &mut |_, _| {})?;
+
+        // The new chain as the entry will name it, read back before it
+        // does. Other bytes: the chain is given back (as well as a failing
+        // card allows; clusters left used are named by nothing) and the old
+        // file stays.
+        let mut fresh = old;
+        fresh.cluster_hi = (first >> 16) as u16;
+        fresh.cluster_lo = first as u16;
+        fresh.file_size = data.len() as u32;
+        if !file_holds(dev, fat32, &fresh, data)? {
+            let _ = free_chain(dev, fat32, &fresh);
+            return Err(Fat32Error::ReadBack);
+        }
 
         let mut buf = [0u8; 512];
         dev.read(sector, &mut buf)?;

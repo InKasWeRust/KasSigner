@@ -37,7 +37,12 @@ impl<'b, const N: usize> Flow<'b, N> {
                 self.leave_dice();
                 self.state = seed_tools(CountFor::Dice);
             }
-            dice_screen::Target::Undo => self.rolled = self.rolled.saturating_sub(1),
+            // The roll taken back is erased, not only uncounted: at none
+            // left nothing counts as held, and the idle wipe would not come.
+            dice_screen::Target::Undo => {
+                self.rolled = self.rolled.saturating_sub(1);
+                self.rolls[self.rolled] = 0;
+            }
             dice_screen::Target::Face(f) => {
                 let target = self.dice_target();
                 if self.rolled < target {
@@ -65,7 +70,7 @@ impl<'b, const N: usize> Flow<'b, N> {
                             None => self.show_new_words(m, AfterWords::Passphrase),
                         },
                         Err(_) => {
-                            self.since_us = self.now_us;
+                            self.start_timed();
                             self.state = State::DiceRefused;
                         }
                     }
@@ -88,7 +93,7 @@ impl<'b, const N: usize> Flow<'b, N> {
         let answer = tapped(pressed_at, (x, y), |x, y| dialog::target(self.scale, x, y))?;
         self.uneven = (0, 0);
         match answer {
-            dialog::Target::Accept => match self.pending.take() {
+            dialog::Target::Accept => match self.take_pending() {
                 Some(m) => self.show_new_words(m, AfterWords::Passphrase),
                 None => self.state = State::Home,
             },

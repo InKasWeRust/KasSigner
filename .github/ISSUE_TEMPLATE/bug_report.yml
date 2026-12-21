@@ -16,7 +16,8 @@ body:
       options:
         - M5Stack CoreS3
         - Waveshare ESP32-S3-Touch-LCD-2
-        - Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5
+        - Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5, chip revision 1.3
+        - Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5, chip revision 3.2
         - SDK for Rust (kassigner-sdk, kassigner-sdk-host)
         - SDK for the browser (kassigner-sdk-wasm)
         - SDK for Swift, Kotlin or Python (kassigner-sdk-ffi)
@@ -26,7 +27,7 @@ body:
     attributes:
       label: Version and hash
       description: On a unit, as its boot screen shows them. For the SDK, the version or the commit.
-      placeholder: "v1.1.2, Hash: xxxxxxxx...yyyyyyyy"
+      placeholder: "v1.1.3, Hash: xxxxxxxx...yyyyyyyy"
 
   - type: textarea
     id: steps

@@ -451,6 +451,8 @@ pub fn plan_kspt<W: Borrow<Wallet>>(
     let mut shapes = Shapes::new();
     let n = each_kspt_input(tx, source, keys, Pass::Sign, |i, m| {
         let slot = sigs.get_mut(k).ok_or(Error::ScratchTooSmall("sigs"))?;
+        // An earlier pass's redeem goes before this one's is written.
+        slot.clear();
         *slot = InputSignature {
             input: i,
             pubkey_pos: m.position,

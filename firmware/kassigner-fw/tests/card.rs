@@ -122,7 +122,7 @@ fn the_test_passes_on_a_formatted_card_and_leaves_it_as_it_was() {
     assert_eq!(files(&mut c), 1);
 }
 
-/// A `TEST.TXT` left by a test that failed half way is replaced, not
+/// A `KSRWTEST.TMP` left by a test that failed half way is replaced, not
 /// doubled.
 #[test]
 fn a_test_file_left_behind_is_replaced() {
@@ -596,6 +596,57 @@ fn a_save_that_reads_back_other_bytes_is_not_saved() {
         card::run(Job::Write, Kind::SdV2High, &mut kept, &mut save),
         Outcome::Written
     );
+}
+
+/// **A save over a backup that reads back other bytes keeps the old
+/// backup.** The new file is read back before the name is moved to it: on a
+/// card that changes a byte the save fails as "Data mismatch" and the
+/// backup that was there still reads whole, where it used to be gone.
+#[test]
+fn a_save_over_a_backup_that_reads_back_other_bytes_keeps_the_old_one() {
+    let old = sealed_backup(b"Correct-Horse-9");
+    let new = sealed_backup(b"Another-Horse-10");
+    assert_ne!(old, new);
+    let name = card::name83(b"SD0001", &card::BACKUP_EXT);
+    let mut no_names = [[0u8; 11]; 0];
+
+    // The old backup, on a card that keeps its bytes.
+    let mut kept = formatted();
+    let mut file = old.clone();
+    let mut save = Request {
+        name,
+        len: file.len(),
+        file: &mut file,
+        names: &mut no_names,
+        long: &mut [],
+    };
+    assert_eq!(
+        card::run(Job::Write, Kind::SdV2High, &mut kept, &mut save),
+        Outcome::Written
+    );
+
+    // The card starts changing a byte: the save over it fails.
+    let marked: &'static [u8] = Box::leak(new[..8].to_vec().into_boxed_slice());
+    let mut c = Garbles { card: kept, marked };
+    let mut file = new.clone();
+    let mut save = Request {
+        name,
+        len: file.len(),
+        file: &mut file,
+        names: &mut no_names,
+        long: &mut [],
+    };
+    assert_eq!(
+        card::run(Job::Write, Kind::SdV2High, &mut c, &mut save),
+        Outcome::Failed(Error::Data)
+    );
+
+    // The old backup is still the file of that name, whole.
+    let info = mount_fat32(&mut c).expect("mount");
+    let (entry, _, _) = find_file_in_root(&mut c, &info, &name).expect("still there");
+    let mut back = vec![0u8; entry.file_size as usize];
+    let n = read_file(&mut c, &info, &entry, &mut back).expect("reads");
+    assert_eq!(&back[..n], &old[..]);
 }
 
 /// **The backup list walks the root once**, so its reads do not grow with

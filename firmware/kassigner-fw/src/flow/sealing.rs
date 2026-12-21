@@ -317,7 +317,7 @@ impl<'b, const N: usize> Flow<'b, N> {
         self.drop_old_file();
         self.name_again();
         self.card_exit = State::BackupName { page: 0 };
-        self.since_us = self.now_us;
+        self.start_timed();
         self.state = State::CardDone {
             job: Job::Write,
             outcome,
@@ -405,8 +405,8 @@ impl<'b, const N: usize> Flow<'b, N> {
                 return None;
             }
             // The keyboard took no password the policy refuses, and none
-            // at all only for a seed with a passphrase; the steps hold it to
-            // that rule again where the key is made.
+            // at all only for a seed's words, past its warning; the steps
+            // hold it to that rule again where the key is made.
             let steps = match sealing_steps(slot, self.first.as_bytes(), &self.salt) {
                 Ok(steps) => steps,
                 Err(BackupError::NotBackedUp) => return self.seal_failed(Refusal::NoPhrase),
@@ -598,14 +598,14 @@ impl<'b, const N: usize> Flow<'b, N> {
         None
     }
 
-    /// The name is settled: a backup's password next, ENCRYPT FILE? for the
-    /// rest. A backup of a seed with a passphrase is asked ENCRYPT FILE? too:
-    /// the passphrase stands where the password would, if its owner so
-    /// chooses. With no passphrase the password is not a choice, so that a
-    /// card alone never opens the funds.
+    /// The name is settled: ENCRYPT FILE? next. A seed's backup is asked it
+    /// too, with a passphrase or with none: the seed may have come from
+    /// outside the unit, and whether its words go to the card under a
+    /// password is its owner's choice, made past a warning
+    /// ([`State::BackupNoPassword`]).
     pub(super) fn named(&mut self) -> Option<Command> {
         match self.saving {
-            Saving::Backup if self.backup_guarded() => self.state = State::KpubEncrypt,
+            Saving::Backup if self.backup_optional() => self.state = State::KpubEncrypt,
             Saving::Backup => self.start_password(),
             Saving::Kpub(_) => self.state = State::KpubEncrypt,
             Saving::Signature
@@ -620,9 +620,18 @@ impl<'b, const N: usize> Flow<'b, N> {
         None
     }
 
-    /// Whether the seed in use has a passphrase, which may stand where its
-    /// backup's password would ([`passphrase_guards`]).
-    fn backup_guarded(&self) -> bool {
+    /// Whether the seed in use may be saved with no password
+    /// ([`password_optional`]): a seed's words.
+    fn backup_optional(&self) -> bool {
+        self.slots
+            .active()
+            .is_some_and(|(_, slot)| password_optional(slot))
+    }
+
+    /// Whether the seed in use has a passphrase, which then stands where its
+    /// backup's password would ([`passphrase_guards`]): what the warning
+    /// before a save with no password says is left to protect it.
+    pub(super) fn backup_guarded(&self) -> bool {
         self.slots
             .active()
             .is_some_and(|(_, slot)| passphrase_guards(slot))
@@ -648,7 +657,7 @@ impl<'b, const N: usize> Flow<'b, N> {
             Hold::Down => self.state = at(armed, Some(self.now_us)),
             Hold::Done => {
                 // No password: the empty one, which the crypto crate takes
-                // for a seed with a passphrase and for no other.
+                // for a seed's words and for nothing else.
                 self.typed.clear();
                 self.first.clear();
                 self.mismatch = false;

@@ -21,6 +21,15 @@ use super::*;
 
 /// Whether `bytes` look like a group's descriptor: `multi_hd45(`, with or
 /// without a `#` line over it. Its keys are checked as it is read.
+/// Whether a code has a compact SeedQR's length: a 12 or 24 word seed's
+/// 16 or 32 bytes, which a kpub, far longer, never has.
+fn is_compact(bytes: &[u8]) -> bool {
+    matches!(
+        bytes.len(),
+        kassigner_crypto::bip39::ENTROPY_12 | kassigner_crypto::bip39::ENTROPY_24
+    )
+}
+
 pub(super) fn is_descriptor(bytes: &[u8]) -> bool {
     use kassigner_protocol::descriptor::{strip_header, PREFIX};
     core::str::from_utf8(bytes).is_ok_and(|t| strip_header(t).starts_with(PREFIX))
@@ -119,14 +128,21 @@ impl<'b, const N: usize> Flow<'b, N> {
                 Some(Command::CameraOff)
             }
             // A signed message, opened to be checked. Other text is for Sign
-            // Message.
+            // Message. Checked for a seed before any copy, as Sign Message's
+            // camera checks: the request buffer is PSRAM, and a seed must
+            // never reach it, not even as the text someone signed.
             Event::Opaque(bytes) | Event::Code(bytes)
                 if crate::message::read(bytes).is_some()
                     && bytes.len() <= self.buffers.request.len() =>
             {
-                self.buffers.request[..bytes.len()].copy_from_slice(bytes);
-                self.take_message(bytes.len(), false);
-                self.msg_from = State::Home;
+                wipe::begin_depth(self.stack);
+                if holds_seed(bytes) {
+                    self.refuse(Refusal::SeedNotMessage);
+                } else {
+                    self.buffers.request[..bytes.len()].copy_from_slice(bytes);
+                    self.take_message(bytes.len(), false);
+                    self.msg_from = State::Home;
+                }
                 Some(Command::CameraOff)
             }
             // Frames of text that are not a signed message: seed words, or
@@ -136,8 +152,10 @@ impl<'b, const N: usize> Flow<'b, N> {
                 self.take_words(bytes, Refusal::PlainText);
                 Some(Command::CameraOff)
             }
-            // A kpub as text, or a SeedQR.
-            Event::Code(bytes) if bytes.starts_with(b"kpub") => {
+            // A kpub as text, or a SeedQR. A kpub is never 16 or 32 bytes,
+            // so a compact SeedQR whose bytes happen to spell `kpub` first
+            // is still read as one, as Backup Check reads it.
+            Event::Code(bytes) if bytes.starts_with(b"kpub") && !is_compact(bytes) => {
                 match crate::kpub::read(bytes) {
                     Some(public) => self.take_kpub(&public),
                     None => self.refuse(Refusal::NotAKpub),

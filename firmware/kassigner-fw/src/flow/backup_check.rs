@@ -162,20 +162,24 @@ fn same_words(a: &Mnemonic, b: &Mnemonic) -> bool {
     diff == 0
 }
 
-/// Whether a code is `held`'s words, as SeedQR or text, read as the home
-/// scanner reads. A frame of its own, so the scrub after the scan reaches
-/// what it read.
+/// Whether a code is `held`'s words, read as the home scanner reads it, so
+/// that a backup the check calls good is one the unit loads: one code as a
+/// SeedQR or text, frames (`framed`) as text only ([`Flow::take_words`]). A
+/// frame of its own, so the scrub after the scan reaches what it read.
 #[inline(never)]
-fn reads_as(bytes: &[u8], held: &Mnemonic) -> bool {
-    let read = match seed::read_qr(bytes) {
-        Ok((m, _)) => Some(m),
-        Err(seed::ReadError::NotSeedQr) if crate::text::is_message(bytes) => {
-            match seed::read_words(bytes) {
-                seed::Text::Seed(m) => Some(m),
-                _ => None,
-            }
+fn reads_as(bytes: &[u8], held: &Mnemonic, framed: bool) -> bool {
+    let as_words = || match seed::read_words(bytes) {
+        seed::Text::Seed(m) => Some(m),
+        _ => None,
+    };
+    let read = if framed {
+        crate::text::is_message(bytes).then(as_words).flatten()
+    } else {
+        match seed::read_qr(bytes) {
+            Ok((m, _)) => Some(m),
+            Err(seed::ReadError::NotSeedQr) if crate::text::is_message(bytes) => as_words(),
+            Err(_) => None,
         }
-        Err(_) => None,
     };
     read.is_some_and(|m| same_words(&m, held))
 }
@@ -217,7 +221,7 @@ impl<'b, const N: usize> Flow<'b, N> {
     pub(super) fn words_done(&mut self) {
         match self.after_words {
             AfterWords::Passphrase | AfterWords::NewSeed => self.ask_passphrase(),
-            AfterWords::Store => match self.pending.take() {
+            AfterWords::Store => match self.take_pending() {
                 Some(mut m) => self.store(&mut m, b""),
                 None => self.state = State::Home,
             },
@@ -342,7 +346,7 @@ impl<'b, const N: usize> Flow<'b, N> {
                 let r = usize::from(round);
                 if usize::from(self.checks.right[r]) != k {
                     self.checks.clear();
-                    self.since_us = self.now_us;
+                    self.start_timed();
                     self.state = State::CheckFailed { by: Check::Words };
                 } else if round + 1 < CHECK_ROUNDS {
                     self.state = State::WordCheck { round: round + 1 };
@@ -352,7 +356,7 @@ impl<'b, const N: usize> Flow<'b, N> {
                         self.mark_backed();
                     }
                     self.made_later = false;
-                    self.since_us = self.now_us;
+                    self.start_timed();
                     self.state = State::BackupChecked { by: Check::Words };
                 }
             }
@@ -441,11 +445,12 @@ impl<'b, const N: usize> Flow<'b, N> {
             // the scrub after the scan runs to the floor.
             Event::Code(bytes) | Event::Opaque(bytes) => {
                 wipe::begin_depth(self.stack);
+                let framed = matches!(event, Event::Opaque(_));
                 let same = match self.slots.active() {
-                    Some((_, Slot::Mnemonic { mnemonic, .. })) => reads_as(bytes, mnemonic),
+                    Some((_, Slot::Mnemonic { mnemonic, .. })) => reads_as(bytes, mnemonic, framed),
                     _ => false,
                 };
-                self.since_us = self.now_us;
+                self.start_timed();
                 if same {
                     self.mark_backed();
                     self.state = State::BackupChecked { by };
@@ -455,7 +460,7 @@ impl<'b, const N: usize> Flow<'b, N> {
                 Some(Command::CameraOff)
             }
             Event::Payload(_) => {
-                self.since_us = self.now_us;
+                self.start_timed();
                 self.state = State::CheckFailed { by };
                 Some(Command::CameraOff)
             }

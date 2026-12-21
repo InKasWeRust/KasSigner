@@ -95,6 +95,25 @@ pub(super) fn deliver<L, C, D, T>(
             let out = flow.step(Event::LastFrameOrSeed, &mut unit.rng);
             apply(out, unit, flow, io);
         }
+        // Two transmissions mixed: the set was dropped whole and its frames
+        // cleared, so the flow's count goes back to nothing with them. Left
+        // standing, it would show frames no longer held, and count them as
+        // held for the idle wipe and the P4's reset.
+        Ok(Step::Mismatched) => {
+            diag!("frame: mismatched, the set dropped");
+            // Cleared in the cache is not yet cleared in the S3s' external
+            // memory: written out now, as when the camera goes off.
+            settle_scan(io);
+            let out = flow.step(
+                Event::Progress {
+                    have: 0,
+                    total: 0,
+                    received: 0,
+                },
+                &mut unit.rng,
+            );
+            apply(out, unit, flow, io);
+        }
         Ok(other) => diag!("frame: {other:?}"),
         Err(e) => diag!("frame refused: {e:?}"),
     }
@@ -129,18 +148,35 @@ pub(super) fn apply<L, C, D, T>(
 /// The P4's reset button a power cut while the flow holds a secret, the
 /// idle wipe's measure, and a plain reset otherwise: the USB bridge's
 /// auto-reset pulls the same line, and the cut takes the bridge down
-/// with the unit. Run before each step's screen is drawn, so the cut is
-/// on before a secret reaches the panel; a write the bus or the PMU
-/// refused is tried again at the next step.
+/// with the unit. Turned on here, before each step's screen is drawn, so
+/// the cut is on before a secret reaches the panel; a write the bus or
+/// the PMU refused is tried again at the next step. Never turned off
+/// here: the step that lets the last secret go has not yet replaced its
+/// screen, stopped the camera or been scrubbed ([`reset_plain`]).
 #[cfg(feature = "p4")]
 pub(super) fn reset_cut<L, C, D, T>(
     unit: &unit::Unit<L, C, D, T>,
     flow: &Flow<'_, SLOTS>,
     io: &mut Io<'_>,
 ) {
-    let want = flow.holds_secret();
-    if want != io.reset_cut && unit.reset_cuts_power(want) {
-        io.reset_cut = want;
+    if flow.holds_secret() && !io.reset_cut && unit.reset_cuts_power(true) {
+        io.reset_cut = true;
+    }
+}
+
+/// The P4's reset button a plain reset again, once the flow holds no
+/// secret: run from the loop after its scrub, so the cut stays on until
+/// the step that let the secret go has been carried out and what it left
+/// below the loop cleared. A write refused is tried again at the next
+/// pass.
+#[cfg(feature = "p4")]
+pub(super) fn reset_plain<L, C, D, T>(
+    unit: &unit::Unit<L, C, D, T>,
+    flow: &Flow<'_, SLOTS>,
+    io: &mut Io<'_>,
+) {
+    if !flow.holds_secret() && io.reset_cut && unit.reset_cuts_power(false) {
+        io.reset_cut = false;
     }
 }
 
@@ -232,9 +268,9 @@ where
         }
         Some(Command::CloseConsole) => {
             // The touch capture writes its reads out on the console, a
-            // provisioned unit's too.
-            if cfg!(feature = "touchcap") {
-                out!("touchcap: the console stays open");
+            // provisioned unit's too, and the wipe probe its counts.
+            if cfg!(feature = "touchcap") || cfg!(feature = "wipeprobe") {
+                out!("probe build: the console stays open");
             } else {
                 out!("console closing: a provisioned unit goes quiet from here");
                 CONSOLE_OPEN.store(false, Ordering::Relaxed);
@@ -242,8 +278,13 @@ where
             }
         }
         Some(Command::Backlight(level)) => {
-            if let Err(e) = unit.lcd.set_backlight(Backlight::Level(level)) {
-                out!("backlight {level}: {e:?}");
+            io.backlight = level;
+            // Not while dark over a screen the panel would not take: the
+            // level is kept for when one is painted whole.
+            if !io.dark {
+                if let Err(e) = unit.lcd.set_backlight(Backlight::Level(level)) {
+                    out!("backlight {level}: {e:?}");
+                }
             }
         }
         Some(Command::Volume(level)) => {
@@ -312,6 +353,11 @@ where
     // The click plays while the screen draws; other cues follow the
     // screen.
     if out.screen != io.shown {
+        // A screen of another kind: the step that led to it may have left
+        // a secret in its frame, which only `run` can scrub.
+        if discriminant(&out.screen) != discriminant(&io.shown) {
+            io.scrub_due = true;
+        }
         // A new screen is drawn whole, the same screen only where its
         // numbers changed. A scan's hint line, its first frame (for the
         // dots) and a dropped transmission count as new screens.
@@ -442,15 +488,26 @@ where
             timer: &unit.timer,
             panel_us: 0,
         };
-        whole = draw(
-            &mut timed,
-            flow,
-            &io.shown,
-            fresh,
-            battery,
-            io.image_hash.as_ref(),
-            &mut io.kept,
-        );
+        // What the panel will not take is not left lit over the screen it
+        // was to replace (`cover`). While dark, every screen is painted
+        // whole: only one that covers all of the panel may light it again.
+        let fresh = fresh || io.dark;
+        let (drawn, painted) = cover(&mut timed, fresh, |lcd, fresh| {
+            draw(
+                lcd,
+                flow,
+                &io.shown,
+                fresh,
+                battery,
+                io.image_hash.as_ref(),
+                &mut io.kept,
+            )
+        });
+        // A screen the panel took no whole copy of is told to the flow,
+        // whichever it is: a hold on it is dropped, a review refused.
+        whole = drawn && painted == Painted::Whole;
+        let painted_at = timed.timer.now_us();
+        settle(&mut timed, io, painted, painted_at);
         if fresh {
             let panel = timed.panel_us;
             diag!(
@@ -476,7 +533,37 @@ where
     }
     // Home's battery, read every two seconds while Home stays up, its
     // zone redrawn when it changes, so a charging cell's figure moves.
-    if io.shown == Screen::Home && unit.timer.since(io.gauge_read) >= GAUGE_EVERY_US {
+    // Dark over a screen the panel would not take: every second the panel
+    // is tried with black alone, so nothing of the screen, a secret least
+    // of all, is drawn for a panel that will not take it. Once it takes
+    // the black, the screen is painted whole and the unit lit again.
+    if io.dark && unit.timer.since(io.dark_tried) >= DARK_RETRY_US {
+        if unit.lcd.clear(0x0000).is_ok() {
+            let battery = io.gauge;
+            let ((), painted) = cover(&mut unit.lcd, true, |lcd, fresh| {
+                draw(
+                    lcd,
+                    flow,
+                    &io.shown,
+                    fresh,
+                    battery,
+                    io.image_hash.as_ref(),
+                    &mut io.kept,
+                );
+            });
+            let now_us = unit.timer.now_us();
+            settle(&mut unit.lcd, io, painted, now_us);
+            // As after any screen with a secret: what drawing it left below.
+            if io.shown.shows_secret() {
+                wipe::scrub_flow();
+            }
+        } else {
+            // Still refusing: the backlight is told again to stay out.
+            let _ = unit.lcd.set_backlight(Backlight::Off);
+            io.dark_tried = unit.timer.now_us();
+        }
+    }
+    if io.shown == Screen::Home && !io.dark && unit.timer.since(io.gauge_read) >= GAUGE_EVERY_US {
         io.gauge_read = unit.timer.now_us();
         let battery = Gauge::after(io.gauge, home_battery(unit));
         if battery != io.gauge {
@@ -527,4 +614,40 @@ where
         }
     }
     whole
+}
+
+/// How often a screen the panel would not take is tried again.
+const DARK_RETRY_US: u64 = 1_000_000;
+
+/// Take in how a screen went onto the panel (`cover`): dark from the first
+/// one it refuses until one it takes whole, which lights it again at the
+/// level last set.
+fn settle<L: Display>(lcd: &mut L, io: &mut Io<'_>, painted: Painted, now_us: u64) {
+    match painted {
+        Painted::Whole => {
+            // Lit again only once the backlight says so: until then the
+            // unit stays dark, and is tried again.
+            if io.dark {
+                match lcd.set_backlight(Backlight::Level(io.backlight)) {
+                    Ok(()) => io.dark = false,
+                    Err(e) => {
+                        out!("backlight {}: {e:?}", io.backlight);
+                        io.dark_tried = now_us;
+                    }
+                }
+            }
+        }
+        Painted::Dark | Painted::Lit => {
+            // Said once, not at every try.
+            if !io.dark {
+                out!("the panel would not take a screen: backlight off");
+                if painted == Painted::Lit {
+                    out!("the backlight would not go out: tried again each second");
+                }
+            }
+            io.dark = true;
+            io.blind = true;
+            io.dark_tried = now_us;
+        }
+    }
 }

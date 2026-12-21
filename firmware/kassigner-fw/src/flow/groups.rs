@@ -74,7 +74,7 @@ impl<'b, const N: usize> Flow<'b, N> {
                     m: forming.required,
                     n: forming.total,
                 };
-                self.forming = None;
+                self.drop_forming();
             }
             menu::Target::Nav(Nav::Back) => forming.drop_last(),
             menu::Target::Item(0) => self.state = State::CosignerKey,
@@ -406,7 +406,10 @@ impl<'b, const N: usize> Flow<'b, N> {
             return;
         }
         let made = HeldGroup::new(forming.required(), forming.keys());
-        let forming = self.forming.take();
+        // Copied, then cleared where it stood: `take` would leave its keys
+        // behind the emptied tag.
+        let forming = self.forming;
+        self.drop_forming();
         match (made, forming) {
             (Ok(group), Some(forming)) => {
                 self.group_from = [None; limits::MAX_MULTISIG_KEYS];
@@ -427,7 +430,7 @@ impl<'b, const N: usize> Flow<'b, N> {
     /// it.
     pub(super) fn keep_forming(&mut self) {
         if self.state == State::Home && self.adding_keys() {
-            self.forming = None;
+            self.drop_forming();
         }
     }
 

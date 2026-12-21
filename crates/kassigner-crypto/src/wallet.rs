@@ -116,6 +116,10 @@ impl SigningKey {
 }
 
 /// The keys behind one slot.
+///
+/// `Clone`, so a holder can hand a wallet on and clear its own where it
+/// stands: moved out of an `Option`, it stays behind the emptied tag.
+#[derive(Clone)]
 pub enum Wallet {
     /// A tree: the `44'` account node, and the `45'` and KCC-3 `22'` ones
     /// when there is a seed to reach them from.
@@ -129,6 +133,31 @@ pub enum Wallet {
     },
     /// One key.
     Raw(RawKey),
+}
+
+/// Every key and the fingerprint, where the wallet stands: for a holder
+/// about to let it go, so that nothing naming the seed stays in its place.
+impl Zeroize for Wallet {
+    fn zeroize(&mut self) {
+        match self {
+            Wallet::Hd {
+                single,
+                multisig,
+                kcc3,
+                fingerprint,
+            } => {
+                single.zeroize();
+                if let Some(key) = multisig.as_mut() {
+                    key.zeroize();
+                }
+                if let Some(key) = kcc3.as_mut() {
+                    key.zeroize();
+                }
+                fingerprint.zeroize();
+            }
+            Wallet::Raw(key) => key.zeroize(),
+        }
+    }
 }
 
 impl core::fmt::Debug for Wallet {

@@ -123,6 +123,7 @@ fn a_provisioned_unit_verifies_and_rests_on_the_home_grid() {
     f.step(Event::Tick { now_us: 500 }, &mut Live);
     let out = f.step(GOOD, &mut Live);
     assert_eq!(out.screen, Screen::Verified(CLEAN));
+    first_tick(&mut f);
     f.step(
         Event::Tick {
             now_us: 500 + VERIFIED_US - 1,
@@ -140,9 +141,8 @@ fn a_provisioned_unit_verifies_and_rests_on_the_home_grid() {
         },
         &mut Live,
     );
-    assert_eq!(f.state(), State::Home);
-    assert_eq!(out.screen, Screen::Home);
-    assert_eq!(f.fingerprint(), None);
+    assert_eq!(f.state(), State::Stateless);
+    assert_eq!(out.screen, Screen::Stateless);
     assert_eq!(
         out.command,
         Some(Command::CloseConsole),
@@ -151,11 +151,74 @@ fn a_provisioned_unit_verifies_and_rests_on_the_home_grid() {
     // Once: the next tick asks nothing of the port.
     let out = f.step(
         Event::Tick {
-            now_us: 501 + VERIFIED_US,
+            now_us: 500 + VERIFIED_US,
         },
         &mut Live,
     );
     assert_eq!(out.command, None);
+    // The stateless screen holds for its time, whatever touches it.
+    for e in [
+        Event::Tap { x: 160, y: 120 },
+        Event::Press { x: 160, y: 120 },
+        Event::Tick {
+            now_us: 500 + VERIFIED_US + STATELESS_US - 1,
+        },
+    ] {
+        let out = f.step(e, &mut Live);
+        assert_eq!(f.state(), State::Stateless, "{e:?} passed it");
+        assert_eq!(out.command, None);
+    }
+    let out = f.step(
+        Event::Tick {
+            now_us: 500 + VERIFIED_US + STATELESS_US,
+        },
+        &mut Live,
+    );
+    assert_eq!(f.state(), State::Home);
+    assert_eq!(out.screen, Screen::Home);
+    assert_eq!(out.command, None);
+    assert_eq!(f.fingerprint(), None);
+}
+
+/// The stateless screen, just reached, holds for its time and then gives
+/// way to Home, asking nothing of the port.
+fn stateless_then_home<const N: usize>(f: &mut Flow<'_, N>) {
+    assert_eq!(f.state(), State::Stateless);
+    let shown = first_tick(f);
+    assert_eq!(shown.screen, Screen::Stateless);
+    let start = f.now_us();
+    let out = f.step(
+        Event::Tick {
+            now_us: start + STATELESS_US - 1,
+        },
+        &mut Live,
+    );
+    assert_eq!(f.state(), State::Stateless, "held for less than its time");
+    assert_eq!(out.command, None);
+    let out = f.step(
+        Event::Tick {
+            now_us: start + STATELESS_US,
+        },
+        &mut Live,
+    );
+    assert_eq!(f.state(), State::Home);
+    assert_eq!(out.screen, Screen::Home);
+    assert_eq!(out.command, None);
+}
+
+/// The stateless screen stays 3 seconds, and says what it says.
+#[test]
+fn the_stateless_screen_stays_three_seconds() {
+    assert_eq!(STATELESS_US, 3_000_000);
+    assert_eq!(brand::STATELESS, "STATELESS BY DESIGN");
+    assert_eq!(
+        brand::STATELESS_LINES,
+        [
+            "Nothing is saved on this unit.",
+            "SD cards: only for backups,",
+            "only ones you trust.",
+        ]
+    );
 }
 
 /// The screen stays 3 seconds.
@@ -177,6 +240,7 @@ fn a_blank_unit_runs_and_keeps_its_console() {
     };
     assert!(!blank.red() && !blank.clean());
     assert_eq!(f.state(), State::Verified(blank));
+    first_tick(&mut f);
     f.step(
         Event::Tick {
             now_us: 500 + VERIFIED_US - 1,
@@ -190,8 +254,9 @@ fn a_blank_unit_runs_and_keeps_its_console() {
         },
         &mut Live,
     );
-    assert_eq!(f.state(), State::Home, "it runs");
+    assert_eq!(f.state(), State::Stateless, "it runs");
     assert_eq!(out.command, None, "and keeps its console");
+    stateless_then_home(&mut f);
 }
 
 /// A hole open is red, and red waits for a tap, not time, a press or a
@@ -217,8 +282,9 @@ fn a_hole_waits_for_a_tap_and_then_closes_the_console() {
         assert_eq!(out.command, None);
     }
     let out = f.step(Event::Tap { x: 160, y: 120 }, &mut Live);
-    assert_eq!(f.state(), State::Home);
+    assert_eq!(f.state(), State::Stateless, "red is followed by it too");
     assert_eq!(out.command, Some(Command::CloseConsole));
+    stateless_then_home(&mut f);
 }
 
 /// A hash not read is red too: a provisioned unit waits for a tap and
@@ -237,7 +303,8 @@ fn an_unread_hash_waits_for_a_tap() {
         f.step(Event::Tick { now_us: 1 << 40 }, &mut Live);
         assert_eq!(f.state(), State::Verified(check), "time does not pass it");
         let out = f.step(Event::Tap { x: 160, y: 120 }, &mut Live);
-        assert_eq!(f.state(), State::Home);
+        assert_eq!(f.state(), State::Stateless);
         assert_eq!(out.command, closes.then_some(Command::CloseConsole));
+        stateless_then_home(&mut f);
     }
 }

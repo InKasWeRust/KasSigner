@@ -322,7 +322,7 @@ fn a_child_past_the_last_depth_is_refused() {
 }
 
 /// The text form of an extended private key is the one upstream writes, for
-/// both prefixes, and reads back to the same key.
+/// each prefix, and reads back to the same key.
 #[test]
 fn the_xprv_text_form_is_upstreams() {
     use kaspa_bip32::{ExtendedPrivateKey as UpXPrv, Prefix as UpPrefix, SecretKey};
@@ -344,6 +344,7 @@ fn the_xprv_text_form_is_upstreams() {
     for (ours_p, theirs_p) in [
         (PrivatePrefix::Kprv, UpPrefix::KPRV),
         (PrivatePrefix::Ktrv, UpPrefix::KTRV),
+        (PrivatePrefix::Xprv, UpPrefix::XPRV),
     ] {
         let mut text = [0u8; XPRV_TEXT_MAX];
         let n = ours.to_text(ours_p, &mut text).unwrap();

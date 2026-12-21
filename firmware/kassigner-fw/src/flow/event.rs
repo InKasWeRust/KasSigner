@@ -89,7 +89,9 @@ pub enum Event<'e> {
     /// review page or CONFIRM SEND? the review is refused
     /// ([`Refusal::NotDrawn`]) and the page not counted seen, rather than
     /// left live behind a panel that does not show it; on a message's page
-    /// or SIGN MESSAGE? the message is, the same way; elsewhere, ignored.
+    /// or SIGN MESSAGE? the message is, the same way; a dialog that takes a
+    /// hold (delete, format, a save with no password) is left, its hold
+    /// dropped; elsewhere, ignored.
     NotDrawn,
 }
 

@@ -59,6 +59,9 @@ panic-probe = []
 # `stack::probe`, and the decode worker noting each job's depth. Nothing that
 # ships turns it on.
 stack-probe = []
+# The wipe probe (`kassigner-signer`'s `wipeprobe` builds): `stack` lets it
+# search the scan buffers. Nothing that ships turns it on.
+wipe-probe = []
 # Which source a capture example takes; with none set, the camera's
 # frame-to-frame delta, which is what a seed mixes.
 cap_rng = []

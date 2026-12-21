@@ -69,6 +69,17 @@ impl InputSignature {
         signature: [0; SIGNATURE_LEN],
         redeem: None,
     };
+
+    /// Back to [`InputSignature::EMPTY`], with the signature and the
+    /// redeem's place cleared first, whether or not a redeem is held now:
+    /// `None` written over a script sets the tag and may leave its bytes,
+    /// and a slot that reads `None` can still carry an earlier one's.
+    pub fn clear(&mut self) {
+        use zeroize::Zeroize;
+        self.signature.zeroize();
+        self.redeem.get_or_insert([0; KCC3_REDEEM_LEN]).zeroize();
+        *self = Self::EMPTY;
+    }
 }
 
 /// An unsigned request's extras beside a transaction, with no parsed

@@ -73,7 +73,7 @@ pub struct GroupVector {
     pub address: &'static str,
 }
 
-/// rusty-kaspa 2.1.0's Go `kaspawallet` import vector: see [`multisig_45`].
+/// rusty-kaspa 2.3.0's Go `kaspawallet` import vector: see [`multisig_45`].
 pub const MULTISIG_45: GroupVector = GroupVector {
     kpubs: [
         "kpub2J937qL9n85s7HrhYyYYdMkzq1kaMiAf9PAcJzRW3jV7NgntNfGGrNgut7ZxcVrJqH42BCT2WyjfnxJh3SBDjLhXHe3UC2RJUu5tcjsViuK",

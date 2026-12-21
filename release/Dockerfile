@@ -27,6 +27,9 @@
 #                               and provision with; at 0x0
 #   kassigner-<version>-esp32p4-secure-bootloader.bin
 #                               the P4's, likewise; at 0x2000
+#   kassigner-<version>-esp32p4v3-secure-bootloader.bin
+#                               the P4's for chip revision v3.x, likewise;
+#                               at 0x2000
 #   kassigner-<version>-partition-table.bin
 #                               `release/partitions.csv`, at 0x8000
 #   kassigner-<version>-partition-table-p4-secure.bin
@@ -57,9 +60,10 @@
 #                               published as `KasSg<digits>.txt`, the
 #                               version's digits without its dots
 #
-# for <board> in m5stack, waveshare-ff, waveshare-af, p4, and <version> the root
-# `Cargo.toml`'s (`release/version.sh`), so two releases' files never share
-# a name. No key of any kind enters this build or is needed to reproduce it.
+# for <board> in m5stack, waveshare-ff, waveshare-af, p4 (chip revision
+# v1.3), p4v3 (v3.x), and <version> the root `Cargo.toml`'s
+# (`release/version.sh`), so two releases' files never share a name. No
+# key of any kind enters this build or is needed to reproduce it.
 #
 # The SDK's two archives are built beside the firmware and not from it: the
 # firmware's stages do not read them, so their being here changes no other line
@@ -198,10 +202,10 @@ RUN fetch() { curl -sSfL -o "$2" "$1" && echo "$3  $2" | sha256sum -c -; } \
         rust.tar.xz 2e0338f18ecbaa4a0f631b9e80e8b8e26bb6fe77dd5454fba8a70cf96c1e84a1 \
     && fetch https://static.rust-lang.org/dist/rust-std-1.95.0-wasm32-unknown-unknown.tar.xz \
         rust-std-wasm32.tar.xz 5587b89ff69623d09e476439d44a24453b4e4ea3d5e0b53a5c0a935151ff3fd1 \
-    # wasm-bindgen 0.2.100, the version `Cargo.lock` pins for the crate:
+    # wasm-bindgen 0.2.126, the version `Cargo.lock` pins for the crate:
     # the browser package's `build.sh` refuses any other.
-    && fetch https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.100/wasm-bindgen-0.2.100-x86_64-unknown-linux-musl.tar.gz \
-        wasm-bindgen.tar.gz 63d6a38deb65bd7023c02bdf382ab66b0d2c0241c8582fd3413b5a808b8aeb5b \
+    && fetch https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.126/wasm-bindgen-0.2.126-x86_64-unknown-linux-musl.tar.gz \
+        wasm-bindgen.tar.gz 064948d58e2d6c0a745216477a639ba696216d6309aaa902939d1b865b1d869d \
     # Binaryen 133, for `wasm-opt`: the version that `build.sh` pins.
     && fetch https://github.com/WebAssembly/binaryen/releases/download/version_133/binaryen-version_133-x86_64-linux.tar.gz \
         binaryen.tar.gz 2dc9c7813f5375db93d96ead4b78222fcc3e2677bbb832297af4797782a37489 \
@@ -211,7 +215,7 @@ RUN fetch() { curl -sSfL -o "$2" "$1" && echo "$3  $2" | sha256sum -c -; } \
         --components=rustc,rust-std-x86_64-unknown-linux-gnu,cargo >/dev/null \
     && ./rust-std-1.95.0-wasm32-unknown-unknown/install.sh --destdir=/opt/rust --prefix= >/dev/null \
     && tar xf wasm-bindgen.tar.gz \
-    && cp wasm-bindgen-0.2.100-x86_64-unknown-linux-musl/wasm-bindgen /usr/local/bin/ \
+    && cp wasm-bindgen-0.2.126-x86_64-unknown-linux-musl/wasm-bindgen /usr/local/bin/ \
     && tar xf binaryen.tar.gz \
     && cp binaryen-version_133/bin/wasm-opt /usr/local/bin/ \
     && cd / && rm -rf /tmp/dl
@@ -244,6 +248,10 @@ RUN sh release/sdk.sh /out
 # ESP-IDF builds a bootloader only inside a project, so its `hello_world`
 # example is copied to a fixed folder and `idf.py bootloader` compiles the
 # bootloader alone; the example itself is never compiled.
+#
+# Three: the S3's, the rev 1.3 P4's (`esp32p4`) and the v3.x P4's
+# (`esp32p4v3`). The last is the same chip to ESP-IDF, so its target is the
+# folder's name less its `v3`; its settings pick the revision.
 FROM --platform=linux/amd64 espressif/idf:v6.1@sha256:81893c71bb5e570088901f21def8684c25cd2a9020281bd01b843a7655edb18c AS bootloader
 # No `-u`: ESP-IDF's export.sh reads variables that may be unset.
 SHELL ["/bin/bash", "-e", "-o", "pipefail", "-c"]
@@ -251,15 +259,17 @@ ARG SOURCE_DATE_EPOCH
 ENV SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH}
 COPY release/bootloader-esp32s3/sdkconfig.defaults /build/settings/esp32s3/sdkconfig.defaults
 COPY release/bootloader-esp32p4/sdkconfig.defaults /build/settings/esp32p4/sdkconfig.defaults
+COPY release/bootloader-esp32p4v3/sdkconfig.defaults /build/settings/esp32p4v3/sdkconfig.defaults
 COPY Cargo.toml release/version.sh /build/version/
 RUN . "$IDF_PATH/export.sh" >/dev/null \
     && name="kassigner-$(sh /build/version/version.sh /build/version/Cargo.toml)" \
     && mkdir -p /out \
-    && for chip in esp32s3 esp32p4; do \
-        cp -r "$IDF_PATH/examples/get-started/hello_world" "/build/bootloader-$chip" \
+    && for chip in esp32s3 esp32p4 esp32p4v3; do \
+        target="${chip%v3}" \
+        && cp -r "$IDF_PATH/examples/get-started/hello_world" "/build/bootloader-$chip" \
         && cd "/build/bootloader-$chip" \
         && idf.py -DSDKCONFIG_DEFAULTS="/build/settings/$chip/sdkconfig.defaults" \
-            set-target "$chip" >/dev/null \
+            set-target "$target" >/dev/null \
         && idf.py bootloader \
         && cp build/bootloader/bootloader.bin "/out/$name-$chip-secure-bootloader.bin" \
         || exit 1; \

@@ -24,7 +24,7 @@ rusty-kaspa's own wallet makes them, unchanged from what it wrote.
 ## groups.json
 
 Made by `rk-multisig-vectors`, a small tool built on rusty-kaspa at
-`01b532e8b553523216471682649693af92f0fd16` (the commit tag `v2.1.0` points
+`2607c4629fe3eddad4e957247c6955358fc96e04` (the commit tag `v2.3.0` points
 at) with that commit's own `Cargo.lock`. Nothing in the tool builds an
 address or sorts a key: for each group it opens a fresh in-memory wallet per
 member and imports the group there with `import_multisig_with_mnemonic`
@@ -46,7 +46,8 @@ The mnemonics are BIP39's published test mnemonics, with no passphrase.
 Never send funds to their addresses.
 
 Run as `cargo run --release > groups.json`; two runs give the same bytes.
-The tool is kept outside the workspace: `src/main.rs` `02aef648`,
-`Cargo.toml` `d6217b0a`, `Cargo.lock` `2b332c39` (SHA-256, first eight).
+The tool is kept outside the workspace: `src/main.rs` `51e08c4d`,
+`mnemonics.inc` `2e79293e`, `Cargo.toml` `2bfbf7b2`, `Cargo.lock` `4741c398`
+(SHA-256, first eight).
 
 Read by `crates/kassigner-kaspa/tests/multisig_groups.rs`.

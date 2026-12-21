@@ -63,6 +63,15 @@ fn paid_key(spk: &ScriptPublicKey<'_>) -> Option<[u8; 32]> {
         .and_then(|k| <[u8; 32]>::try_from(k).ok())
 }
 
+/// Whether `cosigner` is one of `group`'s branches: below its key count.
+/// The signer signs no multisig input at or past it (`Keyring::cosigner`,
+/// as rusty-kaspa's `min_cosigner_index`), and no wallet looks there, so an
+/// address there is neither the group's coin nor its change, whether the
+/// branch keys are worked out or derived from the group's keys.
+fn a_branch_of(group: &HeldGroup, cosigner: u32) -> bool {
+    usize::try_from(cosigner).is_ok_and(|c| c < group.total())
+}
+
 /// [`Flow::read_inputs`]'s count, and the script of the last address made,
 /// so that one address's keys are derived once however many inputs spend
 /// it.
@@ -91,9 +100,10 @@ impl<'g> Tally<'g> {
         }
     }
 
-    /// Whether `redeem` is the held group's script at `place`. Only the
-    /// index step where Multisig Address keeps the branch keys; all three
-    /// steps from the group's keys where not.
+    /// Whether `redeem` is the held group's script at `place`, on one of
+    /// its branches ([`a_branch_of`]). Only the index step where Multisig
+    /// Address keeps the branch keys; all three steps from the group's keys
+    /// where not.
     fn makes(&mut self, redeem: &[u8], place: Path) -> bool {
         let (
             Some(group),
@@ -106,6 +116,9 @@ impl<'g> Tally<'g> {
         else {
             return false;
         };
+        if !a_branch_of(group, cosigner) {
+            return false;
+        }
         if self.made != Some((cosigner, chain, index)) {
             self.made = None;
             let branches = self.branches;
@@ -131,8 +144,9 @@ impl<'g> Tally<'g> {
 
     /// Whether `key`, a pay-to-public-key input's, is the held group's at
     /// `place`, for a group of one key, which pays its key as rusty-kaspa's
-    /// wallet makes the address. The branch keys where Multisig Address
-    /// keeps them; the three steps from the group's key where not.
+    /// wallet makes the address; its one branch is 0 ([`a_branch_of`]).
+    /// The branch keys where Multisig Address keeps them; the three steps
+    /// from the group's key where not.
     fn pays(&self, key: &[u8; 32], place: Path) -> bool {
         let (
             Some(group),
@@ -145,7 +159,7 @@ impl<'g> Tally<'g> {
         else {
             return false;
         };
-        if !group.pays_a_key() {
+        if !group.pays_a_key() || !a_branch_of(group, cosigner) {
             return false;
         }
         let mut keys = [[0u8; 32]; limits::MAX_MULTISIG_KEYS];
@@ -452,8 +466,9 @@ impl<'b, const N: usize> Flow<'b, N> {
     /// In a spend of the held group's M of N, each output to a script
     /// address the request places on the group's change chain, against the
     /// group's address there; for a group of one key, an output to a key's
-    /// address, its address paying the key. No search: searching the change
-    /// chain took seconds on the M5. A failed step marks nothing.
+    /// address, its address paying the key. Only on one of the group's
+    /// branches ([`a_branch_of`]). No search: searching the change chain
+    /// took seconds on the M5. A failed step marks nothing.
     pub(super) fn mark_group_change(&mut self, places: &[Option<Place>; limits::MAX_OUTPUTS]) {
         // Change comes back to where the inputs left: marked only when the
         // inputs are the held group's too.
@@ -505,6 +520,9 @@ impl<'b, const N: usize> Flow<'b, N> {
             let (Some(Place::Group { cosigner, index }), true) = (*place, len > 0) else {
                 continue;
             };
+            if !a_branch_of(group, cosigner) {
+                continue;
+            }
             // Only the index step where Multisig Address keeps the branch
             // keys; all three steps from the group's keys where not.
             let made = if self.branches.ready() {
@@ -809,7 +827,7 @@ impl<'b, const N: usize> Flow<'b, N> {
                 // they go now, with the request, not whenever something
                 // overwrites them. Its length was not kept: the whole buffer.
                 wipe::wipe(self.buffers.reply);
-                self.buffers.signatures.fill(InputSignature::EMPTY);
+                self.drop_signatures();
                 self.refuse(why)
             }
         }
@@ -896,6 +914,9 @@ impl<'b, const N: usize> Flow<'b, N> {
         }
         // A multisig's redeem script, a bundle's or a KSPT's.
         wipe::wipe(self.buffers.redeem);
+        // The signatures a KSPT reply was written from, and a KCC-3 input's
+        // redeem beside each.
+        self.drop_signatures();
         self.seen = 0;
         self.page = 0;
         self.review_group = None;

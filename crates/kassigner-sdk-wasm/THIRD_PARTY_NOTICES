@@ -42,9 +42,9 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ================================================================================
-rusty-kaspa 2.1.0 (ISC), whose rules and test vectors the Kaspa code follows
+rusty-kaspa 2.3.0 (ISC), whose rules and test vectors the Kaspa code follows
 
-<https://github.com/kaspanet/rusty-kaspa>, commit 01b532e8b553523216471682649693af92f0fd16
+<https://github.com/kaspanet/rusty-kaspa>, commit 2607c4629fe3eddad4e957247c6955358fc96e04
 
 ISC License
 
@@ -65,7 +65,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 ================================================================================
 The crates compiled in
 
-  48 crates under MIT License
+  50 crates under MIT License
   7 crates under Mozilla Public License 2.0
   2 crates under Apache License 2.0
   1 crate under BSD 3-Clause "New" or "Revised" License
@@ -223,12 +223,11 @@ MIT License (MIT)
 
 Used by:
   - cfg-if 1.0.4 <https://github.com/rust-lang/cfg-if>
-  - js-sys 0.3.77 <https://github.com/rustwasm/wasm-bindgen/tree/master/crates/js-sys>
-  - wasm-bindgen-backend 0.2.100 <https://github.com/rustwasm/wasm-bindgen/tree/master/crates/backend>
-  - wasm-bindgen-macro-support 0.2.100 <https://github.com/rustwasm/wasm-bindgen/tree/master/crates/macro-support>
-  - wasm-bindgen-macro 0.2.100 <https://github.com/rustwasm/wasm-bindgen/tree/master/crates/macro>
-  - wasm-bindgen-shared 0.2.100 <https://github.com/rustwasm/wasm-bindgen/tree/master/crates/shared>
-  - wasm-bindgen 0.2.100 <https://github.com/rustwasm/wasm-bindgen>
+  - js-sys 0.3.103 <https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/js-sys>
+  - wasm-bindgen-macro-support 0.2.126 <https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/macro-support>
+  - wasm-bindgen-macro 0.2.126 <https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/macro>
+  - wasm-bindgen-shared 0.2.126 <https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/shared>
+  - wasm-bindgen 0.2.126 <https://github.com/wasm-bindgen/wasm-bindgen>
 
 Copyright (c) 2014 Alex Crichton
 
@@ -295,10 +294,45 @@ DEALINGS IN THE SOFTWARE.
 MIT License (MIT)
 
 Used by:
-  - log 0.4.29 <https://github.com/rust-lang/log>
   - num-traits 0.2.19 <https://github.com/rust-num/num-traits>
 
 Copyright (c) 2014 The Rust Project Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+
+================================================================================
+MIT License (MIT)
+
+Used by:
+  - futures-core 0.3.34 <https://github.com/rust-lang/futures-rs>
+  - futures-task 0.3.34 <https://github.com/rust-lang/futures-rs>
+  - futures-util 0.3.34 <https://github.com/rust-lang/futures-rs>
+
+Copyright (c) 2016 Alex Crichton
+Copyright (c) 2017 The Tokio Authors
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -500,7 +534,7 @@ DEALINGS IN THE SOFTWARE.
 MIT License (MIT)
 
 Used by:
-  - ecdsa 0.17.0 <https://github.com/RustCrypto/signatures>
+  - ecdsa 0.17.1 <https://github.com/RustCrypto/signatures>
   - signature 3.0.0 <https://github.com/RustCrypto/traits>
 
 Copyright (c) 2018-2026 RustCrypto Developers
@@ -570,6 +604,39 @@ Used by:
   - zeroize 1.9.0 <https://github.com/RustCrypto/utils>
 
 Copyright (c) 2018-2026 The RustCrypto Project Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+
+================================================================================
+MIT License (MIT)
+
+Used by:
+  - slab 0.4.12 <https://github.com/tokio-rs/slab>
+
+Copyright (c) 2019 Carl Lerche
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -699,7 +766,7 @@ DEALINGS IN THE SOFTWARE.
 MIT License (MIT)
 
 Used by:
-  - elliptic-curve 0.14.1 <https://github.com/RustCrypto/traits>
+  - elliptic-curve 0.14.3 <https://github.com/RustCrypto/traits>
 
 Copyright (c) 2020-2026 RustCrypto Developers
 
@@ -1098,9 +1165,9 @@ MIT License (MIT)
 Used by:
   - group 0.14.0 <https://github.com/zkcrypto/group>
   - once_cell 1.21.4 <https://github.com/matklad/once_cell>
+  - pin-project-lite 0.2.19 <https://github.com/taiki-e/pin-project-lite>
   - proc-macro2 1.0.106 <https://github.com/dtolnay/proc-macro2>
   - quote 1.0.45 <https://github.com/dtolnay/quote>
-  - rustversion 1.0.22 <https://github.com/dtolnay/rustversion>
   - syn 2.0.117 <https://github.com/dtolnay/syn>
   - unicode-ident 1.0.24 <https://github.com/dtolnay/unicode-ident>
 
@@ -1191,13 +1258,13 @@ THE SOFTWARE.
 Mozilla Public License 2.0 (MPL-2.0)
 
 Used by:
-  - kassigner-jpeg 1.1.2 <https://github.com/InKasWeRust/KasSigner>
-  - kassigner-kaspa 1.1.2 <https://github.com/InKasWeRust/KasSigner>
-  - kassigner-protocol 1.1.2 <https://github.com/InKasWeRust/KasSigner>
-  - kassigner-qr 1.1.2 <https://github.com/InKasWeRust/KasSigner>
-  - kassigner-sdk 1.1.2 <https://github.com/InKasWeRust/KasSigner>
-  - kassigner-sdk-host 1.1.2 <https://github.com/InKasWeRust/KasSigner>
-  - kassigner-sdk-wasm 1.1.2 <https://github.com/InKasWeRust/KasSigner>
+  - kassigner-jpeg 1.1.3 <https://github.com/InKasWeRust/KasSigner>
+  - kassigner-kaspa 1.1.3 <https://github.com/InKasWeRust/KasSigner>
+  - kassigner-protocol 1.1.3 <https://github.com/InKasWeRust/KasSigner>
+  - kassigner-qr 1.1.3 <https://github.com/InKasWeRust/KasSigner>
+  - kassigner-sdk 1.1.3 <https://github.com/InKasWeRust/KasSigner>
+  - kassigner-sdk-host 1.1.3 <https://github.com/InKasWeRust/KasSigner>
+  - kassigner-sdk-wasm 1.1.3 <https://github.com/InKasWeRust/KasSigner>
 
 Mozilla Public License Version 2.0
 ==================================

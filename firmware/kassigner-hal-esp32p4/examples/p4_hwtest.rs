@@ -22,7 +22,7 @@
 //! it and an orange block cut off at the left edge, then ten seconds in
 //! which a marker should land under the finger.
 //!
-//!   cargo +esp195 p4-hwtest     (from this crate's directory)
+//!   cargo +esp195 p4-hwtest or p4v3-hwtest (v3), from this crate's directory
 //!
 //! The unit is built here, not by `unit::bring_up`, which stops at the
 //! first part that refuses: this test reports every stage, after a failure
@@ -173,9 +173,11 @@ mod app {
         r.section("silicon");
         puts("  ROM eco version = ");
         putdec(rom::rom_eco_version());
+        puts(", this build's ");
+        putdec(rom::ROM_ECO_VERSION);
         puts("\r\n");
         r.check("esp_hal::init() returned", true);
-        r.check("ROM is the verified ECO2", rom::is_verified_silicon());
+        r.check("ROM is this build's", rom::is_verified_silicon());
         let (probe_ok, probe_total) = rom::table_probe();
         r.check(
             "ROM table lands on the right routines",
@@ -351,19 +353,24 @@ mod app {
                     !f.dma_was_running && !dma::running(),
                 );
                 let (gmin, gmax, gmean) = f.green_stats();
-                // Checks the ECO2 memory.x ceiling: green_stats streams
-                // 320 KB through L1, evicting every stack line, and a stack
-                // in the unbacked top 128 KB of L2MEM would read `f` back as
-                // zeros.
+                // Checks the build's memory.x ceiling: green_stats streams
+                // 320 KB through L1, evicting every stack line, and on rev
+                // 1.3 a stack in the unbacked top 128 KB of L2MEM would read
+                // `f` back as zeros. The fork's ceiling there; upstream's on
+                // v3, where the ROM keeps the top of L2MEM.
+                const RAM_CEILING: u32 = if esp_hal::KASSIGNER_ECO2 {
+                    0x4FFA_0000
+                } else {
+                    0x4FFA_DFC0
+                };
                 let sp_marker = 0u32;
                 let sp = &sp_marker as *const u32 as u32;
                 puts("  stack ~ ");
                 puthex(sp);
+                puts(", ceiling ");
+                puthex(RAM_CEILING);
                 puts("\r\n");
-                r.check(
-                    "stack below 0x4FFA0000 (ECO2 L2MEM ceiling)",
-                    sp < 0x4FFA_0000,
-                );
+                r.check("stack below the build's RAM ceiling", sp < RAM_CEILING);
                 // Against the sensor's own width, so it follows the mode.
                 r.check(
                     "locals survive L1 thrash (memory.x fix)",
@@ -456,7 +463,7 @@ mod app {
             puts("  ");
             puts(match en {
                 Err(entropy::Error::RegI2c(_)) => "REGI2C write failed or timed out",
-                Err(entropy::Error::NotRunning) => "ADC trigger not running",
+                Err(entropy::Error::NotRunning) => "ADC trigger or v3 block not running",
                 Err(entropy::Error::CalibrationMismatch(_)) => "calibration readback mismatch",
                 Err(entropy::Error::SarInitMismatch(_)) => "SAR enable register readback mismatch",
                 Ok(()) => "",

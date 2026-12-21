@@ -48,6 +48,7 @@ use kassigner_kaspa::kcc::push::explicit_len;
 use kassigner_kaspa::kcc::state::{state_value, Parts, Span};
 use kassigner_kaspa::kcc::value::{Segment, Value};
 use kassigner_kaspa::script::{pay_to_script_hash, redeem_hash, PAY_TO_SCRIPT_HASH_LEN};
+use zeroize::Zeroize;
 
 /// The template before the state: `OP_TOALTSTACK`, setting the tag aside.
 pub const PREFIX: [u8; 1] = [0x6b];
@@ -290,6 +291,17 @@ pub struct Savings {
     owner: [u8; PUBLIC_KEY_SIZE],
     recovery: Option<[u8; PUBLIC_KEY_SIZE]>,
     unlock: UnlockAt,
+}
+
+/// Both keys, where the card stands: for a holder letting it go. The unlock
+/// time stays.
+impl Zeroize for Savings {
+    fn zeroize(&mut self) {
+        self.owner.zeroize();
+        if let Some(key) = self.recovery.as_mut() {
+            key.zeroize();
+        }
+    }
 }
 
 impl Savings {

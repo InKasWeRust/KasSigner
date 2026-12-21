@@ -615,8 +615,8 @@ fn bundle_asking(req: &[u8], t: u8) -> Vec<u8> {
 }
 
 /// An input asking for a sighash type other than ALL is refused as the
-/// request arrives, as rusty-kaspa's signer refuses it since its PR #1135
-/// (after 2.1.0): a type leaving outputs or inputs out of the hash lets
+/// request arrives, as rusty-kaspa 2.3.0's wallet refuses it when it signs
+/// (its PR #1135): a type leaving outputs or inputs out of the hash lets
 /// whoever holds the signature change them. The device signs
 /// `SIG_HASH_ALL` only, with no opt-in.
 ///
@@ -840,13 +840,7 @@ fn a_kcc3_address_past_the_bank_is_searched_for() {
         }
     );
     assert_eq!(
-        f.step(
-            Event::Tick {
-                now_us: VERIFIED_US
-            },
-            &mut Live
-        )
-        .screen,
+        f.step(Event::Tick { now_us: HOME_US }, &mut Live).screen,
         Screen::Asking { checked: 25 }
     );
     assert_eq!(swept(&mut f), 1, "one batch");

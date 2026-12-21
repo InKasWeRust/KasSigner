@@ -62,3 +62,7 @@ aes-gcm = { version = "0.11", default-features = false, features = ["aes"] }
 # scrub runs, so the stack keeps how deep each flow went for the probe to
 # read. Never in a shipped image; the probe runs with the abandon test seeds.
 stack-probe = []
+# The wipe probe's builds only (the signer's `wipeprobe` lines): lets the
+# loop count a value in the buffers lent to the flow. Never in a shipped
+# image.
+wipe-probe = []

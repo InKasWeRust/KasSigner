@@ -488,6 +488,25 @@ fn a_locked_purpose_reaches_only_its_own_slot() {
     assert_eq!(r.slot(2), Slot::Open(3));
 }
 
+/// On v3 a purpose has five bits: with the fifth burned it names no digest
+/// slot, locked or not, as bits only go from 0 to 1. 25 is not slot 0's 9.
+#[test]
+fn a_fifth_purpose_bit_names_no_slot() {
+    for purpose_locked in [true, false] {
+        let mut r = blank();
+        r.keys = [spare(); KEY_BLOCKS];
+        r.keys[1] = KeyBlock {
+            purpose: PURPOSE_DIGEST + 16,
+            purpose_locked,
+            bits: 0,
+            locked: false,
+        };
+        for k in 0..DIGEST_SLOTS {
+            assert_eq!(r.slot(k), Slot::Unused);
+        }
+    }
+}
+
 /// A digest is found in whichever block it sits.
 #[test]
 fn a_digest_is_found_wherever_it_sits() {

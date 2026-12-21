@@ -31,6 +31,9 @@ pub enum State {
     /// The verification screen: for [`VERIFIED_US`], or until a tap with
     /// anything in red ([`brand::Check::red`]).
     Verified(brand::Check),
+    /// The stateless screen, after the verification screen at every start:
+    /// for [`STATELESS_US`], then home.
+    Stateless,
     /// The home grid.
     Home,
     /// Home's logo was held for [`WIPE_HOLD_US`] and everything a seed left
@@ -166,20 +169,26 @@ pub enum State {
     /// Calc Last Word's last word, the `choice`th valid one.
     LastWord { choice: u16 },
     /// Seed Tools' Address, its chain and index kept in the flow. Signing
-    /// Keys' Private Key is this screen showing the address's private key
+    /// Keys' Address key is this screen showing the address's private key
     /// (`Flow::addr_key`).
     Address,
     /// The address, or its private key, alone as a code.
     AddressQr,
     /// The keypad, for the index to go to.
     AddressIndex,
-    /// Signing Keys' kprv Master, or kprv Account: the key as text.
-    Kprv { master: bool },
-    /// The kprv alone, as a code.
-    KprvQr { master: bool },
-    /// The master key being derived on the next tick.
-    KprvDeriving,
-    /// Private Key's key being derived on the next tick, on opening and
+    /// Signing Keys' Master, Kaspa or Account key, in one text form: the
+    /// key as text.
+    Kprv { level: KeyLevel, form: KeyForm },
+    /// That key alone, as a code.
+    KprvQr { level: KeyLevel, form: KeyForm },
+    /// That key being derived on the next tick.
+    KprvDeriving { level: KeyLevel, form: KeyForm },
+    /// A Signing Keys key's question: what the key controls, asked before
+    /// any of it is shown.
+    KeyWarn(Warned),
+    /// Account key's keypad, for the account's number.
+    AccountNumber,
+    /// Address key's key being derived on the next tick, on opening and
     /// after each change of chain or index, so the screen does not look stuck.
     KeyDeriving,
     /// Multisig Address opening for a group the first time: its keys derived
@@ -268,7 +277,7 @@ pub enum State {
     /// KPUB EXPORTED: save to the card, or show again.
     KpubExported,
     /// ENCRYPT FILE? for the file to be written: a kpub, and every save
-    /// after it; a seed's backup too, when the seed has a passphrase.
+    /// after it; a seed's backup too.
     KpubEncrypt,
     /// A seed's backup about to be saved with no password, ENCRYPT FILE?'s
     /// No: the warning, asked as a format is, armed by SAVE and then held
@@ -403,6 +412,12 @@ pub enum MenuId {
     WatchOnly,
     /// Under Export.
     SigningKeys,
+    /// Under Signing Keys: Master key's two text forms.
+    MasterKey,
+    /// Under Signing Keys: Kaspa key's two text forms.
+    KaspaKey,
+    /// Under Signing Keys: Account key's two text forms.
+    AccountKey,
     /// Under Tools.
     SignMessage,
     /// Under Tools.
@@ -411,6 +426,65 @@ pub enum MenuId {
     StegoSource,
     /// The unit's own, from [`Config::settings`].
     Settings,
+}
+
+/// Which of a seed's extended keys Signing Keys shows, widest first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyLevel {
+    /// `m`: every coin of the seed.
+    Master,
+    /// `m/44'/111111'`: every single-signature Kaspa account of the seed
+    /// (multisig's `m/45'` and KCC-3's `m/22'` are not under it).
+    Kaspa,
+    /// `m/44'/111111'/n'`: one account, its number on the keypad.
+    Account,
+}
+
+impl KeyLevel {
+    /// The menu of this key's two text forms.
+    pub const fn menu(self) -> MenuId {
+        match self {
+            KeyLevel::Master => MenuId::MasterKey,
+            KeyLevel::Kaspa => MenuId::KaspaKey,
+            KeyLevel::Account => MenuId::AccountKey,
+        }
+    }
+}
+
+/// The key a Signing Keys question is asked for, before any of it is shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Warned {
+    /// Master key, before its two forms.
+    Master,
+    /// Kaspa key, before its two forms.
+    Kaspa,
+    /// Account key, after its number's GO and before its two forms.
+    Account,
+    /// Address key of a seed or an extended key, before the address screen.
+    /// With the account's kpub, one address's key gives the account's: the
+    /// levels between them are not hardened.
+    Address,
+    /// Address key of a raw key, before its one key: no account is above it.
+    RawKey,
+}
+
+/// The text form an extended key is shown in: the same key either way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyForm {
+    /// `kprv`, rusty-kaspa's prefix for mainnet.
+    Kprv,
+    /// `xprv`, BIP32's own, which rusty-kaspa reads too.
+    Xprv,
+}
+
+impl KeyForm {
+    /// The prefix the text is written under.
+    pub const fn prefix(self) -> PrivatePrefix {
+        match self {
+            KeyForm::Kprv => PrivatePrefix::Kprv,
+            KeyForm::Xprv => PrivatePrefix::Xprv,
+        }
+    }
 }
 
 /// Export's Seed Backup, where Show Seed Words goes back to.

@@ -209,9 +209,10 @@ fn a_kpub_is_saved_plain_or_sealed() {
     assert_eq!(f.saved_text(), "!! kpub Saved !!");
     assert_eq!(file(&mut sd, b"KP0001  TXT"), text.as_bytes());
     // The saved screen gives way to Watch-Only.
-    let mut now = VERIFIED_US;
+    let mut now = HOME_US;
     let mut done = |f: &mut Flow<'_, 6>| {
         now += 10_000_000;
+        first_tick(f);
         f.step(Event::Tick { now_us: now }, &mut Live);
         assert_eq!(
             f.state(),
@@ -292,6 +293,7 @@ fn a_kpub_is_saved_plain_or_sealed() {
     assert!(read.is_some());
 
     // Sealed: the next number, the cosigner purpose.
+    first_tick(&mut f);
     let now_us = f.now_us() + 10_000_000;
     f.step(Event::Tick { now_us }, &mut Live);
     watch_only(&mut f, 2);
@@ -526,6 +528,7 @@ fn kpub_files_are_read_and_deleted_as_backups_are() {
         "{:?}",
         f.state()
     );
+    first_tick(&mut f);
     f.step(
         Event::Tick {
             now_us: 1_000_000_000,
@@ -571,6 +574,7 @@ fn kpub_files_are_read_and_deleted_as_backups_are() {
             outcome: Outcome::Failed(card::Error::Backup("Wrong password or damaged file")),
         }
     );
+    first_tick(&mut f);
     f.step(
         Event::Tick {
             now_us: 2_000_000_000,

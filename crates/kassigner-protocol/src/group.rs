@@ -46,6 +46,8 @@ use kassigner_kaspa::multisig::{
 };
 use kassigner_kaspa::script::{multisig_shape, redeem_hash, PAY_TO_SCRIPT_HASH_LEN};
 
+use zeroize::Zeroize;
+
 use crate::descriptor::{self, DescriptorError, KPUB_STR_LEN};
 
 /// The longest redeem script a group writes: [`MAX_KEYS`] keys.
@@ -95,6 +97,17 @@ pub struct Group<const N: usize> {
     total: usize,
     /// In cosigner order; past `total`, copies of the first, never read.
     keys: [ExtendedPublicKey; N],
+}
+
+/// Every key, where the group stands: for a holder letting it go.
+impl<const N: usize> Zeroize for Group<N> {
+    fn zeroize(&mut self) {
+        self.required.zeroize();
+        self.total.zeroize();
+        for key in &mut self.keys {
+            key.zeroize();
+        }
+    }
 }
 
 impl<const N: usize> Group<N> {

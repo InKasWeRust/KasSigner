@@ -10,8 +10,8 @@
 //! companion applies the same rules before a unit sees a request and checks
 //! a reply the same way.
 //!
-//! - [`transaction`]: rusty-kaspa 2.1.0's rules on the whole transaction, in
-//!   a node's order: checks in isolation, standard outputs, the fee and the
+//! - [`transaction`]: rusty-kaspa 2.3.0's rules on the whole transaction:
+//!   its checks in isolation, a node's standard outputs, the fee and the
 //!   covenant bindings.
 //! - [`multisig`]: at most [`MAX_MULTISIG_KEYS`] keys, a threshold of at
 //!   least one and no key twice ([`crate::group::repeated_key`]); Kaspa
@@ -36,7 +36,7 @@
 //! # Signature operations
 //!
 //! In a version 0 transaction a multisig input must commit one signature
-//! operation per key, as rusty-kaspa 2.1.0's wallet writes
+//! operation per key, as rusty-kaspa 2.3.0's wallet writes
 //! (`wallet/core/src/account/variants/multisig.rs`): the engine spends one
 //! per signature check, a failed one included, so with fewer some sets of
 //! cosigners can never spend it. A single key's input, or KCC-3's redeem
@@ -83,7 +83,7 @@ pub const CHANGE_DEPTH: u32 = 5;
 
 /// How far the keyring searches each chain, a key at a time, for an input
 /// with no derivation that matches no bank key, before calling it not its
-/// own. A rusty-kaspa 2.1.0 wallet's PSKB names no derivation, so with the
+/// own. A rusty-kaspa 2.3.0 wallet's PSKB names no derivation, so with the
 /// bank alone a wallet past [`RECEIVE_DEPTH`] addresses or [`CHANGE_DEPTH`]
 /// payments would be refused. A full miss on both chains takes some twenty
 /// seconds on the S3, ten milliseconds a key; a host can force that per
@@ -175,7 +175,7 @@ pub fn multisig(redeem: &[u8]) -> Result<Option<Multisig<'_>>, MultisigError> {
 
 /// Whether `script` is a multisig as the engine runs one, in any push form:
 /// a number, 32-byte keys, a number, then `OP_CHECKMULTISIG` or
-/// `OP_CHECKMULTISIGVERIFY` (rusty-kaspa 2.1.0 does not hold numbers to their
+/// `OP_CHECKMULTISIGVERIFY` (rusty-kaspa 2.3.0 does not hold numbers to their
 /// shortest push, `data_stack.rs`). [`multisig_shape`] reads only the
 /// standard form. A script with more steps than the largest multisig, or
 /// one that does not parse, is not one.

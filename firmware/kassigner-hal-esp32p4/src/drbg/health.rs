@@ -30,10 +30,10 @@
 //! ## Cutoffs
 //!
 //! Both follow the standard's formulae at `alpha = 2^-20` and `H = 7.26`
-//! bits per 8-bit sample: 7.269, assessed at the generator's read gap,
-//! rounded down. A later assessment with ESP-IDF's analog start-up
-//! (`entropy`) gave 7.31; the lower figure stays, and both give the same
-//! cutoffs. The tests run per byte, the unit the assessments measured.
+//! bits per 8-bit sample: rev 1.3's 7.269 at the generator's read gap,
+//! rounded down. Later ones gave 7.31 (rev 1.3, ESP-IDF's start-up), 7.35
+//! and 7.29 (v3.2, `rng_data` and v3's block); the lowest stays, and every
+//! one gives the same cutoffs. The tests run per byte, the unit assessed.
 //!
 //! ```text
 //! RCT: C = 1 + ceil(20 / H)                          = 1 + ceil(2.75) = 4

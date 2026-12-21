@@ -24,7 +24,7 @@
 //! The same screen shows the seed's KCC-3 addresses, a multisig group's
 //! address with an orange line under the title (M of N and the cosigner
 //! whose branch every key is derived at, between "-" and "+"), Signing
-//! Keys' private keys, and kprv Master and kprv Account as text alone.
+//! Keys' private keys, and Master, Kaspa and Account key as text alone.
 
 use super::band::Band;
 use super::camera::Part;
@@ -89,10 +89,12 @@ const LINE_H: i32 = 26;
 /// Lines an address takes, at the fewest and the most.
 const ADDRESS_LINES: usize = 3;
 const ADDRESS_LINES_MAX: usize = 4;
-/// How wide a line of an address or a kprv may run, in design pixels: the
+/// How wide a line of an address or an extended key may run, in design
+/// pixels: the
 /// panel less ten each side.
 const TEXT_W: i32 = 300;
-/// Lines a kprv may take: as many as fit between the header and the foot.
+/// Lines an extended key (kprv or xprv, the same length) may take: as many
+/// as fit between the header and the foot.
 pub const TEXT_LINES: usize = 6;
 
 /// Import from SD's Multisig Address title.
@@ -101,10 +103,83 @@ pub const FILE_ADDRESS_TITLE: &str = "MULTISIG ADDRESS";
 const FILE_LINES_TO: i32 = 185;
 const FILE_NAME_BASE: i32 = 210;
 
-/// kprv Master's title.
-pub const KPRV_MASTER: &str = "KPRV MASTER";
-/// kprv Account's title.
-pub const KPRV_ACCOUNT: &str = "KPRV ACCOUNT";
+/// Bytes the longest key title takes, `XPRV ACCOUNT 99999`.
+pub const KEY_TITLE_MAX: usize = 18;
+
+/// A Signing Keys key's title: its form, its level, and an account's
+/// number, as `KPRV MASTER`, `XPRV KASPA` or `KPRV ACCOUNT 3`.
+pub fn key_title<'a>(
+    kprv: bool,
+    level: &str,
+    account: Option<u32>,
+    out: &'a mut [u8; KEY_TITLE_MAX],
+) -> &'a str {
+    let mut n = 0;
+    let mut put = |bytes: &[u8]| {
+        for &b in bytes {
+            if n < KEY_TITLE_MAX {
+                out[n] = b;
+                n += 1;
+            }
+        }
+    };
+    put(if kprv { b"KPRV " } else { b"XPRV " });
+    put(level.as_bytes());
+    if let Some(account) = account {
+        let mut digits = [0u8; 10];
+        put(b" ");
+        put(decimal(account, &mut digits));
+    }
+    core::str::from_utf8(&out[..n]).unwrap_or("")
+}
+
+/// Bytes the longest account path takes, `m/44'/111111'/99999'`.
+pub const ACCOUNT_PATH_MAX: usize = 20;
+
+/// Where Kaspa key is, and every single-key account under it.
+pub const KASPA_PATH: &str = "m/44'/111111'";
+
+/// An account key's path, as `m/44'/111111'/3'`: Account key's question
+/// shows it, so someone asked for the key at it knows this is the one.
+pub fn account_path(account: u32, out: &mut [u8; ACCOUNT_PATH_MAX]) -> &str {
+    let mut n = 0;
+    let mut put = |bytes: &[u8]| {
+        for &b in bytes {
+            if n < ACCOUNT_PATH_MAX {
+                out[n] = b;
+                n += 1;
+            }
+        }
+    };
+    let mut digits = [0u8; 10];
+    put(KASPA_PATH.as_bytes());
+    put(b"/");
+    put(decimal(account, &mut digits));
+    put(b"'");
+    core::str::from_utf8(&out[..n]).unwrap_or("")
+}
+
+/// A number's decimal digits, at the end of `digits`.
+fn decimal(number: u32, digits: &mut [u8; 10]) -> &[u8] {
+    let mut at = digits.len();
+    let mut left = number;
+    loop {
+        at -= 1;
+        digits[at] = b'0' + (left % 10) as u8;
+        left /= 10;
+        if left == 0 {
+            break;
+        }
+    }
+    &digits[at..]
+}
+
+/// Master key's level, in a key's title.
+pub const LEVEL_MASTER: &str = "MASTER";
+/// Kaspa key's level, in a key's title.
+pub const LEVEL_KASPA: &str = "KASPA";
+/// Account key's level, in a key's title, before its number.
+pub const LEVEL_ACCOUNT: &str = "ACCOUNT";
 
 /// Where a target counts. `single` is a raw key's one address; `first`
 /// that the index is 0, where "<" does nothing.
@@ -253,7 +328,7 @@ pub fn draw_group(
     );
 }
 
-/// Private Key: the hex `key` of the address at `index`, or a raw key's one
+/// Address key: the hex `key` of the address at `index`, or a raw key's one
 /// key when `single`.
 pub fn draw_key(
     band: &mut Band<'_>,
@@ -304,8 +379,8 @@ pub fn draw_file(
     );
 }
 
-/// A kprv: `title` over `text`, in [`text_per_line`] characters a line, no
-/// foot row.
+/// An extended key, kprv or xprv: `title` over `text`, in [`text_per_line`]
+/// characters a line, no foot row.
 pub fn draw_text(band: &mut Band<'_>, scale: Scale, kit: &Kit, title: &str, text: &str) {
     header(band, scale, kit, title);
     buttons(band, scale);
@@ -314,7 +389,7 @@ pub fn draw_text(band: &mut Band<'_>, scale: Scale, kit: &Kit, title: &str, text
 
 /// The characters a line of `text` takes: spread evenly over the fewest
 /// lines, at most [`TEXT_LINES`], that keep every line within the panel. A
-/// kprv mixes capitals and lower case, so a fixed count could run past it.
+/// key's text mixes capitals and lower case, so a fixed count could run past it.
 pub fn text_per_line(scale: Scale, kit: &Kit, text: &str) -> usize {
     let room = scale.len(TEXT_W);
     let len = text.len().max(1);

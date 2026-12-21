@@ -146,7 +146,7 @@ pub struct ServerInfo {
     /// another (rusty-kaspa's rule).
     pub rpc_api_version: u16,
     pub rpc_api_revision: u16,
-    /// The node's version, `2.1.0` and the like.
+    /// The node's version, `2.3.0` and the like.
     pub server_version: String,
     /// The network it follows: `mainnet`, `testnet-10`... KasSigner is
     /// mainnet only, so refuse any other.

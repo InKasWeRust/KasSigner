@@ -11,7 +11,7 @@
 //! value only where fork-invariant.
 //!
 //! Host-only: `kaspa-consensus-core` is a dev-dependency, never built for a
-//! device. Pinned to rev `01b532e8b553523216471682649693af92f0fd16` (v2.1.0).
+//! device. Pinned to rev `2607c4629fe3eddad4e957247c6955358fc96e04` (v2.3.0).
 
 #[path = "../../../testkit/hex.rs"]
 pub mod hex;

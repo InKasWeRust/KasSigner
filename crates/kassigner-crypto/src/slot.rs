@@ -189,9 +189,17 @@ impl core::fmt::Debug for RawKey {
     }
 }
 
+impl Zeroize for RawKey {
+    /// Cleared where it stands: for a key that waited in a field and was
+    /// handed on as a copy.
+    fn zeroize(&mut self) {
+        self.0.zeroize();
+    }
+}
+
 impl Drop for RawKey {
     fn drop(&mut self) {
-        self.0.zeroize();
+        self.zeroize();
     }
 }
 
@@ -441,6 +449,10 @@ impl<const N: usize> Slots<N> {
     pub fn delete(&mut self, index: usize) {
         if let Some(s) = self.slots.get_mut(index) {
             *s = Slot::Empty;
+            // The bytes first: `None` alone writes the tag and leaves them.
+            if let Some(fp) = self.fingerprints[index].as_mut() {
+                fp.zeroize();
+            }
             self.fingerprints[index] = None;
             if self.active == Some(index) {
                 self.active = None;
@@ -452,6 +464,9 @@ impl<const N: usize> Slots<N> {
     pub fn wipe_all(&mut self) {
         for s in &mut self.slots {
             *s = Slot::Empty;
+        }
+        for fp in self.fingerprints.iter_mut().flatten() {
+            fp.zeroize();
         }
         self.fingerprints = [None; N];
         self.active = None;

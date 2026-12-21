@@ -20,7 +20,7 @@
 use super::*;
 
 /// A tap on the seeds screen, on page 0.
-fn on_seeds(f: &Flow<'_, 6>, t: seeds::Target) -> Event<'static> {
+pub(crate) fn on_seeds(f: &Flow<'_, 6>, t: seeds::Target) -> Event<'static> {
     let rows: Vec<_> = (0..f.seed_count()).filter_map(|i| f.seed(i)).collect();
     tap_in(seeds::zone(SCALE, &rows, 6, 0, t).expect("on the seeds screen"))
 }
@@ -110,6 +110,7 @@ fn a_code_that_is_not_a_seedqr_is_refused() {
     let out = f.step(Event::Code(b"hello"), &mut Live);
     assert_eq!(f.state(), State::Refused(Refusal::NotRecognised));
     assert_eq!(out.command, Some(Command::CameraOff));
+    first_tick(&mut f);
     f.step(Event::Tick { now_us: 1 << 40 }, &mut Live);
     assert_eq!(f.state(), State::Home);
     assert_eq!(f.fingerprint(), None);
@@ -651,6 +652,7 @@ fn a_dead_generator_refuses_the_seed() {
     }
     assert_eq!(f.state(), State::Refused(Refusal::NoEntropy));
     assert_eq!(f.seed_count(), 0, "nothing stored");
+    first_tick(&mut f);
     f.step(Event::Tick { now_us: 1 << 40 }, &mut Dead);
     assert_eq!(f.state(), State::Home);
 }
@@ -828,4 +830,88 @@ fn a_seed_held_as_a_v107_frame_is_named_after_a_while() {
     assert_eq!(read(&mut f, u), hinted(true));
     f.step(back_button(), &mut Live);
     assert_eq!(f.step(scan(), &mut Live).screen, hinted(false));
+}
+
+/// **A BIP85 child's index and the keypad's digits go with the last
+/// seed.** The idle wipe runs only while a seed or something typed towards
+/// one is held, so with the last seed deleted nothing else would clear
+/// them. Deleting a seed while another stays keeps them, as the idle wipe
+/// still covers them.
+#[test]
+fn the_last_seed_takes_the_index_and_digits_with_it() {
+    use kassigner_fw::ui::bip85::{zone, Target};
+    use kassigner_fw::ui::keypad;
+    use kassigner_fw::ui::words::{count_zone, Target as Count};
+
+    // On BIP85 Child: the index set to 42 on the keypad, then 7 typed and
+    // left with Back; home, then the seeds screen.
+    fn index_typed(f: &mut Flow<'_, 6>) {
+        seed_tool(f, 5);
+        f.step(
+            tap_in(count_zone(SCALE, Count::Words(12)).unwrap()),
+            &mut Live,
+        );
+        assert_eq!(f.state(), State::Bip85);
+        let key = |k| tap_in(keypad::zone(SCALE, keypad::Target::Key(k)).unwrap());
+        f.step(tap_in(zone(SCALE, true, Target::Index).unwrap()), &mut Live);
+        f.step(key(keypad::Key::Digit(4)), &mut Live);
+        f.step(key(keypad::Key::Digit(2)), &mut Live);
+        f.step(key(keypad::Key::Go), &mut Live);
+        assert_eq!(f.state(), State::Bip85);
+        f.step(
+            tap_in(zone(SCALE, false, Target::Index).unwrap()),
+            &mut Live,
+        );
+        f.step(key(keypad::Key::Digit(7)), &mut Live);
+        f.step(
+            tap_in(keypad::zone(SCALE, keypad::Target::Nav(Nav::Back)).unwrap()),
+            &mut Live,
+        );
+        assert_eq!(f.state(), State::Bip85);
+        f.step(home_button(), &mut Live);
+        f.step(card(1), &mut Live);
+        assert_eq!(f.state(), State::Seeds { page: 0 });
+        assert!(f.keeps_index(), "the index and the digits are held");
+    }
+    // Slot 0 deleted: Delete, then held for the time.
+    fn delete_first(f: &mut Flow<'_, 6>, t: u64) {
+        f.step(on_seeds(f, seeds::Target::Delete(0)), &mut Live);
+        f.step(answer(dialog::Target::Accept), &mut Live);
+        let Event::Tap { x, y } = answer(dialog::Target::Accept) else {
+            unreachable!()
+        };
+        f.step(Event::Tick { now_us: t }, &mut Live);
+        f.step(Event::Press { x, y }, &mut Live);
+        f.step(
+            Event::Tick {
+                now_us: t + HOLD_US,
+            },
+            &mut Live,
+        );
+        assert_eq!(f.state(), State::Seeds { page: 0 });
+    }
+
+    // One seed, deleted: they go with it, with nothing left to wipe.
+    let mut m = Memory::new();
+    let mut f: Flow<'_, 6> = booted(&mut m, &[]);
+    load(&mut f, &seedqr());
+    f.step(home_button(), &mut Live);
+    index_typed(&mut f);
+    delete_first(&mut f, 1_000_000);
+    assert_eq!(f.seed_count(), 0);
+    assert!(!f.keeps_index(), "gone with the last seed");
+    assert!(!f.holds_secret());
+
+    // Two seeds, one deleted: kept, the other seed still held.
+    let mut m = Memory::new();
+    let mut f: Flow<'_, 6> = booted(&mut m, &[]);
+    load(&mut f, &seedqr());
+    f.step(home_button(), &mut Live);
+    load(&mut f, corpus!("seedqr/abandon12.standard"));
+    f.step(home_button(), &mut Live);
+    index_typed(&mut f);
+    delete_first(&mut f, 1_000_000);
+    assert_eq!(f.seed_count(), 1);
+    assert!(f.keeps_index(), "a seed is still held");
+    assert!(f.holds_secret());
 }

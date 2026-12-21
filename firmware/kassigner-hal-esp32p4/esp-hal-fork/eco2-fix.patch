@@ -1,7 +1,50 @@
+diff -ruN a/esp-hal/build.rs b/esp-hal/build.rs
+--- a/esp-hal/build.rs
++++ b/esp-hal/build.rs
+@@ -82,6 +82,16 @@
+         .expect("Failed to read esp_config.yml for esp-hal");
+     let cfg = generate_config_from_yaml_definition(&cfg_yaml, true, true, Some(chip)).unwrap();
+ 
++    // KASSIGNER: the P4 fork's rev 1.3 (ECO2) fixes are on only in a build
++    // whose minimum chip revision is below v3.0; a v3 build gets esp-hal as
++    // published. `kassigner_eco2` for the code, `KASSIGNER_ECO2` for the
++    // linker scripts (`somni_env`). esp-sync's and esp-rom-sys's build
++    // scripts read the same setting.
++    println!("cargo:rustc-check-cfg=cfg(kassigner_eco2)");
++    if kassigner_eco2(chip, &cfg) {
++        println!("cargo:rustc-cfg=kassigner_eco2");
++    }
++
+     #[cfg(not(feature = "rt"))]
+     let _ = cfg;
+ 
+@@ -301,5 +311,22 @@
+             Value::String(value) => env.value(name, value.clone()),
+         };
+     }
++
++    // KASSIGNER: the rev 1.3 (ECO2) build, for `#IF KASSIGNER_ECO2`.
++    env.value("KASSIGNER_ECO2", kassigner_eco2(chip, cfg));
+     env
+ }
++
++/// KASSIGNER: true for a P4 build whose minimum chip revision
++/// (`ESP_HAL_CONFIG_MIN_CHIP_REVISION`) is below v3.0, the rev 1.3 (ECO2)
++/// build that takes the fork's fixes.
++fn kassigner_eco2(
++    chip: esp_metadata_generated::Chip,
++    cfg: &std::collections::HashMap<String, esp_config::Value>,
++) -> bool {
++    chip.name() == "esp32p4"
++        && matches!(
++            cfg.get("ESP_HAL_CONFIG_MIN_CHIP_REVISION"),
++            Some(esp_config::Value::Integer(rev)) if *rev < 300
++        )
++}
 diff -ruN a/esp-hal/ld/esp32p4/memory.x b/esp-hal/ld/esp32p4/memory.x
 --- a/esp-hal/ld/esp32p4/memory.x
 +++ b/esp-hal/ld/esp32p4/memory.x
-@@ -4,6 +4,14 @@
+@@ -4,6 +4,15 @@
     fixed at 0x4FFAE000 to leave the v3.x ROM BSS/stack region (top
     ~72 KB of L2MEM) untouched.
  
@@ -11,180 +54,66 @@ diff -ruN a/esp-hal/ld/esp32p4/memory.x b/esp-hal/ld/esp32p4/memory.x
 +   inside it, so the main stack's locals read back as zero once evicted
 +   from L1; the ceiling here is 0x4FFA0000. The ORIGIN stays as upstream
 +   has it: the bottom 256 KB is real RAM, but the ROM and bootloader run
-+   there.
++   there. Only in a rev 1.3 build (KASSIGNER_ECO2, a minimum chip revision
++   below v3.0, set by esp-hal's build.rs); a v3 build keeps upstream's.
 +
     CONFIG numbers follow TRM Figure 7.3-2 (HP L2MEM Address Layout):
  
       CONFIG   ESP_HAL_CONFIG_L2_CACHE_SIZE   L2 cache    L2 RAM ORIGIN
-@@ -26,13 +34,20 @@
+@@ -26,13 +35,28 @@
  
  MEMORY
  {
--    RAM : ORIGIN = 0x4FF00000 + RESERVED_L2_CACHE, LENGTH = 0xADFC0 - RESERVED_L2_CACHE
++#IF KASSIGNER_ECO2
 +    /* KASSIGNER ECO2 FIX: ceiling 0x4FFA0000, not 0x4FFADFC0. See above.
 +       LENGTH is 0xA0000 (the ceiling minus 0x4FF00000) less the cache. */
 +    RAM : ORIGIN = 0x4FF00000 + RESERVED_L2_CACHE, LENGTH = 0xA0000 - RESERVED_L2_CACHE
++#ELSE
+     RAM : ORIGIN = 0x4FF00000 + RESERVED_L2_CACHE, LENGTH = 0xADFC0 - RESERVED_L2_CACHE
++#ENDIF
  
      /* Memory available after the 2nd stage bootloader finishes.
         Upper bound is __stack_app = 0x4ffbefc0.
         Source: esp-idf C:\_Espressif\esp-idf\components\bootloader\subproject\main\ld\esp32p4\bootloader.memory.ld.in
 +
 +       KASSIGNER ECO2 FIX: on ECO2 all of it, 0x4FFA0000..0x4FFBEFC0, lies
-+       in the unbacked top 128 KB, so it is given no length: a section
-+       placed in it fails the link rather than losing its writes. Nothing
-+       is placed there today.
++       in the unbacked top 128 KB, so a rev 1.3 build gives it no length: a
++       section placed in it fails the link rather than losing its writes.
++       Nothing is placed there today.
      */
--    dram2_seg ( RW ): ORIGIN = ORIGIN(RAM) + LENGTH(RAM), len = 0x4ffbefc0 - (ORIGIN(RAM) + LENGTH(RAM))
++#IF KASSIGNER_ECO2
 +    dram2_seg ( RW ): ORIGIN = ORIGIN(RAM) + LENGTH(RAM), len = 0
++#ELSE
+     dram2_seg ( RW ): ORIGIN = ORIGIN(RAM) + LENGTH(RAM), len = 0x4ffbefc0 - (ORIGIN(RAM) + LENGTH(RAM))
++#ENDIF
  
      /* External flash (XIP via cache); +0x20 skips the IDF app image header. */
      ROM : ORIGIN = 0x40000000 + 0x20, LENGTH = 0x400000 - 0x20
-diff -ruN a/esp-rom-sys/ld/esp32p4/rom-functions.x b/esp-rom-sys/ld/esp32p4/rom-functions.x
---- a/esp-rom-sys/ld/esp32p4/rom-functions.x
-+++ b/esp-rom-sys/ld/esp32p4/rom-functions.x
-@@ -1,7 +1,47 @@
- INCLUDE "rom/esp32p4.rom.api.ld"
--INCLUDE "rom/esp32p4.rom.eco5.ld"
-+/* KASSIGNER ECO2 FIX -- the ECO5 jump table REPLACED by the ECO0 one.
-+ *
-+ * esp32p4.rom.eco5.ld is the table for chips whose ROM is at ECO 5 or above,
-+ * which is silicon revision 3.x. These units are ECO2, so the table beside
-+ * it is theirs: esp32p4.rom.ld, the one ESP-IDF links when the chip revision
-+ * is below 3.0.
-+ *
-+ * Diffed, the two tables share 456 symbols and disagree about 237 of them.
-+ * The build worked anyway because the handful esp-hal calls on this chip --
-+ * ets_delay_us, ets_update_cpu_frequency, the uart_tx routines,
-+ * software_reset, ets_set_appcpu_boot_addr, Cache_WriteBack_Addr and
-+ * Cache_Invalidate_Addr -- happen to sit at the same address in both. That
-+ * is luck, not compatibility: ets_efuse_read and every crc routine do not,
-+ * and one wrong binding is already in the tree, unused --
-+ * rtc_clk_xtal_freq_get reaching ets_clk_get_xtal_freq at 0x4fc00550 where
-+ * this ROM has it at 0x4fc0055c.
-+ *
-+ * The failure mode is the one this patch already documents below: the chip
-+ * jumps into whatever routine occupies that address and runs it, silently,
-+ * exactly as __udivdi3 did.
-+ */
-+INCLUDE "rom/esp32p4.rom.ld"
--INCLUDE "rom/esp32p4.rom.eco5.libgcc.ld"
--INCLUDE "rom/esp32p4.rom.eco5.rvfp.ld"
-+/* KASSIGNER ECO2 FIX -- libgcc ROM routines REMOVED.
-+ *
-+ * esp32p4.rom.eco5.libgcc.ld states: "Compatible with ROM where ECO version
-+ * equal or greater to 5." This chip runs ECO2 (rom_eco_version = 2), so all
-+ * 75 of its symbols resolve to WRONG addresses.
-+ *
-+ * riscv32imafc has no 64-bit divide instruction, so `u64 / u64` calls
-+ * __udivdi3 -- which landed in the wrong ROM routine and returned
-+ * `sum - count` instead of `sum / count`. Silently. With plausible numbers.
-+ * 32-bit division is a hardware `divu` and was always fine, which is what
-+ * made it so hard to spot.
-+ *
-+ * For a signing device this is a correctness hazard, not a nuisance: u64
-+ * and u128 arithmetic is exactly what key handling and amount maths use.
-+ *
-+ * With this INCLUDE removed, compiler_builtins provides the routines in
-+ * software. Slightly slower, correct on every ROM revision.
-+ */
-+/* INCLUDE "rom/esp32p4.rom.eco5.libgcc.ld" */
-+/* Same ECO5-only caveat applies to the float routines. */
-+/* INCLUDE "rom/esp32p4.rom.eco5.rvfp.ld" */
- INCLUDE "rom/esp32p4.rom.version.ld"
- 
- INCLUDE "rom/additional.ld"
-diff -ruN a/esp-sync/src/raw.rs b/esp-sync/src/raw.rs
---- a/esp-sync/src/raw.rs
-+++ b/esp-sync/src/raw.rs
-@@ -44,21 +44,42 @@
-                 // while mie is cleared, then restore the previous mintthresh on exit.
-                 // Ref: esp-idf commit c27c33a83 "fix(riscv): implement a workaround for
-                 // Zcmp hardware bug".
--                let old_mintthresh: u32;
--                unsafe {
--                    core::arch::asm!(
--                        "li   t0, 0xff",
--                        "csrrw {0}, 0x347, t0",
--                        out(reg) old_mintthresh,
--                        out("t0") _,
--                    );
--                }
-+                // ===== KASSIGNER ECO2 CHANGE =====
-+                // The mintthresh workaround above targets v3.2/ECO7 silicon.
-+                // CSR 0x347 is a CLIC register; on ECO2 it appears not to be
-+                // implemented, so `csrrw 0x347` traps and the lock never
-+                // returns. That single fault explains every hang seen so far:
-+                // critical_section::with() before init(), and
-+                // system::disable_peripherals()'s NonReentrantMutex.
-+                //
-+                // Set ESP_HAL_KASSIGNER_SKIP_MINTTHRESH=0 at build time to
-+                // restore upstream behaviour.
-+                let skip_mintthresh = option_env!("ESP_HAL_KASSIGNER_SKIP_MINTTHRESH") != Some("0");
-+
-+                let old_mintthresh: u32 = if skip_mintthresh {
-+                    0
-+                } else {
-+                    let v: u32;
-+                    unsafe {
-+                        core::arch::asm!(
-+                            "li   t0, 0xff",
-+                            "csrrw {0}, 0x347, t0",
-+                            out(reg) v,
-+                            out("t0") _,
-+                        );
-+                    }
-+                    v
-+                };
-                 let mut mstatus = 0u32;
-                 unsafe {
-                     core::arch::asm!("csrrci {0}, mstatus, 8", inout(reg) mstatus);
-                 }
-                 let mie_bit = mstatus & 0b1000;
--                let token = mie_bit | ((old_mintthresh & 0xff) << 8);
-+                // Bit 16 records whether mintthresh was actually touched, so
-+                // exit() knows not to write CSR 0x347 back.
-+                let token = mie_bit
-+                    | ((old_mintthresh & 0xff) << 8)
-+                    | if skip_mintthresh { 1 << 16 } else { 0 };
-             }
-             riscv => {
-                 let mut mstatus = 0u32;
-@@ -103,12 +124,15 @@
-                     }
-                 }
-                 // Restore mintthresh AFTER re-enabling mie (P4 Zcmp workaround, see enter()).
--                let old_mintthresh = (token >> 8) & 0xff;
--                unsafe {
--                    core::arch::asm!(
--                        "csrw 0x347, {0}",
--                        in(reg) old_mintthresh,
--                    );
-+                // KASSIGNER: bit 16 means enter() skipped the CSR entirely.
-+                if (token & (1 << 16)) == 0 {
-+                    let old_mintthresh = (token >> 8) & 0xff;
-+                    unsafe {
-+                        core::arch::asm!(
-+                            "csrw 0x347, {0}",
-+                            in(reg) old_mintthresh,
-+                        );
-+                    }
-                 }
- 
-                 // The delay between the moment we unmask the interrupt threshold register
 diff -ruN a/esp-hal/src/clock/mod.rs b/esp-hal/src/clock/mod.rs
 --- a/esp-hal/src/clock/mod.rs
 +++ b/esp-hal/src/clock/mod.rs
-@@ -115,7 +115,9 @@
+@@ -115,6 +115,8 @@
              esp32c2 => Self::_120MHz,
              any(esp32c3, esp32c6, esp32c61) => Self::_160MHz,
              esp32h2 => Self::_96MHz,
--            esp32p4 => Self::_400MHz,
-+            // KASSIGNER ECO2: this fork serves revisions below v3.0 only,
-+            // whose maximum is 360 MHz; 400 is v3's.
-+            esp32p4 => Self::_360MHz,
++            // KASSIGNER ECO2: 360 MHz below v3.0, as ESP-IDF; 400 is v3's.
++            all(esp32p4, kassigner_eco2) => Self::_360MHz,
+             esp32p4 => Self::_400MHz,
              esp32s31 => Self::_320MHz,
              _ => Self::_240MHz,
-         }
+diff -ruN a/esp-hal/src/lib.rs b/esp-hal/src/lib.rs
+--- a/esp-hal/src/lib.rs
++++ b/esp-hal/src/lib.rs
+@@ -792,3 +792,9 @@
+ 
+     peripherals
+ }
++
++/// KASSIGNER: true in a build for the P4's rev 1.3 silicon (ROM ECO2), one
++/// whose minimum chip revision is below v3.0, where the fork's fixes are on;
++/// false in a v3 build. For the board crate, whose checks follow the same
++/// switch.
++pub const KASSIGNER_ECO2: bool = cfg!(kassigner_eco2);
 diff -ruN a/esp-hal/src/soc/esp32p4/clocks.rs b/esp-hal/src/soc/esp32p4/clocks.rs
 --- a/esp-hal/src/soc/esp32p4/clocks.rs
 +++ b/esp-hal/src/soc/esp32p4/clocks.rs
@@ -243,3 +172,228 @@ diff -ruN a/esp-hal/src/soc/esp32p4/clocks.rs b/esp-hal/src/soc/esp32p4/clocks.r
              v if v == CpuClock::PRESET_200 => Some(CpuClock::_200MHz),
              v if v == CpuClock::PRESET_100 => Some(CpuClock::_100MHz),
              _ => None,
+diff -ruN a/esp-rom-sys/build.rs b/esp-rom-sys/build.rs
+--- a/esp-rom-sys/build.rs
++++ b/esp-rom-sys/build.rs
+@@ -18,6 +18,17 @@
+     copy_dir_all(format!("./ld/{}/", chip.name()), &out)?;
+     copy_dir_all(format!("./libs/{}/", chip.name()), &out)?;
+ 
++    // KASSIGNER: the rev 1.3 (ECO2) build links the ECO0 ROM table and no
++    // ROM libgcc/rvfp, from `ld/esp32p4-eco2/` over the ECO5 file copied
++    // above; a v3 build keeps the published one.
++    println!("cargo:rerun-if-changed=./ld/esp32p4-eco2/rom-functions.x");
++    if kassigner_eco2(chip) {
++        std::fs::copy(
++            "./ld/esp32p4-eco2/rom-functions.x",
++            out.join("rom-functions.x"),
++        )?;
++    }
++
+     include_libs(format!("./libs/{}/", chip.name()))?;
+ 
+     // exploit the fact that linkers treat an unknown library format as a linker
+@@ -27,6 +38,31 @@
+     Ok(())
+ }
+ 
++/// KASSIGNER: true for a P4 build whose minimum chip revision is below v3.0,
++/// the rev 1.3 (ECO2) build that takes the fork's fixes. The setting is
++/// esp-hal's `ESP_HAL_CONFIG_MIN_CHIP_REVISION`, parsed as esp-config parses
++/// it; unset, it is esp-hal's default for the P4, 300. The same function is
++/// in esp-sync's build script.
++fn kassigner_eco2(chip: esp_metadata_generated::Chip) -> bool {
++    println!("cargo:rerun-if-env-changed=ESP_HAL_CONFIG_MIN_CHIP_REVISION");
++    if chip.name() != "esp32p4" {
++        return false;
++    }
++    let Ok(s) = std::env::var("ESP_HAL_CONFIG_MIN_CHIP_REVISION") else {
++        return false;
++    };
++    let rev = match s.as_bytes() {
++        [b'0', b'x', ..] => i128::from_str_radix(&s[2..], 16),
++        [b'0', b'o', ..] => i128::from_str_radix(&s[2..], 8),
++        [b'0', b'b', ..] => i128::from_str_radix(&s[2..], 2),
++        _ => s.parse(),
++    };
++    match rev {
++        Ok(rev) => rev < 300,
++        Err(_) => panic!("ESP_HAL_CONFIG_MIN_CHIP_REVISION is not an integer: {s:?}"),
++    }
++}
++
+ fn copy_dir_all(src: impl AsRef<Path>, dst: impl AsRef<Path>) -> std::io::Result<()> {
+     std::fs::create_dir_all(&dst)?;
+     for entry in std::fs::read_dir(src)? {
+diff -ruN a/esp-rom-sys/ld/esp32p4-eco2/rom-functions.x b/esp-rom-sys/ld/esp32p4-eco2/rom-functions.x
+--- a/esp-rom-sys/ld/esp32p4-eco2/rom-functions.x
++++ b/esp-rom-sys/ld/esp32p4-eco2/rom-functions.x
+@@ -1,7 +1,47 @@
+ INCLUDE "rom/esp32p4.rom.api.ld"
+-INCLUDE "rom/esp32p4.rom.eco5.ld"
+-INCLUDE "rom/esp32p4.rom.eco5.libgcc.ld"
+-INCLUDE "rom/esp32p4.rom.eco5.rvfp.ld"
++/* KASSIGNER ECO2 FIX -- the ECO5 jump table REPLACED by the ECO0 one.
++ *
++ * esp32p4.rom.eco5.ld is the table for chips whose ROM is at ECO 5 or above,
++ * which is silicon revision 3.x. These units are ECO2, so the table beside
++ * it is theirs: esp32p4.rom.ld, the one ESP-IDF links when the chip revision
++ * is below 3.0.
++ *
++ * Diffed, the two tables share 456 symbols and disagree about 237 of them.
++ * The build worked anyway because the handful esp-hal calls on this chip --
++ * ets_delay_us, ets_update_cpu_frequency, the uart_tx routines,
++ * software_reset, ets_set_appcpu_boot_addr, Cache_WriteBack_Addr and
++ * Cache_Invalidate_Addr -- happen to sit at the same address in both. That
++ * is luck, not compatibility: ets_efuse_read and every crc routine do not,
++ * and one wrong binding is already in the tree, unused --
++ * rtc_clk_xtal_freq_get reaching ets_clk_get_xtal_freq at 0x4fc00550 where
++ * this ROM has it at 0x4fc0055c.
++ *
++ * The failure mode is the one this patch already documents below: the chip
++ * jumps into whatever routine occupies that address and runs it, silently,
++ * exactly as __udivdi3 did.
++ */
++INCLUDE "rom/esp32p4.rom.ld"
++/* KASSIGNER ECO2 FIX -- libgcc ROM routines REMOVED.
++ *
++ * esp32p4.rom.eco5.libgcc.ld states: "Compatible with ROM where ECO version
++ * equal or greater to 5." This chip runs ECO2 (rom_eco_version = 2), so all
++ * 75 of its symbols resolve to WRONG addresses.
++ *
++ * riscv32imafc has no 64-bit divide instruction, so `u64 / u64` calls
++ * __udivdi3 -- which landed in the wrong ROM routine and returned
++ * `sum - count` instead of `sum / count`. Silently. With plausible numbers.
++ * 32-bit division is a hardware `divu` and was always fine, which is what
++ * made it so hard to spot.
++ *
++ * For a signing device this is a correctness hazard, not a nuisance: u64
++ * and u128 arithmetic is exactly what key handling and amount maths use.
++ *
++ * With this INCLUDE removed, compiler_builtins provides the routines in
++ * software. Slightly slower, correct on every ROM revision.
++ */
++/* INCLUDE "rom/esp32p4.rom.eco5.libgcc.ld" */
++/* Same ECO5-only caveat applies to the float routines. */
++/* INCLUDE "rom/esp32p4.rom.eco5.rvfp.ld" */
+ INCLUDE "rom/esp32p4.rom.version.ld"
+ 
+ INCLUDE "rom/additional.ld"
+diff -ruN a/esp-sync/build.rs b/esp-sync/build.rs
+--- a/esp-sync/build.rs
++++ b/esp-sync/build.rs
+@@ -5,5 +5,36 @@
+     let chip = esp_metadata_generated::Chip::from_cargo_feature()?;
+     chip.define_cfgs();
+ 
++    // KASSIGNER: the rev 1.3 (ECO2) build, as esp-hal's build script decides it.
++    println!("cargo:rustc-check-cfg=cfg(kassigner_eco2)");
++    if kassigner_eco2(chip) {
++        println!("cargo:rustc-cfg=kassigner_eco2");
++    }
++
+     Ok(())
+ }
++
++/// KASSIGNER: true for a P4 build whose minimum chip revision is below v3.0,
++/// the rev 1.3 (ECO2) build that takes the fork's fixes. The setting is
++/// esp-hal's `ESP_HAL_CONFIG_MIN_CHIP_REVISION`, parsed as esp-config parses
++/// it; unset, it is esp-hal's default for the P4, 300. The same function is
++/// in esp-rom-sys's build script.
++fn kassigner_eco2(chip: esp_metadata_generated::Chip) -> bool {
++    println!("cargo:rerun-if-env-changed=ESP_HAL_CONFIG_MIN_CHIP_REVISION");
++    if chip.name() != "esp32p4" {
++        return false;
++    }
++    let Ok(s) = std::env::var("ESP_HAL_CONFIG_MIN_CHIP_REVISION") else {
++        return false;
++    };
++    let rev = match s.as_bytes() {
++        [b'0', b'x', ..] => i128::from_str_radix(&s[2..], 16),
++        [b'0', b'o', ..] => i128::from_str_radix(&s[2..], 8),
++        [b'0', b'b', ..] => i128::from_str_radix(&s[2..], 2),
++        _ => s.parse(),
++    };
++    match rev {
++        Ok(rev) => rev < 300,
++        Err(_) => panic!("ESP_HAL_CONFIG_MIN_CHIP_REVISION is not an integer: {s:?}"),
++    }
++}
+diff -ruN a/esp-sync/src/raw.rs b/esp-sync/src/raw.rs
+--- a/esp-sync/src/raw.rs
++++ b/esp-sync/src/raw.rs
+@@ -44,21 +44,42 @@
+                 // while mie is cleared, then restore the previous mintthresh on exit.
+                 // Ref: esp-idf commit c27c33a83 "fix(riscv): implement a workaround for
+                 // Zcmp hardware bug".
+-                let old_mintthresh: u32;
+-                unsafe {
+-                    core::arch::asm!(
+-                        "li   t0, 0xff",
+-                        "csrrw {0}, 0x347, t0",
+-                        out(reg) old_mintthresh,
+-                        out("t0") _,
+-                    );
+-                }
++                // ===== KASSIGNER ECO2 CHANGE =====
++                // The mintthresh workaround above targets v3.2/ECO7 silicon.
++                // CSR 0x347 is a CLIC register; on ECO2 it appears not to be
++                // implemented, so `csrrw 0x347` traps and the lock never
++                // returns. That single fault explains every hang seen so far:
++                // critical_section::with() before init(), and
++                // system::disable_peripherals()'s NonReentrantMutex.
++                //
++                // Skipped on rev 1.3 builds only (`kassigner_eco2`, see build.rs),
++                // unless ESP_HAL_KASSIGNER_SKIP_MINTTHRESH=0; v3 builds write it.
++                let skip_mintthresh = cfg_select! { kassigner_eco2 => option_env!("ESP_HAL_KASSIGNER_SKIP_MINTTHRESH") != Some("0"), _ => false, };
++
++                let old_mintthresh: u32 = if skip_mintthresh {
++                    0
++                } else {
++                    let v: u32;
++                    unsafe {
++                        core::arch::asm!(
++                            "li   t0, 0xff",
++                            "csrrw {0}, 0x347, t0",
++                            out(reg) v,
++                            out("t0") _,
++                        );
++                    }
++                    v
++                };
+                 let mut mstatus = 0u32;
+                 unsafe {
+                     core::arch::asm!("csrrci {0}, mstatus, 8", inout(reg) mstatus);
+                 }
+                 let mie_bit = mstatus & 0b1000;
+-                let token = mie_bit | ((old_mintthresh & 0xff) << 8);
++                // Bit 16 records whether mintthresh was actually touched, so
++                // exit() knows not to write CSR 0x347 back.
++                let token = mie_bit
++                    | ((old_mintthresh & 0xff) << 8)
++                    | if skip_mintthresh { 1 << 16 } else { 0 };
+             }
+             riscv => {
+                 let mut mstatus = 0u32;
+@@ -103,12 +124,15 @@
+                     }
+                 }
+                 // Restore mintthresh AFTER re-enabling mie (P4 Zcmp workaround, see enter()).
+-                let old_mintthresh = (token >> 8) & 0xff;
+-                unsafe {
+-                    core::arch::asm!(
+-                        "csrw 0x347, {0}",
+-                        in(reg) old_mintthresh,
+-                    );
++                // KASSIGNER: bit 16 means enter() skipped the CSR entirely.
++                if (token & (1 << 16)) == 0 {
++                    let old_mintthresh = (token >> 8) & 0xff;
++                    unsafe {
++                        core::arch::asm!(
++                            "csrw 0x347, {0}",
++                            in(reg) old_mintthresh,
++                        );
++                    }
+                 }
+ 
+                 // The delay between the moment we unmask the interrupt threshold register

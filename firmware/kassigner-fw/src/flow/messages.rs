@@ -438,7 +438,7 @@ impl<'b, const N: usize> Flow<'b, N> {
     /// The signing address, picked on the Address screen; a seed made here
     /// with no checked backup is refused. A raw key's only address goes
     /// straight to SIGN MESSAGE?, resetting the Address modes as
-    /// `open_address` does: a Private Key mode left set gives an empty
+    /// `open_address` does: an Address key mode left set gives an empty
     /// address.
     pub(super) fn choose_signer(&mut self) {
         if self.keys.is_none() {

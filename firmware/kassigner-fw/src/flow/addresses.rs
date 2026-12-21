@@ -21,7 +21,7 @@ use super::*;
 impl<'b, const N: usize> Flow<'b, N> {
     /// The Address screen for the seed in use, from receive address 0, Back
     /// going to `from`; refused with no seed or no backup. With `key`,
-    /// Private Key: each address's private key instead.
+    /// Address key: each address's private key instead.
     pub(super) fn open_address(&mut self, from: State, key: bool) {
         if self.keys.is_none() {
             self.refuse(Refusal::NoWallet);
@@ -142,7 +142,7 @@ impl<'b, const N: usize> Flow<'b, N> {
         }
     }
 
-    /// Private Key's DERIVING, on the next tick: the key, shown.
+    /// Address key's DERIVING, on the next tick: the key, shown.
     pub(super) fn on_key_deriving(&mut self, event: Event<'_>) -> Option<Command> {
         let Event::Tick { .. } = event else {
             return None;
@@ -152,7 +152,7 @@ impl<'b, const N: usize> Flow<'b, N> {
         None
     }
 
-    /// The address at the set chain and index as text, or for Private Key
+    /// The address at the set chain and index as text, or for Address key
     /// its private key in hex, in a frame of its own, the stack scrubbed
     /// after.
     pub(super) fn address_now(&mut self) {

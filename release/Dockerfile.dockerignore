@@ -9,6 +9,12 @@
 
 .git
 **/target
+
+# Keys, wherever they land, as `.gitignore` has them: the build uses none,
+# and one dropped into the tree by mistake stays out of the container.
+**/*.pem
+**/*.key
+
 release-out*
 crates/kassigner-sdk-wasm/pkg
 crates/kassigner-sdk-wasm/pkg-watch

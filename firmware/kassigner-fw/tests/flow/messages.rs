@@ -420,10 +420,11 @@ fn a_seed_is_never_a_message() {
     {
         let mut f: Flow<'_, 6> = seeded(&mut mem);
         // A clock that only moves forward, past each refusal's time.
-        let clock = std::cell::Cell::new(VERIFIED_US);
+        let clock = std::cell::Cell::new(HOME_US);
         let refused = |f: &mut Flow<'_, 6>, why: Refusal| {
             assert_eq!(f.state(), State::Refused(why));
             clock.set(clock.get() + 2 * REFUSED_US);
+            first_tick(f);
             f.step(
                 Event::Tick {
                     now_us: clock.get(),
@@ -451,6 +452,24 @@ fn a_seed_is_never_a_message() {
         sign_message(&mut f, 0);
         type_message(&mut f, TYPED);
         refused(&mut f, Refusal::SeedNotMessage);
+
+        // A signed message whose text is a seed, a valid phrase or twelve
+        // words with a bad checksum: refused by Sign Message's camera and
+        // by the home Scan, in one code or in frames.
+        for text in [WORDS, BAD_CHECKSUM] {
+            let record = record_of(text);
+            for event in [Event::Code(&record), Event::Opaque(&record)] {
+                sign_message(&mut f, 2);
+                let out = f.step(event, &mut Live);
+                assert_eq!(out.command, Some(Command::CameraOff));
+                refused(&mut f, Refusal::SeedNotMessage);
+
+                f.step(scan(), &mut Live);
+                let out = f.step(event, &mut Live);
+                assert_eq!(out.command, Some(Command::CameraOff));
+                refused(&mut f, Refusal::SeedNotMessage);
+            }
+        }
     }
     assert!(
         mem.request.iter().all(|&b| b == 0),
@@ -476,10 +495,11 @@ fn a_text_ending_in_whitespace_is_not_signed() {
     let mut mem = Memory::new();
     {
         let mut f: Flow<'_, 6> = seeded(&mut mem);
-        let clock = std::cell::Cell::new(VERIFIED_US);
+        let clock = std::cell::Cell::new(HOME_US);
         let refused = |f: &mut Flow<'_, 6>| {
             assert_eq!(f.state(), State::Refused(Refusal::TrailingWhitespace));
             clock.set(clock.get() + 2 * REFUSED_US);
+            first_tick(f);
             f.step(
                 Event::Tick {
                     now_us: clock.get(),
@@ -708,6 +728,7 @@ fn deleting_the_last_text_file_goes_back_to_sign_message() {
     assert_eq!(f.card_said().empty, ("No .TXT files found", ""));
 
     // "No .TXT files found", then Sign Message.
+    first_tick(&mut f);
     f.step(
         Event::Tick {
             now_us: t
@@ -861,6 +882,52 @@ fn a_plain_seed_file_is_refused_and_wiped() {
         );
     }
     assert!(!holds(&mem.request, b"abandon"), "the request's buffer");
+
+    // The same words as the text of a signed message's record.
+    let record = record_of(core::str::from_utf8(words).unwrap());
+    let mut sd = card_with(&[(b"NOTE    TXT", &record)]);
+    let mut mem = Memory::new();
+    {
+        let mut f: Flow<'_, 6> = seeded(&mut mem);
+        open_text_file(&mut f, &mut sd, b"", false);
+        assert_eq!(
+            f.state(),
+            State::CardDone {
+                job: Job::Read,
+                outcome: Outcome::Failed(card::Error::Backup("Seed, not a message")),
+            }
+        );
+    }
+    assert!(!holds(&mem.request, b"abandon"), "the request's buffer");
+}
+
+/// **A text file refused for its password is wiped from the request's
+/// buffer too.** A plain file opens only to nothing typed; with a password
+/// typed it is refused, and the card had already read it whole. With no
+/// seed held nothing else would take it: neither a seed's words nor any
+/// other text stays.
+#[test]
+fn a_text_file_refused_for_its_password_is_wiped() {
+    let words: &[u8] = b"abandon abandon abandon abandon abandon abandon \
+                         abandon abandon abandon abandon abandon about";
+    let note: &[u8] = b"Meet at the usual place at nine.";
+    for text in [words, note] {
+        let mut sd = card_with(&[(b"NOTE    TXT", text)]);
+        let mut mem = Memory::new();
+        {
+            let mut f: Flow<'_, 6> = booted(&mut mem, &[]);
+            open_text_file(&mut f, &mut sd, b"Wrong-Horse-99", false);
+            assert_eq!(
+                f.state(),
+                State::CardDone {
+                    job: Job::Read,
+                    outcome: Outcome::Failed(card::Error::Backup("Wrong password or damaged file")),
+                }
+            );
+            assert!(!f.holds_secret());
+        }
+        assert!(!holds(&mem.request, &text[..7]), "the request's buffer");
+    }
 }
 
 /// A P4's Argon2id-sealed text opens the same way: a text is the message,
@@ -980,6 +1047,7 @@ fn a_testnet_signed_message_is_refused() {
     let mut mem = Memory::new();
     let mut f: Flow<'_, 6> = booted(&mut mem, &[]);
     let over = |f: &mut Flow<'_, 6>| {
+        first_tick(f);
         let now_us = f.now_us() + (1 << 32);
         f.step(Event::Tick { now_us }, &mut Live);
         assert_eq!(f.state(), State::Home);

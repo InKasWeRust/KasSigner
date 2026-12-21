@@ -22,7 +22,7 @@
 //! - **Signing.** Verification is here; key material lives in one other
 //!   crate.
 //!
-//! The pin: rusty-kaspa `01b532e8b553523216471682649693af92f0fd16`, v2.1.0.
+//! The pin: rusty-kaspa `2607c4629fe3eddad4e957247c6955358fc96e04`, v2.3.0.
 //! Toccata, the covenant hardfork, is active on mainnet from DAA score
 //! 474,165,565 (`docs/toccata-guide.md` at the pin). Record per value which
 //! side of which fork it came from, so the next fork's lines can be found.

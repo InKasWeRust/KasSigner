@@ -157,6 +157,10 @@ pub const SEED_NOT_MESSAGE: Words = ("Seed, not a message", NOT_DICE.1);
 pub const PLAIN_TEXT: Words = ("Plain text", "Scan it from Sign Message");
 /// The seed in use is a key, where words are needed.
 pub const NO_PHRASE: Words = ("Needs mnemonic seed", "");
+/// The seed in use is an account's key or a raw key, where the master key
+/// is needed: seed words or a master kprv have one, and the second line
+/// says so for whoever knows their seed and not what a master key is.
+pub const NO_MASTER: Words = ("Needs a master key", "or your seed words");
 pub const NO_WALLET: Words = ("Load a seed first", "");
 /// A seed that could not be stored or opened.
 pub const NOT_OPENED: Words = ("Seed not opened", "");

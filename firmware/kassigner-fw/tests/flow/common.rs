@@ -249,25 +249,27 @@ impl Memory {
     }
 }
 
+/// The test unit's configuration, with these entropy sources.
+pub(crate) fn config(sources: &[Source]) -> Config<'_> {
+    Config {
+        profile: P,
+        capacity: CAP,
+        size: SIZE,
+        // A stand-in for a board's stack, of a real one's size: every
+        // test that stores a seed scrubs it to its floor, so a larger
+        // one would slow them all.
+        stack: Stack::below(Mark::here(), 64 * 1024),
+        sources,
+        settings: &menu::SETTINGS,
+        backlight: 128,
+        volume: 18,
+        knobs: &KNOBS,
+        tune_auto: true,
+    }
+}
+
 pub(crate) fn flow<'b, const N: usize>(memory: &'b mut Memory, sources: &[Source]) -> Flow<'b, N> {
-    Flow::new(
-        memory.lend(),
-        Config {
-            profile: P,
-            capacity: CAP,
-            size: SIZE,
-            // A stand-in for a board's stack, of a real one's size: every
-            // test that stores a seed scrubs it to its floor, so a larger
-            // one would slow them all.
-            stack: Stack::below(Mark::here(), 64 * 1024),
-            sources,
-            settings: &menu::SETTINGS,
-            backlight: 128,
-            volume: 18,
-            knobs: &KNOBS,
-            tune_auto: true,
-        },
-    )
+    Flow::new(memory.lend(), config(sources))
 }
 
 pub(crate) const GOOD: Event<'static> = Event::Booted {
@@ -282,7 +284,8 @@ pub(crate) const CLEAN: brand::Check = brand::Check {
     image_read: true,
 };
 
-/// Boot a provisioned unit and let the verification screen pass.
+/// Boot a provisioned unit and let the verification screen and the
+/// stateless screen pass.
 pub(crate) fn booted<'b, const N: usize>(
     memory: &'b mut Memory,
     sources: &[Source],
@@ -291,13 +294,29 @@ pub(crate) fn booted<'b, const N: usize>(
     f.step(Event::Tick { now_us: 0 }, &mut Live);
     f.step(GOOD, &mut Live);
     assert_eq!(f.state(), State::Verified(CLEAN));
+    first_tick(&mut f);
     f.step(
         Event::Tick {
             now_us: VERIFIED_US,
         },
         &mut Live,
     );
+    assert_eq!(f.state(), State::Stateless);
+    first_tick(&mut f);
+    f.step(Event::Tick { now_us: HOME_US }, &mut Live);
+    assert_eq!(f.state(), State::Home);
     f
+}
+
+/// The clock when [`booted`] rests on Home: the verification screen's time
+/// and the stateless screen's.
+pub(crate) const HOME_US: u64 = VERIFIED_US + STATELESS_US;
+
+/// The first tick after a timed screen is set, the clock where it was: the
+/// screen's time begins here, not at the step that set it.
+pub(crate) fn first_tick<const N: usize>(f: &mut Flow<'_, N>) -> kassigner_fw::flow::Output {
+    let now_us = f.now_us();
+    f.step(Event::Tick { now_us }, &mut Live)
 }
 
 // ── The seed used throughout ────────────────────────────────────────────────
@@ -347,12 +366,7 @@ pub(crate) fn opened<const N: usize>(f: &mut Flow<'_, N>) {
         f.state()
     );
     for step in 0..OPEN_STEPS {
-        let out = f.step(
-            Event::Tick {
-                now_us: VERIFIED_US,
-            },
-            &mut Live,
-        );
+        let out = f.step(Event::Tick { now_us: HOME_US }, &mut Live);
         if step + 1 < OPEN_STEPS {
             assert_eq!(
                 out.screen,
@@ -363,12 +377,7 @@ pub(crate) fn opened<const N: usize>(f: &mut Flow<'_, N>) {
             );
         }
     }
-    let out = f.step(
-        Event::Tick {
-            now_us: VERIFIED_US,
-        },
-        &mut Live,
-    );
+    let out = f.step(Event::Tick { now_us: HOME_US }, &mut Live);
     assert!(
         matches!(out.screen, Screen::Seeds { .. }),
         "{:?}",
@@ -619,6 +628,78 @@ pub(crate) fn run_job<const N: usize>(
     f.step(Event::Card(outcome), &mut Live)
 }
 
+/// A card that answers `left` more block reads, then fails every one, as a
+/// card that stops halfway through a file does. Each block is read on its
+/// own, so a file's first blocks land before the one that fails.
+pub(crate) struct Failing<'a> {
+    pub(crate) sd: &'a mut Sd,
+    pub(crate) left: usize,
+}
+
+impl kassigner_fat32::block::BlockDevice for Failing<'_> {
+    fn blocks(&self) -> u32 {
+        kassigner_fat32::block::BlockDevice::blocks(self.sd)
+    }
+
+    fn read(
+        &mut self,
+        block: u32,
+        buf: &mut [u8; kassigner_fat32::block::BLOCK_SIZE],
+    ) -> Result<(), kassigner_fat32::block::Error> {
+        if self.left == 0 {
+            return Err(kassigner_fat32::block::Error::Io);
+        }
+        self.left -= 1;
+        kassigner_fat32::block::BlockDevice::read(self.sd, block, buf)
+    }
+
+    fn write(
+        &mut self,
+        block: u32,
+        data: &[u8; kassigner_fat32::block::BLOCK_SIZE],
+    ) -> Result<(), kassigner_fat32::block::Error> {
+        kassigner_fat32::block::BlockDevice::write(self.sd, block, data)
+    }
+}
+
+/// The read the flow asks for, failing at its last block: the blocks a
+/// whole read takes are counted first, into a buffer of the test's own.
+pub(crate) fn read_failing_at_the_end<const N: usize>(f: &mut Flow<'_, N>, sd: &mut Sd) {
+    let name = f.card_request().name;
+    let mut own = vec![0u8; kassigner_fw::limits::PHOTO_MAX];
+    let mut counting = Failing {
+        sd: &mut *sd,
+        left: usize::MAX,
+    };
+    let mut request = card::Request {
+        name,
+        file: &mut own,
+        len: 0,
+        names: &mut [],
+        long: &mut [],
+    };
+    let whole = card::run(Job::Read, Kind::SdV2High, &mut counting, &mut request);
+    assert!(matches!(whole, Outcome::Read(_)), "{whole:?}");
+    let blocks = usize::MAX - counting.left;
+    let mut failing = Failing {
+        sd,
+        left: blocks - 1,
+    };
+    let outcome = card::run(
+        Job::Read,
+        Kind::SdV2High,
+        &mut failing,
+        &mut f.card_request(),
+    );
+    assert!(!matches!(outcome, Outcome::Read(_)), "{outcome:?}");
+    f.step(Event::Card(outcome), &mut Live);
+    assert!(
+        matches!(f.state(), State::CardDone { .. }),
+        "{:?}",
+        f.state()
+    );
+}
+
 /// The page of whichever keyboard is up.
 pub(crate) fn keyboard_page<const N: usize>(f: &Flow<'_, N>) -> u8 {
     match f.state() {
@@ -669,6 +750,13 @@ pub(crate) fn name_as<const N: usize>(f: &mut Flow<'_, N>, sd: &mut Sd, name: &[
         Some(Command::Card(Job::Exists))
     );
     run_job(f, sd, Job::Exists);
+}
+
+/// ENCRYPT FILE? is up: answer Yes; the screen that follows, the password's
+/// keyboard.
+pub(crate) fn encrypt_yes<const N: usize>(f: &mut Flow<'_, N>) -> Screen {
+    assert_eq!(f.state(), State::KpubEncrypt, "ENCRYPT FILE? first");
+    f.touch(answer(dialog::Target::Cancel)).screen
 }
 
 /// Answer Overwrite and run the card's read of the file; the screen that
@@ -855,12 +943,7 @@ pub(crate) fn swept<const N: usize>(f: &mut Flow<'_, N>) -> usize {
     loop {
         match f.state() {
             State::Searching { .. } => {
-                f.step(
-                    Event::Tick {
-                        now_us: VERIFIED_US,
-                    },
-                    &mut Live,
-                );
+                f.step(Event::Tick { now_us: HOME_US }, &mut Live);
             }
             State::Asking { .. } => {
                 asked += 1;
@@ -1222,6 +1305,7 @@ pub(crate) fn pass_check<const N: usize>(f: &mut Flow<'_, N>, phrase: &bip39::Mn
         "{:?}",
         f.state()
     );
+    first_tick(f);
     f.step(
         Event::Tick {
             now_us: f.now_us() + ERROR_US,

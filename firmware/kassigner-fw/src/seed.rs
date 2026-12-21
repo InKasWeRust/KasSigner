@@ -53,9 +53,9 @@
 //! The chip's generator is absorbed and credited nothing: a seed never rests
 //! on silicon nobody can inspect, and since an input cannot weaken a hash,
 //! the draw is free insurance against every other source being wrong the
-//! same way. Its health tests still run inside `fill`, and a generator that
-//! fails them refuses the seed: a device whose generator is dead has no
-//! business making one.
+//! same way. Its health tests run when it reseeds, inside `fill`, and a
+//! generator that has reported a failure refuses the seed: a device whose
+//! generator is dead has no business making one.
 //!
 //! # Gates, not just credits
 //!
@@ -241,8 +241,10 @@ pub struct Collector {
     touches: u32,
 }
 
-impl Drop for Collector {
-    fn drop(&mut self) {
+impl Collector {
+    /// What records what went in: the fingerprints, the last touch, the
+    /// credits.
+    fn wipe_counts(&mut self) {
         self.last.zeroize();
         self.held.zeroize();
         // `None` alone writes the tag and leaves the place behind it.
@@ -254,6 +256,13 @@ impl Drop for Collector {
         self.per_source.zeroize();
         self.credited = 0;
         self.touches = 0;
+    }
+}
+
+impl Drop for Collector {
+    fn drop(&mut self) {
+        // The pool wipes itself as it drops.
+        self.wipe_counts();
     }
 }
 
@@ -331,8 +340,9 @@ impl Collector {
     }
 
     /// Absorb a draw from the chip's generator, credited nothing. `scratch`
-    /// is filled through `fill`, so the draw is health-tested, then absorbed
-    /// and wiped before this returns.
+    /// is filled through `fill`, then absorbed and wiped before this returns.
+    /// The generator tests its hardware source when it reseeds, not at each
+    /// draw, and refuses the draw once a reseed has reported a failure.
     ///
     /// # Errors
     ///

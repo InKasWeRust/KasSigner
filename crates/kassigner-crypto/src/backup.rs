@@ -23,12 +23,15 @@
 //!   purpose `Seed`. The BIP39 passphrase is typed again, not stored, so a
 //!   card and its password are not the whole wallet.
 //!
-//!   **A card alone never opens the funds**: a seed is sealed under a
-//!   password the policy accepts, or, when it has a passphrase, under no
-//!   password if its owner so chooses ([`passphrase_guards`]). Such a file
-//!   is sealed all the same, its words never readable text on the card, and
-//!   opens under the empty password as v1.0.7's password-less backups do;
-//!   what it protects is only what lies behind the passphrase.
+//!   **A seed is sealed under a password the policy accepts, or under no
+//!   password if its owner so chooses** ([`password_optional`]): a seed
+//!   often comes from outside the unit, where its words already stand
+//!   unprotected, and the choice is its owner's, made past a warning. Such
+//!   a file is sealed all the same, its words never readable text on the
+//!   card, and opens under the empty password as v1.0.7's password-less
+//!   backups do. What it still protects is only what lies behind a
+//!   passphrase, where the seed has one ([`passphrase_guards`]); with none,
+//!   the card alone opens the funds, in any KasSigner.
 //! - An xprv: its `kprv...` text under purpose `Xprv`. A unit opens these
 //!   but does not write them; sealing stays for tests.
 //! - A raw key is not backed up (purpose `Raw` holds a stego hint).
@@ -131,20 +134,28 @@ pub fn mnemonic_from_plaintext(bytes: &[u8]) -> Result<Mnemonic, BackupError> {
 }
 
 /// Whether a slot's own passphrase stands where its backup's password
-/// would: a mnemonic with a passphrase that is not empty. Its backup may then
-/// be sealed under no password, since the words on a card open nothing its
-/// owner put behind the passphrase. A seed with none, an xprv (which already
-/// holds its passphrase's wallet) and a raw key have no such guard.
+/// would: a mnemonic with a passphrase that is not empty. Sealed under no
+/// password, the words on a card then open nothing its owner put behind the
+/// passphrase. A seed with none, an xprv (which already holds its
+/// passphrase's wallet) and a raw key have no such guard: this is what the
+/// warning before such a save goes by.
 pub const fn passphrase_guards(slot: &Slot) -> bool {
     matches!(slot, Slot::Mnemonic { passphrase, .. } if !passphrase.is_empty())
 }
 
-/// The rule a backup's password is held to: none at all for a slot its
-/// passphrase guards, else [`crate::password`]'s policy. A password typed
-/// for a guarded slot is held to the policy too: only the empty one is the
+/// Whether a slot's backup may be sealed under no password, if its owner so
+/// chooses: a seed's words, with a passphrase or with none. An xprv is not
+/// such a choice (a unit does not write those).
+pub const fn password_optional(slot: &Slot) -> bool {
+    matches!(slot, Slot::Mnemonic { .. })
+}
+
+/// The rule a backup's password is held to: [`crate::password`]'s policy,
+/// or none at all for a seed's words ([`password_optional`]). A password
+/// typed for a seed is held to the policy too: only the empty one is the
 /// choice of none.
 fn held(slot: &Slot, password: &[u8]) -> Result<(), BackupError> {
-    if password.is_empty() && passphrase_guards(slot) {
+    if password.is_empty() && password_optional(slot) {
         return Ok(());
     }
     password::check(password)
@@ -175,7 +186,7 @@ pub fn sealing_steps(
 /// it has the memory, PBKDF2 for a card another board must read.
 ///
 /// The password is held to a backup's rule: [`crate::password`]'s policy,
-/// or none at all for a slot its passphrase guards ([`passphrase_guards`]).
+/// or none at all for a seed's words ([`password_optional`]).
 ///
 /// # Errors
 ///

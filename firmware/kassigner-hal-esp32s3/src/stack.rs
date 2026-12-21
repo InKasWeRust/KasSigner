@@ -99,7 +99,11 @@ static ALSO_LEN: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
 /// words pass through mid-scan: their wipe at a scan's end never runs on a
 /// panic. Two at most; `false`, and nothing kept, for a third or an empty
 /// one.
-pub fn clear_on_panic(buf: &mut [u8]) -> bool {
+///
+/// Its address is kept and written at a panic, whenever that comes, so the
+/// buffer must be one that is never freed: the type asks for a `'static`
+/// one, lent here and still the caller's to use.
+pub fn clear_on_panic(buf: &mut &'static mut [u8]) -> bool {
     take(buf)
 }
 
@@ -163,8 +167,8 @@ pub fn find_in_image(needle: &[u8], each: impl FnMut(usize)) -> u32 {
 }
 
 /// [`find`] in the buffers [`clear_on_panic`] was given, for the panic
-/// probe.
-#[cfg(feature = "panic-probe")]
+/// probe and the wipe probe.
+#[cfg(any(feature = "panic-probe", feature = "wipe-probe"))]
 pub fn find_in_cleared(needle: &[u8], mut each: impl FnMut(usize)) -> u32 {
     let mut found = 0;
     for (slot, len) in ALSO_AT.iter().zip(&ALSO_LEN) {

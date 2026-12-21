@@ -56,6 +56,10 @@ impl<'b, const N: usize> Flow<'b, N> {
             }
             Event::Press { x, y } if armed && held_since.is_none() && on_accept(x, y) => Hold::Down,
             Event::Drag { x, y } if held_since.is_some() && !on_accept(x, y) => Hold::Cancel,
+            // The panel did not take this screen: nothing is held, armed
+            // or done on a dialog nobody can see, least of all by the time
+            // alone, with the finger's lift not seen either.
+            Event::NotDrawn => Hold::Cancel,
             Event::Tick { now_us }
                 if held_since.is_some_and(|t| now_us.saturating_sub(t) >= HOLD_US) =>
             {

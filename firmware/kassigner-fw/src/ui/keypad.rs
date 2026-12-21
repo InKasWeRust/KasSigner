@@ -87,8 +87,12 @@ pub fn target(scale: Scale, x: u16, y: u16) -> Option<Target> {
 pub const ADDRESS_TITLE: &str = "GO TO ADDRESS #";
 /// BIP85 Child's keypad title: the child's index.
 pub const CHILD_TITLE: &str = "CHILD INDEX #";
-/// The hint under either keypad.
+/// Account key's keypad title: the account's number.
+pub const ACCOUNT_TITLE: &str = "ACCOUNT #";
+/// The hint under the address and child keypads.
 pub const HINT: &str = "Type index, tap GO";
+/// The hint under Account key's keypad.
+pub const ACCOUNT_HINT: &str = "Type number, tap GO";
 
 /// The keypad's screen: `title`, `typed` ("_" when empty), the keys, and
 /// `hint`.

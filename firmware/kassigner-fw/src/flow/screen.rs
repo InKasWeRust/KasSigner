@@ -30,6 +30,8 @@ pub enum Screen {
     Halted(Halt),
     /// The verification screen.
     Verified(brand::Check),
+    /// The stateless screen: nothing is kept, and which SD cards to use.
+    Stateless,
     /// The home grid.
     Home,
     /// Everything a seed left was wiped.
@@ -163,7 +165,7 @@ pub enum Screen {
     },
     /// The address as a code.
     AddressQr { change: bool, index: u32 },
-    /// Private Key: the address screen showing the key of the address at
+    /// Address key: the address screen showing the key of the address at
     /// `index`, or a raw key's one key when `single`. The key is never here:
     /// [`Flow::key_text`] gives it for drawing.
     PrivateKey {
@@ -173,13 +175,27 @@ pub enum Screen {
     },
     /// The private key as a code, drawn from `Flow::key_code`.
     PrivateKeyQr { change: bool, index: u32 },
-    /// kprv Master, or kprv Account, as text from [`Flow::key_text`].
-    Kprv { master: bool },
-    /// The kprv as a code, drawn from `Flow::key_code`.
-    KprvQr { master: bool },
-    /// The master key being derived.
-    KprvDeriving,
-    /// Private Key's key being derived.
+    /// Master, Kaspa or Account key in one text form, as text from
+    /// [`Flow::key_text`]; `account` is Account key's number.
+    Kprv {
+        level: KeyLevel,
+        form: KeyForm,
+        account: u32,
+    },
+    /// That key as a code, drawn from `Flow::key_code`.
+    KprvQr { level: KeyLevel, form: KeyForm },
+    /// That key being derived.
+    KprvDeriving { level: KeyLevel },
+    /// A Signing Keys key's question: what the key controls, CANCEL or
+    /// SHOW. `account` is Account key's number, in its path, kept off the
+    /// console as its keypad's digits are; 0 for the others.
+    KeyWarn { key: Warned, account: Hidden<u32> },
+    /// Account key's keypad: the digits typed.
+    AccountNumber {
+        typed: Hidden<[u8; INDEX_DIGITS]>,
+        len: u8,
+    },
+    /// Address key's key being derived.
     KeyDeriving,
     /// Multisig Address's keys being derived: `done` key-branch pairs of
     /// `total`.
@@ -284,8 +300,9 @@ pub enum Screen {
     /// ENCRYPT FILE?
     KpubEncrypt,
     /// The warning before a seed's backup is saved with no password.
-    /// `hold` as [`Screen::Deleting`]'s.
-    BackupNoPassword { hold: Option<u8> },
+    /// `hold` as [`Screen::Deleting`]'s; `guarded` whether the seed has a
+    /// passphrase, which is then all that protects the file.
+    BackupNoPassword { hold: Option<u8>, guarded: bool },
     /// KPUB SCANNED.
     KpubScanned,
     /// CREATE MULTISIG: `m` of `n`.
@@ -410,11 +427,20 @@ impl Screen {
             | Screen::PrivateKeyQr { .. }
             | Screen::StegoPreview
             | Screen::StegoConfirm { .. }
-            | Screen::StegoHintShown => true,
+            | Screen::StegoHintShown
+            // A BIP85 child's index is a secret too (`Flow::forget_index`).
+            | Screen::Bip85 { .. }
+            | Screen::Bip85Index { .. }
+            // And so are an address's index and an account's number.
+            | Screen::AddressIndex { .. }
+            | Screen::AccountNumber { .. } => true,
+            // Account key's question shows that number, in the path.
+            Screen::KeyWarn { key, .. } => matches!(key, Warned::Account),
             Screen::Keyboard { typing, .. } => typing.secret(),
             Screen::Booting
             | Screen::Halted(_)
             | Screen::Verified(_)
+            | Screen::Stateless
             | Screen::Home
             | Screen::Wiped
             | Screen::Menu { .. }
@@ -463,7 +489,7 @@ impl Screen {
             | Screen::WordCount { .. }
             | Screen::Address { .. }
             | Screen::AddressQr { .. }
-            | Screen::KprvDeriving
+            | Screen::KprvDeriving { .. }
             | Screen::KeyDeriving
             | Screen::GroupDeriving { .. }
             | Screen::RawKeyConfirm
@@ -477,7 +503,6 @@ impl Screen {
             | Screen::MessageFormat
             | Screen::MessageMode
             | Screen::MessageFrames { .. }
-            | Screen::AddressIndex { .. }
             | Screen::Dice { .. }
             | Screen::DiceRefused
             | Screen::DiceUneven
@@ -485,8 +510,6 @@ impl Screen {
             | Screen::CheckFailed { .. }
             | Screen::BackupScan { .. }
             | Screen::BackupChecked
-            | Screen::Bip85 { .. }
-            | Screen::Bip85Index { .. }
             | Screen::Bip85Deriving
             | Screen::PlainFormat
             | Screen::PlainMode

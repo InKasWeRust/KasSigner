@@ -27,8 +27,10 @@ pub(super) const NOT_TRANSACTION: &str = "Not a transaction";
 pub(super) const NOT_DESCRIPTOR: &str = refusal::NOT_A_DESCRIPTOR.0;
 
 /// Bytes of a sealed text file opened and checked for a seed on the stack
-/// (internal RAM), so that no seed reaches PSRAM: more than 24 words or a
-/// SeedQR take. Longer text opens into the document.
+/// (internal RAM): more than 24 words or a SeedQR take. Longer text opens
+/// into the document, in PSRAM, and is checked there, then wiped: seed
+/// words padded with spaces past this length pass through PSRAM that way
+/// until they are refused.
 pub(super) const TEXT_ON_STACK: usize = 1024;
 
 /// What opening a sealed text file came to: [`Flow::open_text`].
@@ -81,6 +83,9 @@ impl<'b, const N: usize> Flow<'b, N> {
                 self.photo_chose(i);
                 self.backup_name = self.photo_name;
                 self.card_exit = State::RestoreList { page: 0 };
+                // No delete, whatever the last file picked was for: a read
+                // that fails here fails as a read.
+                self.deleting = false;
                 self.state = State::CardBusy(Job::Read);
                 return Some(Command::Card(Job::Read));
             }
@@ -91,6 +96,8 @@ impl<'b, const N: usize> Flow<'b, N> {
                     menu: MenuId::StegoSource,
                     page: 0,
                 };
+                // No delete either.
+                self.deleting = false;
                 self.state = State::CardBusy(Job::Read);
                 return Some(Command::Card(Job::Read));
             }
@@ -572,7 +579,10 @@ impl<'b, const N: usize> Flow<'b, N> {
             return None;
         };
         let answer = tapped(pressed_at, (x, y), |x, y| dialog::target(self.scale, x, y))?;
-        match (answer, self.loading.take()) {
+        // Copied, then cleared where it stood.
+        let loading = self.loading;
+        self.drop_loading();
+        match (answer, loading) {
             (dialog::Target::Accept, Some(group)) => {
                 if self.group.as_ref() != Some(&group) {
                     self.group = Some(group);
@@ -886,7 +896,7 @@ impl<'b, const N: usize> Flow<'b, N> {
         self.first.clear();
         wipe::wipe(&mut self.file);
         self.file_len = 0;
-        self.since_us = self.now_us;
+        self.start_timed();
         self.state = State::CardDone {
             job,
             outcome: Outcome::Failed(card::Error::Backup(why)),
@@ -922,7 +932,7 @@ impl<'b, const N: usize> Flow<'b, N> {
         match parse(&self.buffers.request[..n]) {
             Ok(c) if c.purpose == Purpose::Text => match (c.kdf, c.salt) {
                 (Kdf::Argon2id, Some(_)) if self.buffers.kdf.is_none() => {
-                    self.restore_failed(self.made_on_p4())
+                    self.read_failed(self.made_on_p4())
                 }
                 (Kdf::Argon2id, Some(_)) => {
                     self.state = State::RestoreOpening { done: ARGON2_HELD }
@@ -931,12 +941,10 @@ impl<'b, const N: usize> Flow<'b, N> {
                     self.steps = Some(Pbkdf2Steps::new(self.first.as_bytes(), salt, Purpose::Text));
                     self.state = State::RestoreOpening { done: 1 };
                 }
-                _ => self.restore_failed("File error"),
+                _ => self.read_failed("File error"),
             },
-            Ok(_) => self.restore_failed("Not a text file"),
-            Err(_) if !self.first.is_empty() => {
-                self.restore_failed("Wrong password or damaged file")
-            }
+            Ok(_) => self.read_failed("Not a text file"),
+            Err(_) if !self.first.is_empty() => self.read_failed("Wrong password or damaged file"),
             Err(_) => self.file_opened(n),
         }
     }
@@ -985,11 +993,11 @@ impl<'b, const N: usize> Flow<'b, N> {
         match opened {
             TextOpened::Text(n) => self.file_opened(n),
             TextOpened::Checked => self.file_opened(0),
-            TextOpened::Seed => self.restore_failed(refusal::SEED_NOT_MESSAGE.0),
+            TextOpened::Seed => self.read_failed(refusal::SEED_NOT_MESSAGE.0),
             TextOpened::Failed(OpenError::Authentication) => {
-                self.restore_failed("Wrong password or damaged file")
+                self.read_failed("Wrong password or damaged file")
             }
-            TextOpened::Failed(_) => self.restore_failed("File error"),
+            TextOpened::Failed(_) => self.read_failed("File error"),
         }
         None
     }
@@ -1000,7 +1008,8 @@ impl<'b, const N: usize> Flow<'b, N> {
     /// checked there: a seed goes no further, as a scanned one does not, nor
     /// a text opened only for a delete; any other is copied over the file as
     /// the message, the rest of the file wiped. Longer text opens into the
-    /// document (PSRAM), and that copy is wiped once taken.
+    /// document (PSRAM), and that copy is wiped once checked, a seed padded
+    /// with spaces past [`TEXT_ON_STACK`] included.
     #[inline(never)]
     pub(super) fn open_text(
         &mut self,
@@ -1079,7 +1088,7 @@ impl<'b, const N: usize> Flow<'b, N> {
         match parse(&self.buffers.request[..n]) {
             Ok(c) if c.purpose == Purpose::Kspt => match (c.kdf, c.salt) {
                 (Kdf::Argon2id, Some(_)) if self.buffers.kdf.is_none() => {
-                    self.tx_failed(self.made_on_p4())
+                    self.read_failed(self.made_on_p4())
                 }
                 (Kdf::Argon2id, Some(_)) => {
                     self.state = State::RestoreOpening { done: ARGON2_HELD }
@@ -1088,10 +1097,10 @@ impl<'b, const N: usize> Flow<'b, N> {
                     self.steps = Some(Pbkdf2Steps::new(self.first.as_bytes(), salt, Purpose::Kspt));
                     self.state = State::RestoreOpening { done: 1 };
                 }
-                _ => self.tx_failed("File error"),
+                _ => self.read_failed("File error"),
             },
-            Ok(_) => self.tx_failed(NOT_TRANSACTION),
-            Err(_) if !self.first.is_empty() => self.tx_failed("Wrong password or damaged file"),
+            Ok(_) => self.read_failed(NOT_TRANSACTION),
+            Err(_) if !self.first.is_empty() => self.read_failed("Wrong password or damaged file"),
             Err(_) => self.file_opened(n),
         }
     }
@@ -1140,17 +1149,18 @@ impl<'b, const N: usize> Flow<'b, N> {
             }
             Ok(o) => {
                 wipe::wipe(&mut self.buffers.reply[..o.len]);
-                self.tx_failed("File error");
+                self.read_failed("File error");
             }
-            Err(OpenError::Authentication) => self.tx_failed("Wrong password or damaged file"),
-            Err(_) => self.tx_failed("File error"),
+            Err(OpenError::Authentication) => self.read_failed("Wrong password or damaged file"),
+            Err(_) => self.read_failed("File error"),
         }
         None
     }
 
-    /// A transaction file that stops here: what the card read is wiped from
-    /// the request's buffer, then the reason shown.
-    pub(super) fn tx_failed(&mut self, why: &'static str) {
+    /// A text or transaction file that stops here: what the card read is
+    /// wiped from the request's buffer, then the reason shown. A text file
+    /// can hold anything, a seed's words too, and is read before any check.
+    pub(super) fn read_failed(&mut self, why: &'static str) {
         let read = core::mem::take(&mut self.file_len).min(self.buffers.request.len());
         wipe::wipe(&mut self.buffers.request[..read]);
         self.restore_failed(why);

@@ -330,7 +330,7 @@ for (const [node, ext] of [[borsh, "borsh"], [json, "json"]]) {
   }
   const info = node.read(n(`server_info.reply.${ext}`)).serverInfo;
   check(info.network === "mainnet" && info.rpcApiVersion === 1 && info.hasUtxoIndex && !info.isSynced, `info, ${ext}`);
-  check(info.virtualDaaScore === 475165565n && info.serverVersion === "2.1.0", "the score, the version");
+  check(info.virtualDaaScore === 475165565n && info.serverVersion === "2.3.0", "the score, the version");
   const fe = node.read(n(`fee_estimate.reply.${ext}`)).feeEstimate;
   check(fe.priority.feerate === 1.0000001 && fe.priority.feeRate === 2n, `fees, ${ext}`);
   check(fe.normal.length === 2 && fe.low[0].estimatedSeconds === 60, "the buckets");

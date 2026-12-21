@@ -487,6 +487,49 @@ pub(crate) fn save_and_reclaim() -> SavedBus {
     saved
 }
 
+/// The panel's `DISPOFF` (ILI9342C, the MIPI display command set): the
+/// picture in its memory is no longer shown, a blank page in its place,
+/// until a reset or `DISPON`.
+#[cfg(all(target_arch = "xtensa", feature = "decode"))]
+const PANEL_DISPLAY_OFF: u8 = 0x28;
+
+/// Tell the panel to stop showing its picture, for a unit that is halting
+/// (`unit::quiesce`): the panel keeps the last screen, a SeedQR maybe, and
+/// the backlight that hides it is a rail of the power chip, put out by a
+/// write over I2C that can fail. This is a second way, with nothing in
+/// common with the first: the command byte clocked out by hand on the
+/// display's own pins, taken from SPI2 as the card takes them, whatever
+/// the display driver or a card session was doing. The pins are not given
+/// back; nothing draws again before the reset, whose start-up sets the
+/// panel up afresh.
+///
+/// The display's D/C line is the card's MISO: driven low here, a command.
+///
+/// Built where its one caller is, the unit's bring-up module.
+#[cfg(all(target_arch = "xtensa", feature = "decode"))]
+pub(crate) fn panel_display_off() {
+    // Both chip selects high and the clock low: whatever was being sent
+    // ends here. Their outputs are the drivers' from the start-up; said
+    // again, so this does not rest on that.
+    let _ = save_and_reclaim();
+    gpio_enable_output(PIN_SD_CS);
+    gpio_enable_output(PIN_LCD_CS);
+    // A card cut off mid-transfer holds its data line, the display's D/C,
+    // until it is clocked with its select high: eight clocks, which the
+    // display, not selected either, ignores. Only then is the line driven.
+    let _ = transfer(0xFF);
+    gpio_clear(PIN_SCK);
+    gpio_clear(PIN_MISO);
+    gpio_enable_output(PIN_MISO);
+    half_period();
+    gpio_clear(PIN_LCD_CS);
+    half_period();
+    let _ = transfer(PANEL_DISPLAY_OFF);
+    gpio_clear(PIN_SCK);
+    half_period();
+    gpio_set(PIN_LCD_CS);
+}
+
 /// Give the pins back to SPI2 and the display.
 pub(crate) fn restore(saved: &SavedBus) {
     write(func_out_sel_addr(PIN_SCK), saved.out_sck);

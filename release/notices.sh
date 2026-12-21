@@ -95,8 +95,8 @@ kept() {
 
 # rusty-kaspa, which every file carries.
 kaspa() {
-    kept "rusty-kaspa 2.1.0 (ISC), whose rules and test vectors the Kaspa code follows" \
-        "<https://github.com/kaspanet/rusty-kaspa>, commit 01b532e8b553523216471682649693af92f0fd16" \
+    kept "rusty-kaspa 2.3.0 (ISC), whose rules and test vectors the Kaspa code follows" \
+        "<https://github.com/kaspanet/rusty-kaspa>, commit 2607c4629fe3eddad4e957247c6955358fc96e04" \
         "$HERE/notices/rusty-kaspa-LICENSE"
 }
 

@@ -14,9 +14,9 @@
 // You should have received a copy of the GNU General Public License
 // along with this program. If not, see <https://www.gnu.org/licenses/>.
 
-//! The silicon layer: what talks to the ESP32-P4 rev1.3 (ROM ECO2) below
-//! esp-hal, knowing nothing of the board. It is every place the application
-//! side touches the ECO2 patch surface; if esp-hal grows support for any of
+//! The silicon layer: what talks to the ESP32-P4 below esp-hal, knowing
+//! nothing of the board, the same code on rev1.3 (ROM ECO2) and v3.2 (ECO7),
+//! with `rom` naming each build's ROM. If esp-hal grows support for any of
 //! it, the module to delete is here.
 //!
 //! - `clocks`: HP_SYS_CLKRST bits esp-hal does not expose for CSI, ISP and

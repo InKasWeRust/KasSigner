@@ -10,7 +10,7 @@
 //! KCC-1, "Covenant Concepts, Byte Layouts, and ABI", and KCC-2, "Authority
 //! Schemes", both Final, from `kaspanet/kccs` at
 //! `1ed87aef59faff8354061aee30f734a3b8b2c3d2`, CC0; their vectors are copied
-//! unchanged into `spec/vectors/v110/covenants/`. SilverScript 1.0.1
+//! unchanged into `spec/vectors/v110/covenants/`. SilverScript 1.0.3
 //! (`silverscript-lang`, `silverscript-abi`, dev-dependencies) emits KCC-1's
 //! layouts and is checked against too. KCC-3 is a script form, in
 //! [`crate::script`].

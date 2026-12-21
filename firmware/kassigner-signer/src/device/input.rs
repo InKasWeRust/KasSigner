@@ -61,6 +61,10 @@ pub(super) fn tap_at(event: &Event<'_>, io: &mut Io<'_>, now_us: u64) -> bool {
             let over_ms = now_us.saturating_sub(seen.first_us) / 1000;
             io.tap_said = Some((seen.reports, over_ms, now_us));
             io.deferred_from = None;
+            // A tap's step can leave what was typed in its frame with the
+            // screen staying as it was (a passphrase that did not match its
+            // confirmation): the loop scrubs below itself after every tap.
+            io.scrub_due = true;
             true
         }
         _ => false,
@@ -140,6 +144,32 @@ pub(super) fn event_of(action: Action) -> Option<Event<'static>> {
     }
 }
 
+/// Whether a touch event is the flow's to have. Not while dark over a
+/// screen the panel would not take: a touch nobody can see the answer to
+/// is not a tap, a hold or a confirmation. Nor what is left of a touch
+/// that began then: once lit again, the first press starts afresh, and a
+/// move or a lift before one belongs to the touch that was not seen.
+pub(super) fn in_sight(event: &Event<'_>, io: &mut Io<'_>) -> bool {
+    if io.dark {
+        io.blind = true;
+        return false;
+    }
+    if !io.blind {
+        return true;
+    }
+    match event {
+        Event::Press { .. } => {
+            io.blind = false;
+            true
+        }
+        Event::Tap { .. } => {
+            io.blind = false;
+            false
+        }
+        _ => false,
+    }
+}
+
 /// Touch read while a frame is held (every [`TOUCH_POLL_US`]), for the
 /// flow once it is let go. Four places hold a press, a move and a lift
 /// with one to spare: a move replaces the move before it, and when full
@@ -196,7 +226,7 @@ pub(super) fn release<L, C, D, T>(
     T: Touch,
 {
     for action in held.take() {
-        if let Some(event) = event_of(action) {
+        if let Some(event) = event_of(action).filter(|e| in_sight(e, io)) {
             let now_us = unit.timer.now_us();
             io.tapped = tap_at(&event, io, now_us);
             let out = flow.step(event, &mut unit.rng);

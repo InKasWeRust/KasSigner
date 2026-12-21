@@ -180,8 +180,8 @@ fn as_committed(_: usize, budget: u16) -> u16 {
 
 /// The SDK's finished covenant transactions are rusty-kaspa's: the id it
 /// computes, the covenant rule passed, every input through the engine
-/// under its committed budget, the storage mass it finds, and a fee over
-/// the minimum a node relays for the compute mass it finds. One for each
+/// under its committed budget, the storage mass it finds, and a fee of at
+/// least the minimum a node relays for the relay mass it finds. One for each
 /// script a unit signs: a single key, a multisig, KCC-3's redeem, a card.
 #[test]
 fn the_sdks_finished_covenant_transactions_pass_upstream() {

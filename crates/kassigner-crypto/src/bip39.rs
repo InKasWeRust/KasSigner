@@ -91,11 +91,18 @@ impl core::fmt::Debug for Mnemonic {
     }
 }
 
-impl Drop for Mnemonic {
-    fn drop(&mut self) {
+impl Zeroize for Mnemonic {
+    /// Emptied where it stands.
+    fn zeroize(&mut self) {
         // The whole array, whatever `len` says.
         self.words.zeroize();
         self.len = 0;
+    }
+}
+
+impl Drop for Mnemonic {
+    fn drop(&mut self) {
+        self.zeroize();
     }
 }
 

@@ -1105,6 +1105,103 @@ fn an_overwrite_cut_at_any_write_keeps_the_old_file_or_the_new() {
     }
 }
 
+/// A card that keeps every write but those of blocks starting `marked`,
+/// whose first byte it changes, as a worn or counterfeit card might.
+struct Garbles {
+    card: RamCard,
+    marked: [u8; 4],
+}
+
+impl BlockDevice for Garbles {
+    fn blocks(&self) -> u32 {
+        self.card.blocks()
+    }
+
+    fn read(&mut self, block: u32, buf: &mut [u8; BLOCK_SIZE]) -> Result<(), Error> {
+        self.card.read(block, buf)
+    }
+
+    fn write(&mut self, block: u32, data: &[u8; BLOCK_SIZE]) -> Result<(), Error> {
+        let mut kept = *data;
+        if data.starts_with(&self.marked) {
+            kept[0] ^= 0x01;
+        }
+        self.card.write(block, &kept)
+    }
+}
+
+/// A card holding what `card` holds.
+fn copy_of(card: &mut RamCard) -> RamCard {
+    let mut blocks = vec![[0u8; BLOCK_SIZE]; card.blocks() as usize];
+    for (n, block) in blocks.iter_mut().enumerate() {
+        card.read(n as u32, block).expect("read");
+    }
+    Memory::new(blocks)
+}
+
+/// An overwrite whose new contents read back other bytes replaces nothing:
+/// it is refused as `ReadBack` with the old file whole under its name, no
+/// other file touched and the new chain's clusters free again, so the same
+/// overwrite on the card once it keeps its bytes goes through. One sector
+/// and two and a half clusters, the fault in the first sector and in the
+/// last.
+#[test]
+fn an_overwrite_that_reads_back_other_bytes_keeps_the_old_file() {
+    use kassigner_fat32::fat32::{overwrite_file, read_fat_entry};
+
+    let mut card: RamCard = Memory::new(vec![[0u8; BLOCK_SIZE]; 128 * 1024]);
+    do_format_fat32(&mut card).expect("format");
+    let info = mount_fat32(&mut card).expect("mount");
+    let cluster = info.cluster_bytes() as usize;
+    let keep: Vec<u8> = (0..1500u32).map(|i| (i * 7 + 3) as u8).collect();
+    let old: Vec<u8> = (0..cluster * 3 / 2).map(|i| (i * 5 + 1) as u8).collect();
+    create_file(&mut card, &info, b"KEEP    KAS", &keep).expect("keep");
+    create_file(&mut card, &info, b"SD0001  KAS", &old).expect("old");
+    let free_before: Vec<u32> = (2..64)
+        .filter(|&c| read_fat_entry(&mut card, &info, c).expect("fat") == 0)
+        .collect();
+
+    let marked = [0xC3, 0x5A, 0x96, 0x0F];
+    let long = cluster * 5 / 2;
+    for (len, at) in [
+        (97usize, 0usize),
+        (long, 0),
+        (long, (long - 1) / BLOCK_SIZE),
+    ] {
+        // The new contents, the mark at the start of sector `at` of them.
+        let mut new: Vec<u8> = (0..len).map(|i| (i * 3 + 2) as u8).collect();
+        new[at * BLOCK_SIZE..at * BLOCK_SIZE + 4].copy_from_slice(&marked);
+
+        let mut bad = Garbles {
+            card: copy_of(&mut card),
+            marked,
+        };
+        assert_eq!(
+            overwrite_file(&mut bad, &info, b"SD0001  KAS", &new),
+            Err(Fat32Error::ReadBack),
+            "{len} bytes, sector {at}"
+        );
+        assert_eq!(
+            contents(&mut bad, &info, b"SD0001  KAS"),
+            Some(old.clone()),
+            "the old file, whole"
+        );
+        assert_eq!(
+            contents(&mut bad, &info, b"KEEP    KAS"),
+            Some(keep.clone())
+        );
+        let free_after: Vec<u32> = (2..64)
+            .filter(|&c| read_fat_entry(&mut bad, &info, c).expect("fat") == 0)
+            .collect();
+        assert_eq!(free_after, free_before, "the new chain is free again");
+
+        // The same card keeping its bytes: the overwrite goes through.
+        let mut good = bad.card;
+        overwrite_file(&mut good, &info, b"SD0001  KAS", &new).expect("overwrite");
+        assert_eq!(contents(&mut good, &info, b"SD0001  KAS"), Some(new));
+    }
+}
+
 /// The clusters of `entry`'s chain, as many as its size takes.
 fn chain_of(card: &mut RamCard, info: &Fat32Info, entry: &DirEntry) -> Vec<u32> {
     let cb = info.cluster_bytes();

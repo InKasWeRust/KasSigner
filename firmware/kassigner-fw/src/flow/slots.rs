@@ -99,8 +99,7 @@ impl<'b, const N: usize> Flow<'b, N> {
             self.refuse(Refusal::NotOpened);
             return;
         }
-        self.keys = None;
-        self.opening.zeroize();
+        self.drop_keys();
         wipe::begin_depth(self.stack);
         self.state = State::Opening { slot: index };
     }
@@ -130,8 +129,7 @@ impl<'b, const N: usize> Flow<'b, N> {
             }
             Ok(None) => {}
             Err(_) => {
-                self.opening.zeroize();
-                self.keys = None;
+                self.drop_keys();
                 self.open_for_group = false;
                 self.refuse(Refusal::NotOpened);
             }
@@ -170,10 +168,15 @@ impl<'b, const N: usize> Flow<'b, N> {
             // Held for the time: the slot goes, and its wallet if in use.
             Hold::Done => {
                 if self.slots.active().map(|(i, _)| i) == Some(index) {
-                    self.keys = None;
+                    self.drop_keys();
                 }
                 self.slots.delete(index);
                 self.unbacked[index] = false;
+                // With no seed left the idle wipe never runs, so what was
+                // typed towards a child or an address goes now.
+                if !self.holds_seed() {
+                    self.forget_index();
+                }
                 self.state = cancel;
             }
         }
@@ -226,7 +229,7 @@ impl<'b, const N: usize> Flow<'b, N> {
         // The generator last, credited nothing, then the seed.
         let mut scratch = [0u8; 64];
         let drawn = col.absorb_generator(rng, &mut scratch);
-        let col = self.collector.take().expect("held above");
+        let col = self.take_collector().expect("held above");
         if drawn.is_err() {
             drop(col);
             self.refuse(Refusal::NoEntropy);
@@ -332,7 +335,7 @@ impl<'b, const N: usize> Flow<'b, N> {
             keyboard::Key::Ok => {
                 self.first.clear();
                 let mut passphrase = core::mem::take(&mut self.typed);
-                if let Some(mut m) = self.pending.take() {
+                if let Some(mut m) = self.take_pending() {
                     self.store(&mut m, passphrase.as_bytes());
                 } else {
                     self.state = State::Home;
@@ -388,7 +391,7 @@ impl<'b, const N: usize> Flow<'b, N> {
     /// Open a slot's wallet even if in use: a seed stored again is reopened,
     /// recording its fingerprint.
     pub(super) fn use_slot_always(&mut self, index: usize) {
-        self.keys = None;
+        self.drop_keys();
         self.use_slot(index);
     }
 
@@ -498,17 +501,14 @@ pub(super) fn open_step<const N: usize>(
         o.done += 1;
         return Ok(None);
     }
-    let Opening {
-        wallet,
-        chains,
-        bank,
-        kcc3_chains,
-        kcc3,
-        ..
-    } = opening.take().expect("held above");
-    // Clear the bytes the values were moved out of, the wallet's secret
-    // among them, so the keyring holds the only copy.
-    opening.zeroize();
+    // Copied out, then cleared where it stood, and only then marked empty:
+    // `Option::take` would move the wallet out and leave its keys behind
+    // the tag, where clearing an empty `Option` does not reach (a raw key
+    // was found there on an optimised host build, 20 December 2026).
+    let (wallet, chains, bank, kcc3_chains, kcc3) =
+        (o.wallet.clone(), o.chains, o.bank, o.kcc3_chains, o.kcc3);
+    o.zeroize();
+    *opening = None;
     let mut keys = Keyring::from_bank(wallet, bank, chains);
     if let Some(c) = kcc3_chains {
         keys = keys.with_kcc3(kcc3, c);

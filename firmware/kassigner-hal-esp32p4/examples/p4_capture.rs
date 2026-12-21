@@ -103,7 +103,7 @@ mod app {
     #[main]
     fn main() -> ! {
         watchdog::disable_lp();
-        // The fork's maximum, 360 MHz, as the signer runs.
+        // `max()`, as the signer runs: 360 MHz on rev 1.3, 400 on v3.
         let p = esp_hal::init(
             esp_hal::Config::default().with_cpu_clock(esp_hal::clock::CpuClock::max()),
         );

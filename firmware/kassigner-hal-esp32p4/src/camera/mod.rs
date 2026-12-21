@@ -132,8 +132,8 @@ impl Default for Config {
 }
 
 /// Lines captured per frame: all 480 of the square mode. A static frame in
-/// L2MEM leaves 114 KB for the main stack: ECO2's RAM is
-/// 0x4FF40000..0x4FFA0000 (memory.x in `esp-hal-fork/eco2-fix.patch`).
+/// L2MEM leaves the main stack 114 KB on rev 1.3, whose RAM is
+/// 0x4FF40000..0x4FFA0000 (`esp-hal-fork/eco2-fix.patch`), 170 KB on v3.
 pub const CAPTURE_LINES: u32 = 480;
 /// Bytes in one captured frame.
 pub const FRAME_BYTES: usize = (ov5647::WIDTH * CAPTURE_LINES) as usize;

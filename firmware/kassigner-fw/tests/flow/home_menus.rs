@@ -463,6 +463,7 @@ fn sd_card_checks_tests_and_formats() {
         matches!(f.state(), State::CardDone { .. }),
         "a tap does not cut it short"
     );
+    first_tick(&mut f);
     f.step(
         Event::Tick {
             now_us: t + card_done_us(Job::Test, tested) - 1,
@@ -534,6 +535,7 @@ fn sd_card_checks_tests_and_formats() {
             outcome: Outcome::Formatted
         }
     );
+    first_tick(&mut f);
     let out = f.step(
         Event::Tick {
             now_us: t + HOLD_US + card_done_us(Job::Format, Outcome::Formatted),
@@ -570,5 +572,74 @@ fn sd_card_checks_tests_and_formats() {
 
     // Home from the screen and from the question.
     f.step(home_button(), &mut Live);
+    assert_eq!(f.state(), State::Home);
+}
+
+/// A timed screen's time begins at the first tick after it is set, not at
+/// the step that set it: the clock that step knew is from before its work,
+/// and a card job, or a P4's key step for a backup, can be longer than the
+/// screen's time. Counted from that clock the result would close unread.
+#[test]
+fn a_timed_screen_counts_from_its_first_tick() {
+    // A card job's result, the job a minute long.
+    let mut m = Memory::new();
+    let mut f: Flow<'_, 1> = booted(&mut m, &[]);
+    f.step(card(3), &mut Live);
+    f.step(item(&menu::SETTINGS, 3), &mut Live);
+    f.step(Event::Card(Outcome::Present(Kind::SdV2High)), &mut Live);
+    let before = f.now_us();
+    let out = f.step(on_sd(sd_card::Target::Test), &mut Live);
+    assert_eq!(out.command, Some(Command::Card(Job::Test)));
+    let tested = Outcome::Tested {
+        bytes: 34,
+        files: 2,
+    };
+    f.step(Event::Card(tested), &mut Live);
+    assert!(matches!(f.state(), State::CardDone { .. }));
+    let hold = card_done_us(Job::Test, tested);
+    let late = before + 60_000_000;
+    assert!(late - before > hold, "the job outlasts its result's time");
+    f.step(Event::Tick { now_us: late }, &mut Live);
+    assert!(
+        matches!(f.state(), State::CardDone { .. }),
+        "the first tick starts the time, it does not end it"
+    );
+    f.step(
+        Event::Tick {
+            now_us: late + hold - 1,
+        },
+        &mut Live,
+    );
+    assert!(matches!(f.state(), State::CardDone { .. }));
+    f.step(
+        Event::Tick {
+            now_us: late + hold,
+        },
+        &mut Live,
+    );
+    assert!(matches!(f.state(), State::Card), "{:?}", f.state());
+
+    // A refusal the same.
+    let mut m = Memory::new();
+    let mut f: Flow<'_, 1> = booted(&mut m, &[]);
+    f.step(scan(), &mut Live);
+    f.step(Event::Code(b"hello"), &mut Live);
+    assert_eq!(f.state(), State::Refused(Refusal::NotRecognised));
+    let late = f.now_us() + 60_000_000;
+    f.step(Event::Tick { now_us: late }, &mut Live);
+    assert_eq!(f.state(), State::Refused(Refusal::NotRecognised));
+    f.step(
+        Event::Tick {
+            now_us: late + REFUSED_US - 1,
+        },
+        &mut Live,
+    );
+    assert_eq!(f.state(), State::Refused(Refusal::NotRecognised));
+    f.step(
+        Event::Tick {
+            now_us: late + REFUSED_US,
+        },
+        &mut Live,
+    );
     assert_eq!(f.state(), State::Home);
 }

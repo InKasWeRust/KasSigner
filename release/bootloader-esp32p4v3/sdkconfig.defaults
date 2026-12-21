@@ -1,0 +1,99 @@
+# KasSigner — Air-gapped offline signing device for Kaspa
+# Copyright (C) 2025-2026 KasSigner Project (kassigner@proton.me)
+# License: GPL-3.0-or-later
+#
+# The P4's Secure Boot bootloader for chip revision v3.x, as the release
+# build makes it, unsigned, for each owner to sign with their own key:
+# ESP-IDF v6.1's `hello_world` project built with these settings, all the
+# repository holds of it.
+#
+# The rev 1.3 P4's settings (`release/bootloader-esp32p4/sdkconfig.defaults`)
+# with the chip revision changed, marked below; every name checked against
+# ESP-IDF v6.1's Kconfig files, and allowed at revision 3.0 and up. The rest
+# is ESP-IDF's default.
+
+CONFIG_IDF_TARGET="esp32p4"
+
+# ── The chip revision ────────────────────────────────────────────────────────
+# CHANGED from rev 1.3: a v3.x unit (the v3.2 board's ROM is
+# "esp32p4-eco7-20260109"). ESP-IDF v6.1 builds for rev 3.0 and up unless
+# told otherwise, and the two families are incompatible. The minimum is 3.1:
+# on v3.0 the ROM can fail Secure Boot checks (errata ROM-764, fixed in
+# v3.1), and 3.1 is ESP-IDF's own default. The firmware's `p4v3` build sets
+# the same floor, 301.
+# CONFIG_ESP32P4_SELECTS_REV_LESS_V3 is not set
+CONFIG_ESP32P4_REV_MIN_301=y
+
+# ── The board ────────────────────────────────────────────────────────────────
+# DIO, 40 MHz, 16 MB: what the v3.2 board's current bootloader reports at
+# boot. ESP-IDF's default for v3 is 80 MHz; 40 MHz is the speed this board
+# already runs.
+#
+# The partition table at 0xC000, as on rev 1.3: the ROM loads the bootloader
+# from 0x2000 on every P4 revision (`ESP_ROM_BOOTLOADER_OFFSET_FLASH`), and
+# rev 1.3's Secure Boot bootloader reached past 0x8000. The table is
+# `release/partitions-p4-secure.csv`, the app still at 0x10000; the build
+# refuses if this bootloader does not fit below it.
+CONFIG_ESPTOOLPY_FLASHMODE_DIO=y
+CONFIG_ESPTOOLPY_FLASHFREQ_40M=y
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_PARTITION_TABLE_OFFSET=0xC000
+
+# ── Secure Boot V2, RSA ──────────────────────────────────────────────────────
+# The ROM checks this bootloader's signature, and the bootloader checks the
+# app's at every boot. RSA-3072, as on rev 1.3 and the S3, so one owner's
+# key signs for every unit; v3 also has ECDSA up to P-384, not used.
+#
+# It must stay RSA. On revisions 3.0 to 3.2 the chip's ECDSA peripheral
+# takes a signature whose r or s is 0 or the curve's order as valid (errata
+# ECDSA_DS-836), and Espressif's advice for those revisions is RSA Secure
+# Boot. An ECDSA scheme set here would lock units to a check that can be
+# passed without the key.
+CONFIG_SECURE_BOOT=y
+CONFIG_SECURE_BOOT_V2_ENABLED=y
+CONFIG_SECURE_SIGNED_APPS_RSA_SCHEME=y
+
+# Signed by the owner outside the build: no key enters it, and its output is
+# unsigned.
+# CONFIG_SECURE_BOOT_BUILD_SIGNED_BINARIES is not set
+
+# None of Secure Boot's weakening options: on a blank chip the first boot
+# burns the key's digest, revokes the slots no signature fills
+# (`secure_boot_v2/secure_boot.c`), burns the JTAG disables, disables direct
+# boot and locks the read protection (`esp32p4/secure_boot_secure_features.c`,
+# ESP-IDF v6.1). It burns nothing until it has checked its own signature and
+# the app's, made with the same key: every fuse is written in one batch
+# after those checks, and a failed check cancels the batch.
+# CONFIG_SECURE_BOOT_INSECURE is not set
+
+# Aggressive revoke off, as on rev 1.3. No flash encryption.
+# CONFIG_SECURE_BOOT_ENABLE_AGGRESSIVE_KEY_REVOKE is not set
+# CONFIG_SECURE_FLASH_ENC_ENABLED is not set
+
+# On a blank chip the first boot burns Secure Download, so a unit it
+# provisions has no hole open.
+#
+# v3.2: in download mode the chip does not power its flash by default, and
+# Secure Download Mode refuses the register writes a tool would use to power
+# it (errata ROM-770). The Waveshare board feeds its flash from the chip's
+# own regulator (its Rev1.2 schematic: R43, 0 ohm, from ESP_LDO_VO1; R44,
+# from 3.3 V, marked NC), so a unit
+# locked by this bootloader alone could not be flashed again. The fix is the
+# eFuse `DOWNLOAD_MODE_XPD_ON` (v3.2 and up), with which the ROM powers the
+# flash itself in download mode. This bootloader does not burn it (v6.1's
+# `esp_efuse_enable_rom_secure_download_mode` burns only
+# ENABLE_SECURITY_DOWNLOAD): the owner burns it before the first boot, and
+# fully powers the unit off and on before every download session after it,
+# as the ROM must not run that power-on twice in one power-on (errata
+# ROM-816). `docs/LOCKING.md` has the steps.
+CONFIG_SECURE_ENABLE_SECURE_ROM_DL_MODE=y
+
+# ── Logging and size ─────────────────────────────────────────────────────────
+# No output, as on rev 1.3: the smallest bootloader that keeps every check.
+CONFIG_BOOTLOADER_LOG_LEVEL_NONE=y
+
+# ── Reproducible ─────────────────────────────────────────────────────────────
+# No build date, time or paths in the binary, so every Docker build gives
+# the same bytes.
+# CONFIG_BOOTLOADER_COMPILE_TIME_DATE is not set
+CONFIG_APP_REPRODUCIBLE_BUILD=y

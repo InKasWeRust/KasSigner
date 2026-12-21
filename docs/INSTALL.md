@@ -32,7 +32,8 @@ screen.
 | M5Stack CoreS3 | ESP32-S3 | `kassigner-<version>-m5stack-full.bin` |
 | Waveshare ESP32-S3-Touch-LCD-2, fixed-focus camera | ESP32-S3 | `kassigner-<version>-waveshare-ff-full.bin` |
 | Waveshare ESP32-S3-Touch-LCD-2, autofocus camera | ESP32-S3 | `kassigner-<version>-waveshare-af-full.bin` |
-| Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5 | ESP32-P4, revision 1.3 only | `kassigner-<version>-p4-full.bin` |
+| Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5, chip revision 1.3 | ESP32-P4, revision 1.3 | `kassigner-<version>-p4-full.bin` |
+| Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5, chip revision 3.2 | ESP32-P4, revision 3.2 | `kassigner-<version>-p4v3-full.bin` |
 
 - **A camera on the Waveshare ESP32-S3 board.** It takes an OV5640 module on
   its camera connector. The other two boards have theirs built in. The
@@ -44,9 +45,25 @@ screen.
   not power the autofocus lens, which is not driven without extra
   soldering. Releases 1.1.0 and 1.1.1 have one `waveshare` image, made for
   the autofocus module.
-- **The right P4 chip: revision 1.3 only.** The P4 firmware is built for chip
-  revision 1.3 and checks for it at boot. A board with a v3.x chip is not
-  supported yet: the firmware stops at boot and the unit does not start.
+- **The P4's chip revision decides its image.** Two chip revisions are
+  supported, and each needs its own image: `p4` for revision 1.3, `p4v3`
+  for revision 3.2. Each checks the revision at boot and does not start on
+  the other: with the wrong image the screen stays black, nothing is
+  harmed, and flashing the right one starts the unit. Revisions 3.0 and 3.1
+  are not supported: each image checks the chip's ROM at start and stops on
+  any but its own, though no 3.0 or 3.1 has been tried. A revision 3.1 must
+  never be locked ([LOCKING.md](LOCKING.md) says why). Releases up to 1.1.2
+  have the revision 1.3 image only. To read the revision before flashing,
+  plug the board in and run:
+
+  ```sh
+  espflash board-info --no-stub
+  ```
+
+  It writes nothing. The line `Chip type:` ends with the revision, for
+  example `esp32p4 (revision v3.2)`. The chip's printed marking says it
+  too: in its manufacturing code, the letter after the first one is `E` on
+  revision 1.3, `G` on 3.1, and `H` or `J` on 3.2.
 - **A microSD card**, for backups and for moving files to and from your
   wallet.
 - **A USB data cable** and a computer, for flashing only.
@@ -63,7 +80,7 @@ screen.
 From the [release page](https://github.com/InKasWeRust/KasSigner/releases),
 take your board's `-full.bin`, `SHA256SUMS` and the signed message,
 `KasSg<digits>.txt`: the digits are the version's without its dots, so
-`KasSg112.txt` for 1.1.2. Then four checks, each proving one thing:
+`KasSg113.txt` for 1.1.3. Then four checks, each proving one thing:
 
 | Check | Proves |
 | --- | --- |
@@ -121,6 +138,9 @@ Every downloaded file against the list:
 sha256sum --ignore-missing -c SHA256SUMS
 ```
 
+It skips files that are not there, so look for your image's own name with
+`OK` beside it.
+
 On macOS the same two are `shasum -a 256 SHA256SUMS` and
 `shasum -a 256 --ignore-missing -c SHA256SUMS`. On Windows,
 `certutil -hashfile <file> SHA256` prints one file's hash to compare by eye.
@@ -152,11 +172,17 @@ If the camera picture on the Waveshare ESP32-S3 then shows upside down and
 mirrored, the unit carries the other module: write the other image the same
 way. QR codes are read either way.
 
-Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5, chip revision 1.3 only, which needs
+Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5, chip revision 1.3, which needs
 `--no-stub`:
 
 ```sh
 espflash write-bin --no-stub 0x0 kassigner-<version>-p4-full.bin
+```
+
+Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5, chip revision 3.2:
+
+```sh
+espflash write-bin 0x0 kassigner-<version>-p4v3-full.bin
 ```
 
 With several serial devices connected, add `--port` and the board's port:
@@ -183,7 +209,9 @@ Or with the system's own command:
 
 If espflash cannot connect, put the board in download mode first: switch it
 off and unplug it, hold its BOOT button, plug it in, release. Unplugging alone
-does not switch off the M5 or the P4, which have batteries.
+does not switch off the M5 or the P4, which have batteries. On the P4, BOOT
+is the inner one of its three buttons in a row; the table in
+[LOCKING.md](LOCKING.md) step 7 shows where it is on each board.
 
 ## 3. First boot: check what the unit runs
 
@@ -207,7 +235,20 @@ so it vouches for a flash you made yourself, not for a unit others have had
 
 Settings, About shows the same screen again at any time.
 
-A self-test that fails stops the unit with "Self-test failed". Do not use it.
+After it, every start shows STATELESS BY DESIGN for three seconds: use SD
+cards only for backups, and only ones you trust
+([SECURITY.md](../SECURITY.md)).
+
+If a start-up check fails, the unit stops on a red screen that reads
+`!!! PANIC !!!`, the reason ("Self-test failed", "Camera failed", "Decoder
+failed" or "Generator failed") and `NO BOOT`. Power the unit off fully, then
+start it again: every check runs again at each start, and a start that
+reaches the boot screen has passed them all. If the red screen comes back, do
+not use the unit.
+
+If the verification screen shows `Hash: not read` in red, the unit could not
+check its own firmware. It waits for a tap and then starts, but nothing has
+been verified: do not load a seed, and flash it again.
 
 ## 4. The SD card
 
@@ -245,9 +286,12 @@ with every hole left open named.
 - It is permanent: the fuses it burns cannot be unburned.
 - Lock a unit before trusting it with a seed ([SECURITY.md](../SECURITY.md)).
 
-The release carries what you sign, unsigned:
-`kassigner-<version>-esp32s3-secure-bootloader.bin` and
-`kassigner-<version>-esp32p4-secure-bootloader.bin`.
+The release carries what you sign, unsigned, one bootloader per chip and
+per P4 revision: `kassigner-<version>-esp32s3-secure-bootloader.bin`,
+`kassigner-<version>-esp32p4-secure-bootloader.bin` for revision 1.3, and
+`kassigner-<version>-esp32p4v3-secure-bootloader.bin` for revision 3.2. A
+P4 of revision 3.2 needs one more fuse before the lock, and a P4 of
+revision 3.1 must never be locked: [LOCKING.md](LOCKING.md) says why.
 
 The step-by-step procedure, from making the key to checking the lock, is
 [LOCKING.md](LOCKING.md). It assumes no experience with terminals, and says

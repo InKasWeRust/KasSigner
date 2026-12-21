@@ -23,9 +23,10 @@
 //! wipes the frame and prints `[ ok ] frame buffer wiped` or
 //! `[FAIL] frame buffer wiped`; at frame 90 it cancels a decode in flight.
 //! Every 30 frames it prints the seam, the picture's edge, stale cache
-//! lines and timings.
+//! lines and timings. First it measures the CPU clock it got.
 //!
-//!   cargo +esp195 p4-unit
+//!   cargo +esp195 p4-unit      (rev 1.3)
+//!   cargo +esp195 p4v3-unit    (v3)
 
 #![cfg_attr(target_arch = "riscv32", no_std)]
 #![cfg_attr(target_arch = "riscv32", no_main)]
@@ -52,16 +53,46 @@ mod app {
 
     esp_bootloader_esp_idf::esp_app_desc!();
 
+    /// The CPU's cycle counter, `mcycle`: 32 bits, enough for 100 ms at
+    /// 400 MHz.
+    fn cycles() -> u32 {
+        let count: u32;
+        // SAFETY: reads a counter CSR in machine mode, where `main` runs;
+        // no memory, register or flag is touched.
+        unsafe { core::arch::asm!("csrr {0}, mcycle", out(reg) count) };
+        count
+    }
+
     #[main]
     fn main() -> ! {
         watchdog::disable_lp();
-        // `max()` is the fork's 360 MHz preset (CPLL 360, APB 90), ECO2's
-        // maximum, as ESP-IDF configures chips below v3.0. esp-hal 1.2.2
-        // would boot at 100 MHz; v3's 400 is outside this revision's rating.
+        // `max()`: on rev 1.3 the fork's 360 MHz preset (CPLL 360, APB 90),
+        // ECO2's maximum, as ESP-IDF configures chips below v3.0; on v3,
+        // upstream's 400. esp-hal 1.2.2 would boot at 100 MHz.
         let p = esp_hal::init(
             esp_hal::Config::default().with_cpu_clock(esp_hal::clock::CpuClock::max()),
         );
         println!("KasSigner ESP32-P4 unit test: the board behind the traits");
+
+        // The CPU clock as measured, not as asked: CPU cycles over 100 ms of
+        // the system timer, which runs from the 40 MHz crystal, not the CPU.
+        // Within 1% of the build's `max()` passes.
+        let asked: u64 = if esp_hal::KASSIGNER_ECO2 { 360 } else { 400 };
+        let start = esp_hal::time::Instant::now();
+        let first = cycles();
+        while start.elapsed().as_micros() < 100_000 {
+            core::hint::spin_loop();
+        }
+        let last = cycles();
+        let us = start.elapsed().as_micros();
+        let tenths = u64::from(last.wrapping_sub(first)) * 10 / us;
+        let near = tenths.abs_diff(asked * 10) * 100 <= asked * 10;
+        println!(
+            "  {} cpu clock: {}.{} MHz measured, this build's {asked}",
+            if near { "[ ok ]" } else { "[FAIL]" },
+            tenths / 10,
+            tenths % 10
+        );
 
         // The module's 32 MB of hex PSRAM as the heap, made inside
         // `bring_up` before anything there allocates. At 125 MHz, as the

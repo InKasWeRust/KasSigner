@@ -25,16 +25,19 @@ exactly the code in this repository, without trusting whoever built it.
 ## What a release holds
 
 One Docker build makes every file, for `<board>` in `m5stack`,
-`waveshare-ff`, `waveshare-af` and `p4`. The Waveshare S3 is two of them, one
-for each camera module it takes, fixed focus and autofocus; releases 1.1.0
-and 1.1.1 have one, `waveshare`:
+`waveshare-ff`, `waveshare-af`, `p4` and `p4v3`. The Waveshare S3 is two of
+them, one for each camera module it takes, fixed focus and autofocus;
+releases 1.1.0 and 1.1.1 have one, `waveshare`. The P4 is two as well, one
+for each chip revision: `p4` for 1.3 and `p4v3` for 3.2; releases up to
+1.1.2 have `p4` only:
 
 | File | What it is |
 | --- | --- |
 | `kassigner-<version>-<board>.bin` | The firmware image, at `0x10000`. Its SHA-256 is the hash a unit shows at boot |
 | `kassigner-<version>-<board>-full.bin` | Bootloader, partition table and firmware in one file, for a new unit |
 | `kassigner-<version>-esp32s3-secure-bootloader.bin` | The S3's Secure Boot bootloader, unsigned, for each owner to sign; at `0x0` |
-| `kassigner-<version>-esp32p4-secure-bootloader.bin` | The P4's, likewise; at `0x2000` |
+| `kassigner-<version>-esp32p4-secure-bootloader.bin` | The P4's for chip revision 1.3, likewise; at `0x2000` |
+| `kassigner-<version>-esp32p4v3-secure-bootloader.bin` | The P4's for chip revision 3.2, likewise; at `0x2000` |
 | `kassigner-<version>-partition-table.bin` | The partition table, at `0x8000` |
 | `kassigner-<version>-partition-table-p4-secure.bin` | The table of a P4 locked with Secure Boot, at `0xC000` |
 | `COPYING`, `THIRD_PARTY_NOTICES` | The firmware's licence, and those of the third-party software in it |
@@ -96,15 +99,15 @@ name fails the build:
 | System packages | Exact versions, from a dated snapshot of Ubuntu's archive |
 | esp-rs's Rust 1.95.0.0 and its source, Espressif's Xtensa GCC, espflash 4.6.0 | Their SHA-256 |
 | Every crate | `Cargo.lock`, built with `--locked` |
-| The esp-hal fork the ESP32-P4 needs | Six crates fetched by version, each checked against the crates.io index, and one patch in this repository |
+| The esp-hal fork: its fixes switch on only in the P4 revision 1.3 build; every other build gets esp-hal as published | Six crates fetched by version, each checked against the crates.io index, and one patch in this repository |
 | The build date | `SOURCE_DATE_EPOCH=0` |
 | The build folder | Fixed, since Rust writes source paths into the image |
 
 The bootloaders are Espressif's own: the Secure Boot ones built inside the
-ESP-IDF image from the settings in `release/bootloader-esp32s3` and
-`release/bootloader-esp32p4`, and the plain one in each `-full.bin` as
-espflash ships it. They are the only code in a unit's flash that is neither
-this project's nor Rust.
+ESP-IDF image from the settings in `release/bootloader-esp32s3`,
+`release/bootloader-esp32p4` and `release/bootloader-esp32p4v3`, and the
+plain one in each `-full.bin` as espflash ships it. They are the only code
+in a unit's flash that is neither this project's nor Rust.
 
 ## The hash a unit shows
 
@@ -138,8 +141,8 @@ hash as an unlocked one.
    Message, with the release address. The unit refuses a text ending in a
    line break, which is why `SIGN.TXT` has none.
 4. The unit saves the signed message unencrypted, under the name given to it
-   there: `KasSg` and the version's digits without its dots, `KasSg112.txt`
-   for 1.1.2. It is published beside `SHA256SUMS` under that name.
+   there: `KasSg` and the version's digits without its dots, `KasSg113.txt`
+   for 1.1.3. It is published beside `SHA256SUMS` under that name.
 
 ## The same build in CI
 

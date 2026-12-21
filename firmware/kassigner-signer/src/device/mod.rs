@@ -28,7 +28,8 @@ use esp_println::println;
 use kassigner_fw::card::{self, Job, Request};
 use kassigner_fw::cues;
 use kassigner_fw::flow::{
-    Buffers, Command, Config, Event, Flow, Halt, Output, Screen, CHECK_ROUNDS,
+    Buffers, Carried, Command, Config, Event, Flow, Halt, KeyForm, KeyLevel, Output, Screen,
+    Warned, CHECK_ROUNDS,
 };
 use kassigner_fw::paint::{self, BLACK};
 use kassigner_fw::scan::{Scan, Step};
@@ -36,7 +37,7 @@ use kassigner_fw::seed::Source;
 use kassigner_fw::selftest;
 use kassigner_fw::sizes::Sizes;
 use kassigner_fw::touch::{Action, Tracker};
-use kassigner_fw::ui::band::{render, render_with, Band, Stretched};
+use kassigner_fw::ui::band::{cover, render, render_with, Band, Painted, Stretched};
 use kassigner_fw::ui::brand::Gauge;
 use kassigner_fw::ui::color::BACKGROUND;
 use kassigner_fw::ui::menu::Menu;
@@ -196,6 +197,8 @@ mod drawing;
 mod input;
 #[cfg(feature = "touchcap")]
 mod touchcap;
+#[cfg(feature = "wipeprobe")]
+mod wipeprobe;
 
 use act::*;
 use board::*;
@@ -217,6 +220,11 @@ struct Io<'s> {
     /// A scan ended: what it read, below `run`'s frame, is scrubbed at
     /// the top of the next pass.
     scan_ended: bool,
+    /// The stack below the loop is to be scrubbed at the top of the next
+    /// pass: the screen changed kind, or the last secret went.
+    scrub_due: bool,
+    /// Whether the flow held a secret at the last pass.
+    held: bool,
     /// A seed stopped taking camera samples: the bands in `run`'s frame
     /// are wiped at the top of the next pass.
     samples_ended: bool,
@@ -240,6 +248,17 @@ struct Io<'s> {
     /// The P4's pictures, stretched to its panel once and kept (stretching
     /// on every redraw was half of Home's drawing time). None on the S3s.
     kept: Option<Stretched>,
+    /// The backlight's level as last set, for lighting the panel again.
+    backlight: u8,
+    /// The backlight was put out, or was to be, over a screen the panel
+    /// would not take (`cover`); the next one it takes whole lights it
+    /// again. So from the start, until the first screen is on it.
+    dark: bool,
+    /// When that screen was last tried.
+    dark_tried: u64,
+    /// A touch may have started unseen, while dark: nothing of it counts,
+    /// its lift after the light returns included (`input::in_sight`).
+    blind: bool,
     /// Whether the Waveshare's sensor is out of standby and streaming.
     #[cfg(feature = "waveshare")]
     camera_awake: bool,
@@ -486,14 +505,14 @@ fn run() -> ! {
     // block and the wipe land in PSRAM itself, never left in the caches
     // with PSRAM still holding the blocks. The S3s seal under PBKDF2.
     #[cfg(feature = "p4")]
-    let kdf = Some(
+    let mut kdf = Some(
         psram::buffer::<kassigner_crypto::container::Argon2Block>(
             kassigner_crypto::container::ARGON2_BLOCKS,
         )
         .expect("PSRAM for Argon2id"),
     );
     #[cfg(not(feature = "p4"))]
-    let kdf = None;
+    let mut kdf: Option<&mut [kassigner_crypto::container::Argon2Block]> = None;
     let (bottom, top) = stack::core0();
     let main_stack = wipe::Stack::new(bottom, top).expect("the linker orders the stack");
     // The window every scrub on this core descends in, set from boot: a
@@ -506,38 +525,6 @@ fn run() -> ! {
     };
     let all = [Source::Camera, Source::Touch, Source::Imu];
     let sources: &[Source] = if checks.imu { &all } else { &all[..2] };
-    let mut flow: Flow<'_, SLOTS> = Flow::new(
-        Buffers {
-            request: &mut request,
-            reply: &mut reply,
-            signatures: &mut signatures,
-            document: &mut document,
-            scripts: &mut scripts,
-            redeem: &mut redeem,
-            text: &mut text,
-            edited: &mut edited,
-            pump: &mut pump,
-            kdf,
-            photo: &mut photo,
-            photo_out: &mut photo_out,
-            window: &mut window,
-            window_bits: &mut window_bits,
-            app1: &mut app1,
-            jpeg: &mut jpeg,
-        },
-        Config {
-            profile: PROFILE,
-            capacity: CAPACITY,
-            size: unit.lcd.size(),
-            stack: main_stack,
-            sources,
-            settings: SETTINGS,
-            backlight: BACKLIGHT,
-            volume: VOLUME,
-            knobs,
-            tune_auto,
-        },
-    );
 
     // Where each camera screen puts its viewfinder, as the screen says.
     let view_scale = Scale::for_panel(unit.lcd.size());
@@ -556,12 +543,12 @@ fn run() -> ! {
     // the P4 writes them through PSRAM's uncached window, the S3s write
     // their cache back when a scan ends (`settle_scan`).
     #[cfg(feature = "p4")]
-    let (scan_buf, payload) = (
+    let (mut scan_buf, mut payload) = (
         psram::buffer::<u8>(SIZES.scan_buffer).expect("PSRAM for the frames"),
         psram::buffer::<u8>(SIZES.payload).expect("PSRAM for the payload"),
     );
     #[cfg(any(feature = "m5stack", feature = "waveshare"))]
-    let (scan_buf, payload) = (
+    let (mut scan_buf, mut payload) = (
         alloc::vec![0u8; SIZES.scan_buffer].leak(),
         alloc::vec![0u8; SIZES.payload].leak(),
     );
@@ -569,7 +556,7 @@ fn run() -> ! {
     let scan_regions = [cache::Region::of(scan_buf), cache::Region::of(payload)];
     // A panic zeroes these two as well: their wipe at a scan's end would
     // not run, leaving a seed's frames in PSRAM.
-    if !(stack::clear_on_panic(scan_buf) && stack::clear_on_panic(payload)) {
+    if !(stack::clear_on_panic(&mut scan_buf) && stack::clear_on_panic(&mut payload)) {
         out!("a scan buffer is not cleared on a panic");
     }
     let mut seen = alloc::vec![false; SIZES.scan_frames];
@@ -589,6 +576,8 @@ fn run() -> ! {
         tune_read: false,
         card_job: None,
         scan_ended: false,
+        scrub_due: false,
+        held: false,
         samples_ended: false,
         no_frames: 0,
         tapped: false,
@@ -603,6 +592,12 @@ fn run() -> ! {
         ))),
         #[cfg(not(feature = "p4"))]
         kept: None,
+        backlight: BACKLIGHT,
+        // Until the first screen is on the panel whole: a start-up whose
+        // panel clear was refused comes up unlit.
+        dark: true,
+        dark_tried: 0,
+        blind: true,
         // The sensor streams from its set-up; the first step stops it.
         #[cfg(feature = "waveshare")]
         camera_awake: true,
@@ -658,20 +653,6 @@ fn run() -> ! {
         0u64
     };
 
-    // ── Boot ─────────────────────────────────────────────────────────
-    // The flow takes over from the logo.
-    let out = flow.step(Event::Tick { now_us: io.now_us }, &mut unit.rng);
-    apply(out, &mut unit, &mut flow, &mut io);
-    let out = flow.step(
-        Event::Booted {
-            provisioning: verdict,
-            image_read: io.image_hash.is_some(),
-            checks_ok: checks.ok && selftest_ok && reseeded,
-        },
-        &mut unit.rng,
-    );
-    apply(out, &mut unit, &mut flow, &mut io);
-
     // The stack: `run`'s frame, and what is left below it for the loop.
     let here = kassigner_fw::wipe::Mark::here().addr();
     diag!(
@@ -688,345 +669,469 @@ fn run() -> ! {
     #[cfg(feature = "wdtprobe")]
     let stop_at = unit.timer.now_us() + 20_000_000;
 
-    // ── The loop ─────────────────────────────────────────────────────
+    // ── A life ───────────────────────────────────────────────────────
     //
-    // Every pass: a tick; the touch panel; the IMU and the camera if the
-    // flow asked for samples; the camera and the decoder if it asked for
-    // the camera. Each event is one `step`, its answer applied at once.
+    // The flow lives from boot to the first full wipe, then from each wipe
+    // to the next, in a place that is cleared to its last byte between
+    // (`memory::Slot`). A wipe clears every field the flow knows of; read
+    // from a unit's memory after WIPED (20 December 2026), public keys, a
+    // fingerprint, the working of a wallet's opening and a card's file
+    // names were still in it, behind emptied tags and in fields with
+    // nothing to drop. So a wiped flow is not kept: its place is zeroed,
+    // the stack below this frame scrubbed, and a new flow made, which
+    // takes from the old one only what boot found, the settings and the
+    // clock (`Carried`).
+    #[cfg(feature = "wipeprobe")]
+    let mut probe = {
+        out!("wipeprobe: load only the test seed; the console stays open");
+        wipeprobe::Probe::new()
+    };
+    let mut carried: Option<Carried> = None;
     loop {
-        #[cfg(feature = "wdtprobe")]
-        if unit.timer.now_us() >= stop_at {
-            out!("wdtprobe: the loop stops here; the watchdog resets the chip in {WATCHDOG_S} s");
-            loop {
-                core::hint::spin_loop();
-            }
-        }
-        dog.feed();
-        // A scan that ended last pass left the flow's reading of what it
-        // read, a SeedQR maybe, below this frame. `run`'s frame is above
-        // it all, so the scrub is here, not in `apply`, whose frame sits
-        // inside that span.
-        if core::mem::take(&mut io.scan_ended) {
-            let start = unit.timer.now_us();
-            let frames = wipe::scrub_flow();
-            diag!(
-                "scrub after scan: {} frames, {} us",
-                frames,
-                unit.timer.since(start)
-            );
-        }
-        // The last seed's bands: kept, they would stay in this frame and
-        // the next seed's first difference would use them.
-        if core::mem::take(&mut io.samples_ended) {
-            wipe::wipe(&mut prev);
-            wipe::wipe(&mut cur);
-            have_prev = false;
-        }
-        io.now_us = unit.timer.now_us();
-        #[cfg(any(feature = "m5stack", feature = "waveshare"))]
-        if io.now_us.saturating_sub(warmth_at) >= 5_000_000 {
-            warmth_at = io.now_us;
-            #[cfg(feature = "stackprobe")]
-            {
-                let (used, size) = stack::probe::main_used(wipe::SCRUB_FLOOR_MARGIN);
-                match stack::probe::core1_used(wipe::SCRUB_FLOOR_MARGIN) {
-                    Some((c1, c1size)) => {
-                        out!("stack: main {used} of {size} B; core 1 {c1} of {c1size} B")
-                    }
-                    None => out!("stack: main {used} of {size} B; core 1 not started"),
-                }
-            }
-            if let Some(t) = kassigner_hal_esp32s3::tsens::tenths() {
-                diag!("chip {}.{} C, {:?}", t / 10, (t % 10).abs(), io.shown);
-            }
-        }
-        let out = flow.step(Event::Tick { now_us: io.now_us }, &mut unit.rng);
-        apply(out, &mut unit, &mut flow, &mut io);
-
-        // The camera's settings, read back for the tuning screen.
-        if io.tune_read {
-            io.tune_read = false;
-            let mut values = [0u8; MAX_KNOBS];
-            let read = tuner(&mut unit).map(|mut t| {
-                let n = t.knobs().len().min(MAX_KNOBS);
-                t.read(&mut values[..n]).map(|()| (n, t.auto()))
-            });
-            match read {
-                Some(Ok((n, auto))) => {
-                    let tuned = Event::Tuned {
-                        values: &values[..n],
-                        auto,
-                    };
-                    let out = flow.step(tuned, &mut unit.rng);
-                    apply(out, &mut unit, &mut flow, &mut io);
-                }
-                Some(Err(e)) => out!("camera settings: {e:?}"),
-                None => {}
-            }
-        }
-
-        // A card job, once its screen is drawn: on the S3 units the card
-        // holds the display's pins for the session.
-        if let Some(job) = io.card_job.take() {
-            let start = unit.timer.now_us();
-            let outcome =
-                card_session(&mut unit, &mut || dog.feed(), job, &mut flow.card_request());
-            diag!(
-                "card {job:?}: {outcome:?} in {} ms",
-                unit.timer.since(start) / 1000
-            );
-            let out = flow.step(Event::Card(outcome), &mut unit.rng);
-            apply(out, &mut unit, &mut flow, &mut io);
-        }
-
-        // The finger. While the seed wants samples, every point read is a
-        // sample, confirmed or not.
-        #[cfg(feature = "touchcap")]
-        if !io.samples_on {
-            touchcap.reset();
-        }
-        if let Ok(state) = unit.touch.read() {
-            if let (Some(p), true) = (state.first(), io.samples_on) {
-                let since = unit.timer.since(last_touch_us).min(u64::from(u32::MAX)) as u32;
-                last_touch_us = io.now_us;
-                // The capture keeps the read where the seed would get it.
-                #[cfg(feature = "touchcap")]
-                if touchcap.take(p.x, p.y, since, io.now_us) {
-                    touchcap.dump(&mut || dog.feed());
-                }
-                #[cfg(not(feature = "touchcap"))]
-                {
-                    let out = flow.step(
-                        Event::TouchMoved {
-                            x: p.x,
-                            y: p.y,
-                            since_us: since,
-                        },
-                        &mut unit.rng,
-                    );
-                    apply(out, &mut unit, &mut flow, &mut io);
-                }
-            }
-            // Reports counted; a confirmed touch that ends is a tap.
-            if state.first().is_some() {
-                io.touch_seen.report(io.now_us);
-            }
-            if let Some(event) = tracker.read(state, io.now_us).and_then(event_of) {
-                let now_us = unit.timer.now_us();
-                io.tapped = tap_at(&event, &mut io, now_us);
-                let out = flow.step(event, &mut unit.rng);
-                apply(out, &mut unit, &mut flow, &mut io);
-            }
-        }
-
-        // The IMU, while the seed wants it. The P4 has none.
-        #[cfg(any(feature = "m5stack", feature = "waveshare"))]
-        if io.samples_on && checks.imu {
-            let mut sys = SysTimer;
-            let n = imu::collect(&mut imu_i2c, &mut sys, &mut imu_buf);
-            let out = flow.step(Event::ImuSample(&imu_buf[..n]), &mut unit.rng);
-            apply(out, &mut unit, &mut flow, &mut io);
-            wipe::wipe(&mut imu_buf);
-        }
-
-        // The decoder's answer from the last pass. Collect, capture, then
-        // submit: core 1 decodes, and a submit is `Busy` while it works,
-        // so a result comes at a later poll.
-        if io.camera_on {
-            match unit.dec.poll(&mut decoded) {
-                Ok(Some(Outcome::Found { len })) => {
-                    attempt = Attempt::Fast;
-                    idle_frames = 0;
-                    io.sight_ticked = sighted(&mut unit, &mut io);
-                    deliver(&decoded[..len], payload, &mut unit, &mut flow, &mut io);
-                    io.sight_ticked = false;
-                    wipe::wipe(&mut decoded[..len]);
-                }
-                Ok(Some(Outcome::Unreadable)) => {
-                    attempt = Attempt::Thorough;
-                    sighted(&mut unit, &mut io);
-                    diag!("a code, unreadable: trying harder");
-                }
-                Ok(Some(Outcome::NotFound)) | Ok(None) => {}
-                Err(e) => out!("decoder: {e:?}"),
-            }
-        }
-
-        // After the poll: what it delivered can end the scan, and
-        // `CameraOff` has then cleared the frames, since one may hold a
-        // SeedQR. Capturing now would leave a fresh frame of the code
-        // still held up in the frame buffer until the next scan.
-        if !io.camera_on && !io.samples_on && !io.tuning {
-            // Nothing to capture: an S3's core 0 sleeps until its 5 ms
-            // timer or an interrupt. It never sleeps with the camera in
-            // use: a capture must be polled.
-            #[cfg(any(feature = "m5stack", feature = "waveshare"))]
-            unit.rest();
-            continue;
-        }
-
-        // A frame: the viewfinder, the decoder and the seed's band. The
-        // panel is also read while the frame comes and after the
-        // viewfinder: the two take up to about 110 ms on the P4, and a tap
-        // read once in that time is a lone report, taken for a phantom.
-        // What is read waits in `held` until the frame is let go.
-        let pass_start = unit.timer.now_us();
-        let mut polled = pass_start;
-        let mut read_touch = || {
-            let now = unit.timer.now_us();
-            if now.saturating_sub(polled) >= TOUCH_POLL_US {
-                polled = now;
-                watch(&mut unit.touch, &mut tracker, now, &mut held);
-            }
+        let mut place = memory::Slot::empty();
+        let buffers = Buffers {
+            request: &mut request,
+            reply: &mut reply,
+            signatures: &mut signatures,
+            document: &mut document,
+            scripts: &mut scripts,
+            redeem: &mut redeem,
+            text: &mut text,
+            edited: &mut edited,
+            pump: &mut pump,
+            kdf: kdf.as_deref_mut(),
+            photo: &mut photo,
+            photo_out: &mut photo_out,
+            window: &mut window,
+            window_bits: &mut window_bits,
+            app1: &mut app1,
+            jpeg: &mut jpeg,
         };
-        let frame = match unit
-            .cam
-            .frame_within_idle(&unit.timer, 1_000_000, &mut read_touch)
-        {
-            Ok(frame) => {
-                io.no_frames = 0;
-                frame
+        let config = Config {
+            profile: PROFILE,
+            capacity: CAPACITY,
+            size: unit.lcd.size(),
+            stack: main_stack,
+            sources,
+            settings: SETTINGS,
+            backlight: BACKLIGHT,
+            volume: VOLUME,
+            knobs,
+            tune_auto,
+        };
+        let from_boot = carried.is_none();
+        let flow: &mut Flow<'_, SLOTS> = place.fill(|| Flow::new(buffers, config));
+        if let Some(carried) = carried.take() {
+            flow.after_wipe(carried);
+        }
+        if from_boot {
+            // ── Boot ─────────────────────────────────────────────────────────
+            // The flow takes over from the logo.
+            let out = flow.step(Event::Tick { now_us: io.now_us }, &mut unit.rng);
+            apply(out, &mut unit, flow, &mut io);
+            let out = flow.step(
+                Event::Booted {
+                    provisioning: verdict,
+                    image_read: io.image_hash.is_some(),
+                    checks_ok: checks.ok && selftest_ok && reseeded,
+                },
+                &mut unit.rng,
+            );
+            apply(out, &mut unit, flow, &mut io);
+        }
+
+        // ── The loop ─────────────────────────────────────────────────────
+        //
+        // Every pass: a tick; the touch panel; the IMU and the camera if the
+        // flow asked for samples; the camera and the decoder if it asked for
+        // the camera. Each event is one `step`, its answer applied at once.
+        loop {
+            // A full wipe ran in the last pass: this flow ends here.
+            if let Some(wiped) = flow.wiped() {
+                carried = Some(wiped);
+                break;
             }
-            Err(e) => {
+            #[cfg(feature = "wdtprobe")]
+            if unit.timer.now_us() >= stop_at {
                 out!(
-                    "camera: no frame after {} ms: {e:?}",
-                    unit.timer.since(pass_start) / 1000
+                    "wdtprobe: the loop stops here; the watchdog resets the chip in {WATCHDOG_S} s"
                 );
-                // Held past this pass, a tap on a stalled scanner would
-                // land on the next camera screen.
-                release(&mut held, &mut unit, &mut flow, &mut io);
-                // A tap may have ended the camera's screen: no miss then.
-                if !io.camera_on && !io.samples_on && !io.tuning {
-                    io.no_frames = 0;
-                    continue;
+                loop {
+                    core::hint::spin_loop();
                 }
-                // Three in a row: the camera is lost and its screen ends.
-                io.no_frames = io.no_frames.saturating_add(1);
-                if io.no_frames >= CAMERA_LOST_AFTER {
-                    io.no_frames = 0;
-                    out!("camera: lost, {CAMERA_LOST_AFTER} frames in a row missing");
-                    let out = flow.step(Event::CameraLost, &mut unit.rng);
-                    apply(out, &mut unit, &mut flow, &mut io);
+            }
+            dog.feed();
+            // What the last pass left below this frame. A scan that ended left
+            // the flow's reading of what it read, a SeedQR maybe. And a step
+            // leaves what it handed up: a wallet just opened is moved into the
+            // flow from the step's own frame, which keeps a copy, the account
+            // keys in it. The flow's own scrubs run from inside that frame and
+            // cannot clear it: read from a unit's memory after WIPED, 20
+            // December 2026, the three account keys were still there. `run`'s
+            // frame is above it all, so the scrub is here, not in `apply`,
+            // whose frame sits inside that span: after a scan, whenever the
+            // screen changes kind (a wallet opened, a key shown, a signature
+            // made), and when the last secret goes (both wipes, a last seed
+            // deleted).
+            let holds = flow.holds_secret();
+            if io.held && !holds {
+                io.scrub_due = true;
+            }
+            io.held = holds;
+            let scan_ended = core::mem::take(&mut io.scan_ended);
+            if core::mem::take(&mut io.scrub_due) || scan_ended {
+                let start = unit.timer.now_us();
+                let frames = wipe::scrub_flow();
+                diag!(
+                    "scrub below the loop: {} frames, {} us",
+                    frames,
+                    unit.timer.since(start)
+                );
+            }
+            // After the scrub, not before: see [`reset_plain`].
+            #[cfg(feature = "p4")]
+            reset_plain(&unit, flow, &mut io);
+            #[cfg(feature = "wipeprobe")]
+            probe.pass(flow, io.camera_on, &mut || unit.timer.now_us(), &mut || {
+                dog.feed()
+            });
+            // The last seed's bands: kept, they would stay in this frame and
+            // the next seed's first difference would use them.
+            if core::mem::take(&mut io.samples_ended) {
+                wipe::wipe(&mut prev);
+                wipe::wipe(&mut cur);
+                have_prev = false;
+            }
+            io.now_us = unit.timer.now_us();
+            #[cfg(any(feature = "m5stack", feature = "waveshare"))]
+            if io.now_us.saturating_sub(warmth_at) >= 5_000_000 {
+                warmth_at = io.now_us;
+                #[cfg(feature = "stackprobe")]
+                {
+                    let (used, size) = stack::probe::main_used(wipe::SCRUB_FLOOR_MARGIN);
+                    match stack::probe::core1_used(wipe::SCRUB_FLOOR_MARGIN) {
+                        Some((c1, c1size)) => {
+                            out!("stack: main {used} of {size} B; core 1 {c1} of {c1size} B")
+                        }
+                        None => out!("stack: main {used} of {size} B; core 1 not started"),
+                    }
                 }
+                if let Some(t) = kassigner_hal_esp32s3::tsens::tenths() {
+                    diag!("chip {}.{} C, {:?}", t / 10, (t % 10).abs(), io.shown);
+                }
+            }
+            let out = flow.step(Event::Tick { now_us: io.now_us }, &mut unit.rng);
+            apply(out, &mut unit, flow, &mut io);
+            // Both wipes run on a tick. The flow ends here and not at the
+            // top of the next pass, so nothing later in this pass (a lift, a
+            // frame) is stepped into a flow that has just wiped.
+            if let Some(wiped) = flow.wiped() {
+                carried = Some(wiped);
+                break;
+            }
+
+            // The camera's settings, read back for the tuning screen.
+            if io.tune_read {
+                io.tune_read = false;
+                let mut values = [0u8; MAX_KNOBS];
+                let read = tuner(&mut unit).map(|mut t| {
+                    let n = t.knobs().len().min(MAX_KNOBS);
+                    t.read(&mut values[..n]).map(|()| (n, t.auto()))
+                });
+                match read {
+                    Some(Ok((n, auto))) => {
+                        let tuned = Event::Tuned {
+                            values: &values[..n],
+                            auto,
+                        };
+                        let out = flow.step(tuned, &mut unit.rng);
+                        apply(out, &mut unit, flow, &mut io);
+                    }
+                    Some(Err(e)) => out!("camera settings: {e:?}"),
+                    None => {}
+                }
+            }
+
+            // A card job, once its screen is drawn: on the S3 units the card
+            // holds the display's pins for the session.
+            if let Some(job) = io.card_job.take() {
+                let start = unit.timer.now_us();
+                let outcome =
+                    card_session(&mut unit, &mut || dog.feed(), job, &mut flow.card_request());
+                diag!(
+                    "card {job:?}: {outcome:?} in {} ms",
+                    unit.timer.since(start) / 1000
+                );
+                let out = flow.step(Event::Card(outcome), &mut unit.rng);
+                apply(out, &mut unit, flow, &mut io);
+            }
+
+            // The finger. While the seed wants samples, every point read is a
+            // sample, confirmed or not.
+            #[cfg(feature = "touchcap")]
+            if !io.samples_on {
+                touchcap.reset();
+            }
+            if let Ok(state) = unit.touch.read() {
+                if let (Some(p), true) = (state.first(), io.samples_on) {
+                    let since = unit.timer.since(last_touch_us).min(u64::from(u32::MAX)) as u32;
+                    last_touch_us = io.now_us;
+                    // The capture keeps the read where the seed would get it.
+                    #[cfg(feature = "touchcap")]
+                    if touchcap.take(p.x, p.y, since, io.now_us) {
+                        touchcap.dump(&mut || dog.feed());
+                    }
+                    #[cfg(not(feature = "touchcap"))]
+                    {
+                        let out = flow.step(
+                            Event::TouchMoved {
+                                x: p.x,
+                                y: p.y,
+                                since_us: since,
+                            },
+                            &mut unit.rng,
+                        );
+                        apply(out, &mut unit, flow, &mut io);
+                    }
+                }
+                // Reports counted; a confirmed touch that ends is a tap.
+                if state.first().is_some() {
+                    io.touch_seen.report(io.now_us);
+                }
+                let touched = tracker.read(state, io.now_us).and_then(event_of);
+                if let Some(event) = touched.filter(|e| in_sight(e, &mut io)) {
+                    let now_us = unit.timer.now_us();
+                    io.tapped = tap_at(&event, &mut io, now_us);
+                    let out = flow.step(event, &mut unit.rng);
+                    apply(out, &mut unit, flow, &mut io);
+                }
+            }
+
+            // The IMU, while the seed wants it. The P4 has none.
+            #[cfg(any(feature = "m5stack", feature = "waveshare"))]
+            if io.samples_on && checks.imu {
+                let mut sys = SysTimer;
+                let n = imu::collect(&mut imu_i2c, &mut sys, &mut imu_buf);
+                let out = flow.step(Event::ImuSample(&imu_buf[..n]), &mut unit.rng);
+                apply(out, &mut unit, flow, &mut io);
+                wipe::wipe(&mut imu_buf);
+            }
+
+            // The decoder's answer from the last pass. Collect, capture, then
+            // submit: core 1 decodes, and a submit is `Busy` while it works,
+            // so a result comes at a later poll.
+            if io.camera_on {
+                match unit.dec.poll(&mut decoded) {
+                    Ok(Some(Outcome::Found { len })) => {
+                        attempt = Attempt::Fast;
+                        idle_frames = 0;
+                        io.sight_ticked = sighted(&mut unit, &mut io);
+                        deliver(&decoded[..len], payload, &mut unit, flow, &mut io);
+                        io.sight_ticked = false;
+                        wipe::wipe(&mut decoded[..len]);
+                    }
+                    Ok(Some(Outcome::Unreadable)) => {
+                        attempt = Attempt::Thorough;
+                        sighted(&mut unit, &mut io);
+                        diag!("a code, unreadable: trying harder");
+                    }
+                    Ok(Some(Outcome::NotFound)) | Ok(None) => {}
+                    Err(e) => out!("decoder: {e:?}"),
+                }
+            }
+
+            // After the poll: what it delivered can end the scan, and
+            // `CameraOff` has then cleared the frames, since one may hold a
+            // SeedQR. Capturing now would leave a fresh frame of the code
+            // still held up in the frame buffer until the next scan.
+            if !io.camera_on && !io.samples_on && !io.tuning {
+                // Nothing to capture: an S3's core 0 sleeps until its 5 ms
+                // timer or an interrupt. It never sleeps with the camera in
+                // use: a capture must be polled.
+                #[cfg(any(feature = "m5stack", feature = "waveshare"))]
+                unit.rest();
                 continue;
             }
-        };
-        let captured = unit.timer.now_us();
-        let view = match io.shown {
-            // A scan's square, the same from first to last frame.
-            Screen::Scanning { .. } | Screen::MessageScan { .. } | Screen::BackupScan { .. } => {
-                scan_view
-            }
-            Screen::CameraTune { .. } => tune_view,
-            _ => seed_view,
-        };
-        let picture = unit::viewfinder(&mut unit.lcd, frame, view);
-        // A scan's edge: red while no code is in view, flashing green
-        // while one is. Drawn on every frame, as the picture's last rows,
-        // under its foot, are repainted every frame.
-        if io.camera_on {
-            let color = io.sighting.edge();
-            let picture =
-                kassigner_fw::touch::Zone::new(picture.x, picture.y, picture.width, picture.height);
-            for e in camera::edges(view_scale, picture) {
-                let _ = unit.lcd.fill(rect(e), color);
-            }
-        }
-        let viewed = unit.timer.now_us();
-        watch(
-            &mut unit.touch,
-            &mut tracker,
-            unit.timer.now_us(),
-            &mut held,
-        );
-        // The worker's answer if it came during this pass: taken before
-        // this frame is offered, acted on once the frame is let go.
-        let mut late = None;
-        if io.camera_on {
-            // Taken first so this frame finds core 1's worker free;
-            // otherwise it is refused `Busy` and every decode costs a
-            // pass. An unreadable code sends this frame to the thorough
-            // pass.
-            if unit.dec.is_ready() {
-                let answer = unit.dec.poll(&mut decoded);
-                if let Ok(Some(Outcome::Unreadable)) = answer {
-                    attempt = Attempt::Thorough;
-                }
-                late = Some(answer);
-            }
-            // After a code is read, this frame is submitted only if the
-            // code is one of several frames. A lone code (a SeedQR, a
-            // single-frame request) usually ends the scan, which would
-            // then wait out this frame's decode to wipe it.
-            let goes_on = match late {
-                Some(Ok(Some(Outcome::Found { len }))) => io.scan.of_several(&decoded[..len]),
-                _ => true,
-            };
-            // `Busy` is ordinary while the worker has a frame.
-            if goes_on {
-                let _ = unit.dec.submit(frame, attempt);
-            }
-            // Saturating: a clock that seems to go backwards must not
-            // panic, which wipes and halts the unit.
-            passes.add(
-                captured.saturating_sub(pass_start),
-                viewed.saturating_sub(captured),
-                unit.timer.since(viewed),
-            );
 
-            // One thorough pass per unreadable frame: `Thorough` kept
-            // until a `Found` would send most of a scan down the slow path.
-            attempt = Attempt::Fast;
-            idle_frames += 1;
-            if idle_frames.is_multiple_of(30) {
-                diag!("{idle_frames} frames, nothing decoded yet");
-            }
-        }
-        if io.samples_on {
-            let stride = frame.len() / SEED_SAMPLE;
-            for (i, b) in cur.iter_mut().enumerate() {
-                *b = frame[i * stride];
-            }
-        }
-        // The frame's borrow ends here; what follows needs the unit.
-        release(&mut held, &mut unit, &mut flow, &mut io);
-        // The answer taken before the submit, after this pass's taps: if
-        // a tap ended the scan it goes unread, and a code is wiped anyway.
-        match late {
-            Some(Ok(Some(Outcome::Found { len }))) => {
-                if io.camera_on && !io.scan_ended {
-                    attempt = Attempt::Fast;
-                    idle_frames = 0;
-                    io.sight_ticked = sighted(&mut unit, &mut io);
-                    deliver(&decoded[..len], payload, &mut unit, &mut flow, &mut io);
-                    io.sight_ticked = false;
+            // A frame: the viewfinder, the decoder and the seed's band. The
+            // panel is also read while the frame comes and after the
+            // viewfinder: the two take up to about 110 ms on the P4, and a tap
+            // read once in that time is a lone report, taken for a phantom.
+            // What is read waits in `held` until the frame is let go.
+            let pass_start = unit.timer.now_us();
+            let mut polled = pass_start;
+            let mut read_touch = || {
+                let now = unit.timer.now_us();
+                if now.saturating_sub(polled) >= TOUCH_POLL_US {
+                    polled = now;
+                    watch(&mut unit.touch, &mut tracker, now, &mut held);
                 }
-                wipe::wipe(&mut decoded[..len]);
-            }
-            Some(Ok(Some(Outcome::Unreadable))) => {
-                if io.camera_on && !io.scan_ended {
-                    sighted(&mut unit, &mut io);
+            };
+            let frame = match unit
+                .cam
+                .frame_within_idle(&unit.timer, 1_000_000, &mut read_touch)
+            {
+                Ok(frame) => {
+                    io.no_frames = 0;
+                    frame
                 }
-                diag!("a code, unreadable: trying harder");
-            }
-            Some(Err(e)) => out!("decoder: {e:?}"),
-            _ => {}
-        }
-        if io.samples_on {
-            if have_prev {
-                for (c, p) in cur.iter_mut().zip(prev.iter_mut()) {
-                    let d = c.wrapping_sub(*p);
-                    *p = *c;
-                    *c = d;
+                Err(e) => {
+                    out!(
+                        "camera: no frame after {} ms: {e:?}",
+                        unit.timer.since(pass_start) / 1000
+                    );
+                    // Held past this pass, a tap on a stalled scanner would
+                    // land on the next camera screen.
+                    release(&mut held, &mut unit, flow, &mut io);
+                    // A tap may have ended the camera's screen: no miss then.
+                    if !io.camera_on && !io.samples_on && !io.tuning {
+                        io.no_frames = 0;
+                        continue;
+                    }
+                    // Three in a row: the camera is lost and its screen ends.
+                    io.no_frames = io.no_frames.saturating_add(1);
+                    if io.no_frames >= CAMERA_LOST_AFTER {
+                        io.no_frames = 0;
+                        out!("camera: lost, {CAMERA_LOST_AFTER} frames in a row missing");
+                        let out = flow.step(Event::CameraLost, &mut unit.rng);
+                        apply(out, &mut unit, flow, &mut io);
+                    }
+                    continue;
                 }
-                let out = flow.step(Event::CameraSample(&cur), &mut unit.rng);
-                apply(out, &mut unit, &mut flow, &mut io);
-                wipe::wipe(&mut cur);
-            } else {
-                prev.copy_from_slice(&cur);
-                have_prev = true;
+            };
+            let captured = unit.timer.now_us();
+            let view = match io.shown {
+                // A scan's square, the same from first to last frame.
+                Screen::Scanning { .. }
+                | Screen::MessageScan { .. }
+                | Screen::BackupScan { .. } => scan_view,
+                Screen::CameraTune { .. } => tune_view,
+                _ => seed_view,
+            };
+            let picture = unit::viewfinder(&mut unit.lcd, frame, view);
+            // A scan's edge: red while no code is in view, flashing green
+            // while one is. Drawn on every frame, as the picture's last rows,
+            // under its foot, are repainted every frame.
+            if io.camera_on {
+                let color = io.sighting.edge();
+                let picture = kassigner_fw::touch::Zone::new(
+                    picture.x,
+                    picture.y,
+                    picture.width,
+                    picture.height,
+                );
+                for e in camera::edges(view_scale, picture) {
+                    let _ = unit.lcd.fill(rect(e), color);
+                }
+            }
+            let viewed = unit.timer.now_us();
+            watch(
+                &mut unit.touch,
+                &mut tracker,
+                unit.timer.now_us(),
+                &mut held,
+            );
+            // The worker's answer if it came during this pass: taken before
+            // this frame is offered, acted on once the frame is let go.
+            let mut late = None;
+            if io.camera_on {
+                // Taken first so this frame finds core 1's worker free;
+                // otherwise it is refused `Busy` and every decode costs a
+                // pass. An unreadable code sends this frame to the thorough
+                // pass.
+                if unit.dec.is_ready() {
+                    let answer = unit.dec.poll(&mut decoded);
+                    if let Ok(Some(Outcome::Unreadable)) = answer {
+                        attempt = Attempt::Thorough;
+                    }
+                    late = Some(answer);
+                }
+                // After a code is read, this frame is submitted only if the
+                // code is one of several frames. A lone code (a SeedQR, a
+                // single-frame request) usually ends the scan, which would
+                // then wait out this frame's decode to wipe it.
+                let goes_on = match late {
+                    Some(Ok(Some(Outcome::Found { len }))) => io.scan.of_several(&decoded[..len]),
+                    _ => true,
+                };
+                // `Busy` is ordinary while the worker has a frame.
+                if goes_on {
+                    let _ = unit.dec.submit(frame, attempt);
+                }
+                // Saturating: a clock that seems to go backwards must not
+                // panic, which wipes and halts the unit.
+                passes.add(
+                    captured.saturating_sub(pass_start),
+                    viewed.saturating_sub(captured),
+                    unit.timer.since(viewed),
+                );
+
+                // One thorough pass per unreadable frame: `Thorough` kept
+                // until a `Found` would send most of a scan down the slow path.
+                attempt = Attempt::Fast;
+                idle_frames += 1;
+                if idle_frames.is_multiple_of(30) {
+                    diag!("{idle_frames} frames, nothing decoded yet");
+                }
+            }
+            if io.samples_on {
+                let stride = frame.len() / SEED_SAMPLE;
+                for (i, b) in cur.iter_mut().enumerate() {
+                    *b = frame[i * stride];
+                }
+            }
+            // The frame's borrow ends here; what follows needs the unit.
+            release(&mut held, &mut unit, flow, &mut io);
+            // The answer taken before the submit, after this pass's taps: if
+            // a tap ended the scan it goes unread, and a code is wiped anyway.
+            match late {
+                Some(Ok(Some(Outcome::Found { len }))) => {
+                    if io.camera_on && !io.scan_ended {
+                        attempt = Attempt::Fast;
+                        idle_frames = 0;
+                        io.sight_ticked = sighted(&mut unit, &mut io);
+                        deliver(&decoded[..len], payload, &mut unit, flow, &mut io);
+                        io.sight_ticked = false;
+                    }
+                    wipe::wipe(&mut decoded[..len]);
+                }
+                Some(Ok(Some(Outcome::Unreadable))) => {
+                    if io.camera_on && !io.scan_ended {
+                        sighted(&mut unit, &mut io);
+                    }
+                    diag!("a code, unreadable: trying harder");
+                }
+                Some(Err(e)) => out!("decoder: {e:?}"),
+                _ => {}
+            }
+            if io.samples_on {
+                if have_prev {
+                    for (c, p) in cur.iter_mut().zip(prev.iter_mut()) {
+                        let d = c.wrapping_sub(*p);
+                        *p = *c;
+                        *c = d;
+                    }
+                    let out = flow.step(Event::CameraSample(&cur), &mut unit.rng);
+                    apply(out, &mut unit, flow, &mut io);
+                    wipe::wipe(&mut cur);
+                } else {
+                    prev.copy_from_slice(&cur);
+                    have_prev = true;
+                }
             }
         }
+        // Wiped: every byte of the flow's place to zero, then all the stack
+        // below this frame, where its steps ran.
+        place.clear();
+        let frames = wipe::scrub_flow();
+        diag!(
+            "wiped: the flow's place cleared, {} frames scrubbed",
+            frames
+        );
+        io.held = false;
+        io.scrub_due = false;
+        #[cfg(feature = "wipeprobe")]
+        probe.wiped();
     }
 }
 

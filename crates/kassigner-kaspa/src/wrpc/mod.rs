@@ -7,9 +7,9 @@
 
 //! A node's wRPC: the four calls a spend makes, written and read.
 //!
-//! Upstream: rusty-kaspa's wRPC (`rpc/wrpc/`), workflow-rpc 0.18.0's
+//! Upstream: rusty-kaspa's wRPC (`rpc/wrpc/`), workflow-rpc 0.19.0's
 //! protocol (`src/messages.rs`) over the types of `rpc/core/src/model/`
-//! (workflow-serializer 0.18.0). A node serves it over WebSocket, one port
+//! (workflow-serializer 0.19.0). A node serves it over WebSocket, one port
 //! per [`Encoding`], each off unless enabled: `--rpclisten-borsh` (17110 on
 //! mainnet) and `--rpclisten-json` (18110).
 //!
@@ -31,7 +31,7 @@
 //!
 //! A Borsh struct starts with its version, and a newer one only appends;
 //! this module reads as upstream does, appended fields left unread, and
-//! writes as 2.1.0 does. JSON's unknown fields are passed over.
+//! writes as 2.3.0 does. JSON's unknown fields are passed over.
 //!
 //! [`read`] checks the frame and a typed read ([`Message::utxos`] and the
 //! rest) the whole response, so iterating cannot fail halfway; anything

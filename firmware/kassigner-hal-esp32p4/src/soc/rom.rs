@@ -14,15 +14,26 @@
 // You should have received a copy of the GNU General Public License
 // along with this program. If not, see <https://www.gnu.org/licenses/>.
 
-//! ROM identity. Silicon this code has been verified on.
+//! ROM identity: the silicon each build has been verified on. The build
+//! is esp-hal's switch, `esp_hal::KASSIGNER_ECO2`, set by the minimum chip
+//! revision: rev 1.3 (ECO2) for the `p4` lines, v3.2 (ECO7) for `p4v3`.
 
 /// Marketing revision.
-pub const CHIP_REVISION: &str = "v1.3";
+pub const CHIP_REVISION: &str = if esp_hal::KASSIGNER_ECO2 {
+    "v1.3"
+} else {
+    "v3.2"
+};
 /// ROM build string from the boot banner.
-pub const ROM: &str = "esp32p4-eco2-20240710";
-/// `rom_eco_version` this tree targets. ECO3 and later are another target:
-/// ROM tables, errata workarounds and peripheral defaults all differ.
-pub const ROM_ECO_VERSION: u32 = 2;
+pub const ROM: &str = if esp_hal::KASSIGNER_ECO2 {
+    "esp32p4-eco2-20240710"
+} else {
+    "esp32p4-eco7-20260109"
+};
+/// `rom_eco_version` this build targets. The two builds differ in their ROM
+/// tables, errata workarounds and memory map, so each refuses the other's
+/// silicon; v3.1 (ECO6), untested, is refused too.
+pub const ROM_ECO_VERSION: u32 = if esp_hal::KASSIGNER_ECO2 { 2 } else { 7 };
 
 /// Reads the ROM eco version from the ROM header at 0x4FC0_0014.
 pub fn rom_eco_version() -> u32 {
@@ -30,7 +41,7 @@ pub fn rom_eco_version() -> u32 {
     unsafe { core::ptr::read_volatile(0x4FC0_0014 as *const u32) }
 }
 
-/// True if the running ROM is the one this tree was verified against.
+/// True if the running ROM is the one this build was verified against.
 pub fn is_verified_silicon() -> bool {
     rom_eco_version() == ROM_ECO_VERSION
 }

@@ -50,9 +50,9 @@ argon2 = { version = "0.6", default-features = false, features = ["zeroize"] }
 zeroize = { version = "=1.9.0", default-features = false }
 
 [dev-dependencies]
-# Upstream at kassigner-kaspa's pin, the commit tag `v2.1.0` points at:
+# Upstream at kassigner-kaspa's pin, the commit tag `v2.3.0` points at:
 # derivation and signing are checked against it, not against ourselves.
-kaspa-bip32 = { git = "https://github.com/kaspanet/rusty-kaspa", rev = "01b532e8b553523216471682649693af92f0fd16" }
+kaspa-bip32 = { git = "https://github.com/kaspanet/rusty-kaspa", rev = "2607c4629fe3eddad4e957247c6955358fc96e04" }
 secp256k1 = { version = "0.29", features = ["global-context"] }
 hex = "0.4"
 pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }

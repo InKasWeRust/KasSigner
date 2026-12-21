@@ -40,7 +40,7 @@
 //! derived, compared and dropped, out to [`crate::limits::SEARCH_DEPTH`] on
 //! each chain. The reply refuses if no input is ours. The search runs only
 //! for an input the request gave no derivation for, single-key or a
-//! covenant redeem, as in a rusty-kaspa 2.1.0 wallet's PSKB, which carries
+//! covenant redeem, as in a rusty-kaspa 2.3.0 wallet's PSKB, which carries
 //! no `bip32Derivations` until a signer writes them. A wrong hint stops at
 //! the bank: a PSKB can carry several derivations per input, and searching a
 //! thousand keys for each would let a lying request burn minutes.
@@ -104,6 +104,8 @@
 
 use core::borrow::Borrow;
 use core::cell::Cell;
+
+use zeroize::Zeroize;
 
 use crate::limits::{CHANGE_DEPTH, MAX_INPUTS, RECEIVE_DEPTH, SEARCH_BATCH, SEARCH_DEPTH};
 use kassigner_crypto::bip32::Bip32Error;
@@ -479,6 +481,43 @@ const fn min(a: u32, b: u32) -> u32 {
 }
 
 const _: () = assert!(WINDOW <= 64, "one bit a window key in `hits`");
+
+impl Keyring<Wallet> {
+    /// Clear everything the seed gave, where it stands: the wallet's keys
+    /// and fingerprint, both banks, the chains' public keys and whatever a
+    /// sweep found. For the holder about to let the keyring go: dropping it
+    /// clears the private keys only, and an `Option` set to `None` leaves
+    /// the rest behind its tag, public keys that name the wallet.
+    pub fn forget(&mut self) {
+        self.wallet.zeroize();
+        for (_, key) in self.bank.iter_mut() {
+            key.zeroize();
+        }
+        if let Some(keys) = self.kcc3.as_mut() {
+            for key in keys.iter_mut() {
+                key.zeroize();
+            }
+        }
+        for chains in [self.kcc3_chains.as_mut(), self.chains.as_mut()]
+            .into_iter()
+            .flatten()
+        {
+            chains.iter_mut().for_each(Zeroize::zeroize);
+        }
+        for (_, key) in self.found.iter_mut() {
+            key.zeroize();
+        }
+        self.found_len = 0;
+        for (_, key) in self.window.iter_mut() {
+            key.zeroize();
+        }
+        self.window_len = 0;
+        self.hits.set(0);
+        self.misses.set(0);
+        self.kcc3_misses.set(0);
+        self.kcc3_swept = false;
+    }
+}
 
 impl<W: Borrow<Wallet>> Keyring<W> {
     /// Derive the bank.

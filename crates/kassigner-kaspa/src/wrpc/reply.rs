@@ -126,7 +126,7 @@ pub struct ServerInfo<'a> {
     /// [`RPC_API_VERSION`] on a node this module was written for.
     pub rpc_api_version: u16,
     pub rpc_api_revision: u16,
-    /// The node's version, such as `2.1.0`.
+    /// The node's version, such as `2.3.0`.
     pub server_version: Text<'a>,
     /// The network it follows: an app's addresses are of its type.
     pub network: NetworkId,

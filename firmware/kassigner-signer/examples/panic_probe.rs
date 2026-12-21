@@ -176,13 +176,13 @@ mod device {
             Some(alloc::vec![0u8; SCAN_BYTES].leak()),
         ];
         for buf in lent {
-            let Some(buf) = buf else {
+            let Some(mut buf) = buf else {
                 println!("no PSRAM for a scan buffer");
                 continue;
             };
             buf[..MARKER.len()].copy_from_slice(&MARKER);
             buf[SCAN_BYTES - MARKER.len()..].copy_from_slice(&MARKER);
-            if !stack::clear_on_panic(buf) {
+            if !stack::clear_on_panic(&mut buf) {
                 println!("a scan buffer was not taken");
             }
         }

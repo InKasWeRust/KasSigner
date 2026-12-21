@@ -5,7 +5,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Our covenant cards: each source compiles (SilverScript 1.0.1) to the
+//! Our covenant cards: each source compiles (SilverScript 1.0.3) to the
 //! crate's bytes; programs, state, addresses and spends are KCC-1's and
 //! rusty-kaspa's layouts; spends, honest and hostile, pass or fail
 //! rusty-kaspa's script engine as consensus runs it.

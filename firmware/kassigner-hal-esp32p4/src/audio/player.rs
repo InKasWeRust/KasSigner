@@ -20,9 +20,9 @@
 //! samples are pushed in. Separate transfers let the I2S FIFO empty between
 //! them: 512-frame chunks put a gap every 10.6 ms, a 94 Hz rasp.
 //!
-//! esp-hal hardcodes I2S clock source 2 (EXTERNAL) for the P4, where
-//! ESP-IDF uses 0 (XTAL) below revision 3.0; without the fix in
-//! `esp-hal-fork/fork.sh`, `I2s::new()` spins forever in `update_tx()`.
+//! On the P4, esp-hal sets I2S clock source 3 (PLL_F160M), which ESP-IDF
+//! uses only from revision 3.0, and 0 (XTAL) below. On rev 1.3, without the
+//! fix in `esp-hal-fork/fork.sh`, `I2s::new()` spins forever in `update_tx()`.
 //!
 //! TDM Philips, 16-bit, stereo frames: the ES8311 is mono, but an I2S frame
 //! has two slots, so each sample goes into both (true mono would halve the

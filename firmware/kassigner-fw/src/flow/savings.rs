@@ -53,6 +53,16 @@ pub(super) struct HeldCard {
     file: bool,
 }
 
+/// The card's keys and where they were found, where the card stands.
+impl zeroize::Zeroize for HeldCard {
+    fn zeroize(&mut self) {
+        self.card.zeroize();
+        self.owner = Seen::NoSeed;
+        self.recovery = Seen::NoSeed;
+        self.file = false;
+    }
+}
+
 impl HeldCard {
     /// Where the key on `page` is: the owner's on the second, the recovery
     /// wallet's on the third for a card with one; none on the first.
@@ -256,7 +266,7 @@ impl<'b, const N: usize> Flow<'b, N> {
                         break;
                     }
                     let Ok(key) = keys.address_key(Path::receive(next)) else {
-                        self.savings = None;
+                        self.drop_savings();
                         self.refuse(Refusal::NotDerived);
                         return None;
                     };
@@ -295,7 +305,7 @@ impl<'b, const N: usize> Flow<'b, N> {
     /// The card let go, and `to`: from SAVINGS CARD, and from Home on a
     /// save's ENCRYPT FILE? or overwrite question.
     pub(super) fn leave_card(&mut self, to: State) {
-        self.savings = None;
+        self.drop_savings();
         self.state = to;
     }
 

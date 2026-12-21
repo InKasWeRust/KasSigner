@@ -66,7 +66,7 @@ fn as_kassigner_org_107(req: &[u8]) -> Vec<u8> {
 }
 
 /// **A bundle as kassigner.org 1.0.7 writes it, with no `payload`, is
-/// signed**: rusty-kaspa 2.1.0's reader requires one, so the device puts in
+/// signed**: rusty-kaspa 2.3.0's reader requires one, so the device puts in
 /// upstream's `null` first, and the reply carries it.
 #[test]
 fn a_bundle_as_kassigner_org_107_writes_it_is_signed() {
@@ -221,6 +221,7 @@ fn signed_tx_saves_the_reply_plain_or_sealed() {
     let mut now = 1u64;
     let mut later = |f: &mut Flow<'_, 1>| {
         now += 10_000_000;
+        first_tick(f);
         f.step(Event::Tick { now_us: now }, &mut Live);
     };
 
@@ -388,6 +389,7 @@ fn a_sealed_reply_is_written_over_only_under_its_own_password() {
     let sealed = on_card(&mut sd, b"TX0001  KSP");
     assert!(sealed.len() > FILE_MAX, "larger than any backup");
     t += 10_000_000;
+    first_tick(&mut f);
     f.step(Event::Tick { now_us: t }, &mut Live);
     assert_eq!(f.state(), State::ReplyDone);
 
@@ -415,6 +417,7 @@ fn a_sealed_reply_is_written_over_only_under_its_own_password() {
     assert_eq!(f.reply(), &reply[..], "the reply is held as it was");
 
     // The right one: ENCRYPT FILE? as for a free name; plain, the reply.
+    first_tick(&mut f);
     t += 10_000_000;
     f.step(Event::Tick { now_us: t }, &mut Live);
     assert_eq!(f.typed().0, "TX0001");
@@ -430,6 +433,7 @@ fn a_sealed_reply_is_written_over_only_under_its_own_password() {
     run_job(&mut f, &mut sd, Job::Write);
     assert_eq!(on_card(&mut sd, b"TX0001  KSP"), reply);
     t += 10_000_000;
+    first_tick(&mut f);
     f.step(Event::Tick { now_us: t }, &mut Live);
     assert_eq!(f.state(), State::ReplyDone);
 
@@ -707,6 +711,7 @@ fn a_signed_transaction_opens_from_the_card_on_any_unit() {
     let mut m = Memory::new();
     let mut f: Flow<'_, 6> = booted(&mut m, &[]);
     let over = |f: &mut Flow<'_, 6>| {
+        first_tick(f);
         let now_us = f.now_us() + (1 << 32);
         f.step(Event::Tick { now_us }, &mut Live);
         assert_eq!(f.state(), State::Home);
@@ -811,6 +816,7 @@ fn a_signed_transaction_with_an_unsigned_input_is_not_shown() {
             open_from_card(&mut f, &mut sd, file.len());
             assert_eq!(f.state(), refused, "seed in use: {}", seed.is_some());
             // The file as the unit signed it, every input covered: shown.
+            first_tick(&mut f);
             let now_us = f.now_us() + (1 << 32);
             f.step(Event::Tick { now_us }, &mut Live);
             assert_eq!(f.state(), State::Home);
@@ -882,6 +888,7 @@ fn a_transaction_is_read_from_the_card() {
     };
     let home = |f: &mut Flow<'_, 6>| {
         f.touch(home_button());
+        first_tick(f);
         let now_us = f.now_us() + REFUSED_US + 1;
         f.step(Event::Tick { now_us }, &mut Live);
         assert_eq!(f.state(), State::Home);
@@ -930,6 +937,7 @@ fn a_transaction_is_read_from_the_card() {
             }
         );
         assert_eq!(f.card_said().failed, sd_card::TX_LOAD_FAILED);
+        first_tick(f);
         let now_us = f.now_us() + card_done_us(Job::Read, outcome) + 1;
         f.step(Event::Tick { now_us }, &mut Live);
         assert_eq!(f.state(), State::RestoreList { page: 0 });
@@ -986,6 +994,7 @@ fn a_transaction_is_read_from_the_card() {
     let mut empty = card_with(&[]);
     list(&mut f, &mut empty);
     assert_eq!(f.card_said().empty, ("No .KSP files found", ""));
+    first_tick(&mut f);
     let now_us = f.now_us() + 10_000_000;
     f.step(Event::Tick { now_us }, &mut Live);
     assert_eq!(
@@ -994,5 +1003,65 @@ fn a_transaction_is_read_from_the_card() {
             menu: MenuId::ImportSd,
             page: 0
         }
+    );
+}
+
+/// **An overwrite check that fails halfway leaves nothing of the old file.**
+/// The file a save would write over is read first, into the save's buffer
+/// (the request's, for a signed transaction), and a read that fails says
+/// no length: that buffer is wiped whole, every byte of it, the reply held
+/// untouched.
+#[test]
+fn an_overwrite_check_that_fails_halfway_leaves_nothing() {
+    use kassigner_crypto::container::{seal, SealKdf};
+    use kassigner_protocol::container::{file_size, Purpose};
+
+    let old = {
+        let mut out = vec![0u8; file_size(1500)];
+        seal(
+            Purpose::Kspt,
+            &[0x5A; 1500],
+            b"Correct-Horse-9",
+            &[5; 16],
+            &[6; 12],
+            SealKdf::Pbkdf2Sha256,
+            &mut out,
+        )
+        .unwrap();
+        out
+    };
+    assert!(old.len() > 2 * kassigner_fat32::block::BLOCK_SIZE);
+    let mut sd = card_with(&[(b"TX0009  KSP", &old)]);
+    let mut m = Memory::new();
+    let req = ours();
+    let mut f = reviewing(&mut m, &req);
+    let pages = match f.step(Event::Tick { now_us: 1 }, &mut Live).screen {
+        Screen::Page { pages, .. } => pages,
+        other => panic!("{other:?}"),
+    };
+    for _ in 1..pages {
+        arrow(&mut f, RIGHT);
+    }
+    confirmed(&mut f);
+    reply_shown(&mut f);
+    let reply = f.reply().to_vec();
+    while f.state() != State::ReplyDone {
+        f.step(LEFT, &mut Live);
+    }
+    f.touch(answer(dialog::Target::Cancel));
+    run_job(&mut f, &mut sd, Job::NextName);
+    name_as(&mut f, &mut sd, b"TX0009");
+    assert_eq!(f.state(), State::BackupOverwrite);
+    assert_eq!(
+        f.touch(answer(dialog::Target::Accept)).command,
+        Some(Command::Card(Job::Read))
+    );
+    read_failing_at_the_end(&mut f, &mut sd);
+    assert_eq!(f.reply(), &reply[..], "the reply is held as it was");
+    assert_eq!(on_card(&mut sd, b"TX0009  KSP"), old, "nothing written");
+    drop(f);
+    assert!(
+        m.request.iter().all(|&b| b == 0),
+        "the whole buffer the old file was read into"
     );
 }

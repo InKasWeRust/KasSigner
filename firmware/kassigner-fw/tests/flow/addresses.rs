@@ -363,9 +363,10 @@ fn address_exported_saves_the_address() {
     let mut out = vec![0u8; entry.file_size as usize];
     let n = read_file(&mut sd, &info, &entry, &mut out).unwrap();
     assert_eq!(&out[..n], address.as_bytes());
+    first_tick(&mut f);
     f.step(
         Event::Tick {
-            now_us: VERIFIED_US + card_done_us(Job::Write, Outcome::Written),
+            now_us: HOME_US + card_done_us(Job::Write, Outcome::Written),
         },
         &mut Live,
     );

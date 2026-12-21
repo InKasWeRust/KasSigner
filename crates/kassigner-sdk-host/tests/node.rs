@@ -110,7 +110,7 @@ fn the_replies_read_as_written() {
                 i.server_version.as_str(),
                 i.network.as_str()
             ),
-            (1, "2.1.0", "mainnet")
+            (1, "2.3.0", "mainnet")
         );
         assert!(i.has_utxo_index && !i.is_synced);
         assert!(info.utxos.is_none() && info.error.is_none());
@@ -254,7 +254,7 @@ fn a_coin_from_a_utxo_is_checked() {
     assert!(u.coin().is_err());
 }
 
-/// **A live kaspad's answers read**: kaspad 2.1.0's answers in both
+/// **A live kaspad's answers read**: kaspad 2.3.0's answers in both
 /// encodings (`spec/vectors/v110/node/kaspad/`), its refusal of a signed
 /// transaction, and a call it does not serve.
 #[test]
@@ -269,7 +269,7 @@ fn a_live_kaspads_answers_read() {
         let i = read("server_info.reply").server_info.unwrap();
         assert_eq!(
             (i.server_version.as_str(), i.network.as_str()),
-            ("2.1.0", "mainnet")
+            ("2.3.0", "mainnet")
         );
         assert!(
             read("fee_estimate.reply")

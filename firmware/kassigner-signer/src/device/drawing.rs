@@ -23,13 +23,21 @@ use super::*;
 /// panel came up. A frame of its own, as [`draw`]: inlined, the band
 /// would make `run`'s frame 4,800 bytes larger on the P4, for good.
 #[inline(never)]
+///
+/// Lit once the panel has taken all of it: a start-up whose panel clear
+/// was refused comes up unlit, and this screen is the last it will draw.
 pub(super) fn draw_halt<L: Display>(lcd: &mut L, reason: &str) {
     let size = lcd.size();
     let whole = Rect::new(0, 0, size.width, size.height);
     let mut band = [BACKGROUND; BAND_WIDTH * BAND_ROWS];
-    let _ = render(lcd, whole, BACKGROUND, &mut band, |b| {
-        refusal::panic(b, Scale::for_panel(size), KIT, reason)
+    let ((), painted) = cover(lcd, true, |lcd, _| {
+        let _ = render(lcd, whole, BACKGROUND, &mut band, |b| {
+            refusal::panic(b, Scale::for_panel(size), KIT, reason)
+        });
     });
+    if painted == Painted::Whole {
+        let _ = lcd.set_backlight(Backlight::Level(BACKLIGHT));
+    }
 }
 
 /// The logo screen, in a frame of its own as [`draw`].
@@ -367,10 +375,10 @@ pub(super) fn draw<L: Display>(
                 sd_card::draw(b, scale, KIT, *status, None)
             });
         }
-        Screen::CardFormat { hold } | Screen::BackupNoPassword { hold } => {
+        Screen::CardFormat { hold } | Screen::BackupNoPassword { hold, .. } => {
             let d = match screen {
-                Screen::CardFormat { .. } => dialog::format(*hold),
-                _ => dialog::no_password(*hold),
+                Screen::BackupNoPassword { guarded, .. } => dialog::no_password(*hold, *guarded),
+                _ => dialog::format(*hold),
             };
             // While the hold fills, only its button.
             let area = match (fresh, dialog::zone(scale, dialog::Target::Accept)) {
@@ -453,17 +461,49 @@ pub(super) fn draw<L: Display>(
                 });
             }
         }
-        Screen::Kprv { master } => {
+        Screen::Kprv {
+            level,
+            form,
+            account,
+        } => {
             if let Some(text) = flow.key_text() {
-                let title = if *master {
-                    address::KPRV_MASTER
-                } else {
-                    address::KPRV_ACCOUNT
+                let (level, account) = match level {
+                    KeyLevel::Master => (address::LEVEL_MASTER, None),
+                    KeyLevel::Kaspa => (address::LEVEL_KASPA, None),
+                    KeyLevel::Account => (address::LEVEL_ACCOUNT, Some(*account)),
                 };
+                let mut buf = [0u8; address::KEY_TITLE_MAX];
+                let title = address::key_title(*form == KeyForm::Kprv, level, account, &mut buf);
                 let _ = render_with(lcd, whole, BACKGROUND, &mut band, kept.as_mut(), |b| {
                     address::draw_text(b, scale, KIT, title, text)
                 });
             }
+        }
+        Screen::KeyWarn { key, account } => {
+            let mut buf = [0u8; address::ACCOUNT_PATH_MAX];
+            let d = match key {
+                Warned::Master => dialog::master_key(),
+                Warned::Kaspa => dialog::kaspa_key(),
+                Warned::Account => dialog::account_key(address::account_path(account.0, &mut buf)),
+                Warned::Address => dialog::address_key(),
+                Warned::RawKey => dialog::raw_address_key(),
+            };
+            let _ = render_with(lcd, whole, BACKGROUND, &mut band, kept.as_mut(), |b| {
+                dialog::draw(b, scale, KIT, &d, None)
+            });
+        }
+        Screen::AccountNumber { typed, len } => {
+            let typed = core::str::from_utf8(&typed.0[..usize::from(*len)]).unwrap_or("");
+            let _ = render_with(lcd, whole, BACKGROUND, &mut band, kept.as_mut(), |b| {
+                keypad::draw(
+                    b,
+                    scale,
+                    KIT,
+                    keypad::ACCOUNT_TITLE,
+                    typed,
+                    keypad::ACCOUNT_HINT,
+                )
+            });
         }
         // A code that cannot be made leaves the panel black, here and
         // below, so the screen before cannot stand in for it.
@@ -648,9 +688,14 @@ pub(super) fn draw<L: Display>(
                 loading::draw(b, scale, KIT, loading::DERIVING, 1, 2)
             });
         }
-        Screen::KprvDeriving => {
+        Screen::KprvDeriving { level } => {
+            let what = match level {
+                KeyLevel::Master => loading::MASTER,
+                KeyLevel::Kaspa => loading::KASPA,
+                KeyLevel::Account => loading::ACCOUNT,
+            };
             let _ = render_with(lcd, whole, BACKGROUND, &mut band, kept.as_mut(), |b| {
-                loading::draw(b, scale, KIT, loading::MASTER, 1, 2)
+                loading::draw(b, scale, KIT, what, 1, 2)
             });
         }
         Screen::KeyDeriving => {
@@ -916,6 +961,12 @@ pub(super) fn draw<L: Display>(
             let version = env!("CARGO_PKG_VERSION");
             let _ = render_with(lcd, whole, BACKGROUND, &mut band, kept.as_mut(), |b| {
                 brand::verification(b, scale, KIT, version, image_hash, check.verdict, None)
+            });
+        }
+        // The stateless screen, after it.
+        Screen::Stateless => {
+            let _ = render_with(lcd, whole, BACKGROUND, &mut band, kept.as_mut(), |b| {
+                brand::stateless(b, scale, KIT)
             });
         }
         // The ERROR screen, saying why.

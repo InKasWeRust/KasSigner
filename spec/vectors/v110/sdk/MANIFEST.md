@@ -59,7 +59,7 @@ reply here verifies and finalizes, and a node would not find its inputs.
 A key source in a bundle is written as rusty-kaspa writes it,
 `{"keyFingerprint":…,"derivationPath":…}`; every reader takes the two
 members in either order. The bundles built here and the unit's replies to
-them read back through rusty-kaspa 2.1.0's own crate to the same bytes
+them read back through rusty-kaspa 2.3.0's own crate to the same bytes
 (`kassigner-kaspa`'s `the_sdks_bundles_read_back_as_upstream_writes_them`),
 and the safe JSON files through the WASM SDK's own serializer, each id the
 one upstream computes (`the_sdks_safe_json_reads_back_as_upstream_writes_it`).

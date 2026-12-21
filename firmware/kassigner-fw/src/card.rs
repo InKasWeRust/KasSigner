@@ -263,6 +263,7 @@ impl From<Fat32Error> for Error {
         match e {
             Fat32Error::Device(d) => Error::Device(d),
             Fat32Error::Format(why) => Error::Filesystem(why),
+            Fat32Error::ReadBack => Error::Data,
         }
     }
 }
@@ -273,8 +274,9 @@ impl From<block::Error> for Error {
     }
 }
 
-/// The test file's name, `TEST.TXT`, 8.3 as it sits in the root.
-pub const TEST_NAME: [u8; 11] = *b"TEST    TXT";
+/// The test file's name, `KSRWTEST.TMP`, 8.3 as it sits in the root: one
+/// nobody keeps a file under, since the test replaces and deletes it.
+pub const TEST_NAME: [u8; 11] = *b"KSRWTESTTMP";
 
 /// What the test writes: 34 bytes.
 pub const TEST_DATA: &[u8] = b"KasSigner SD test 1234567890ABCDEF";
@@ -367,10 +369,10 @@ pub fn run<D: BlockDevice>(
     }
 }
 
-/// The test: write `TEST.TXT`, find it, read it back, compare, count the
-/// root's entries, delete it; the bytes read and the entries counted. A
-/// `TEST.TXT` already there is replaced (`overwrite_file` goes on only once
-/// it is gone), never doubled.
+/// The test: write `KSRWTEST.TMP`, find it, read it back, compare, count
+/// the root's entries, delete it; the bytes read and the entries counted.
+/// One already there, left by a test that stopped half way, is replaced
+/// (`overwrite_file` goes on only once it is gone), never doubled.
 ///
 /// # Errors
 ///
@@ -440,7 +442,12 @@ pub fn exists<D: BlockDevice>(dev: &mut D, name: &[u8; 11]) -> Result<bool, Erro
 /// # Errors
 ///
 /// As the filesystem says; [`Error::Data`] for a file that reads back other
-/// bytes or another size, which is left on the card as written.
+/// bytes or another size. A new file is then left on the card as written.
+/// A file it was to replace is as it was when the new contents read back
+/// wrong before the name moved ([`fat32::overwrite_file`]), which is where
+/// a card that keeps other bytes is caught. The read here, after the move,
+/// is of the file as its name now finds it: a card that read back right
+/// then and wrong now fails the save with the old file already replaced.
 pub fn write<D: BlockDevice>(dev: &mut D, name: &[u8; 11], data: &[u8]) -> Result<(), Error> {
     let info = fat32::mount_fat32(dev)?;
     fat32::overwrite_file(dev, &info, name, data)?;

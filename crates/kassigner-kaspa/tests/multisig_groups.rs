@@ -5,7 +5,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! `45'` groups against rusty-kaspa 2.1.0's own wallet: the vectors,
+//! `45'` groups against rusty-kaspa 2.3.0's own wallet: the vectors,
 //! `spec/vectors/v110/multisig/groups.json`, are what that wallet stored and
 //! showed for each member's import (see the folder's `MANIFEST.md`). Each is
 //! rebuilt here from this crate's rules alone: the sort, the cosigner index,

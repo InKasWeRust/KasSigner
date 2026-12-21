@@ -91,6 +91,7 @@ fn a_wrong_word_shows_the_words_again() {
     assert_eq!(out.screen, Screen::CheckFailed { qr: false });
     assert_eq!(f.check_words(), None, "the check wiped");
     assert_eq!(f.seed_count(), 1, "the child kept, not stored");
+    first_tick(&mut f);
     f.step(
         Event::Tick {
             now_us: f.now_us() + ERROR_US,
@@ -135,6 +136,7 @@ fn a_seed_with_no_backup_is_only_backed_up() {
     let child = child_unchecked(&mut f);
     let refused = State::Refused(Refusal::NotBackedUp);
     let rest = |f: &mut Flow<'_, 6>| {
+        first_tick(f);
         f.step(
             Event::Tick {
                 now_us: f.now_us() + REFUSED_US,
@@ -174,7 +176,7 @@ fn a_seed_with_no_backup_is_only_backed_up() {
     }
 
     // Signing Keys.
-    for row in 0..3 {
+    for row in 0..4 {
         export_row(&mut f, 2);
         f.step(item(&menu::SIGNING_KEYS, row), &mut Live);
         assert_eq!(f.state(), refused, "Signing Keys row {row}");
@@ -251,6 +253,7 @@ fn a_code_scanned_back_checks_the_backup() {
     let out = f.step(Event::Code(&seedqr()), &mut Live);
     assert_eq!(out.command, Some(Command::CameraOff));
     assert_eq!(out.screen, Screen::CheckFailed { qr: true });
+    first_tick(&mut f);
     f.step(
         Event::Tick {
             now_us: f.now_us() + ERROR_US,
@@ -277,6 +280,7 @@ fn a_code_scanned_back_checks_the_backup() {
     f.touch(answer(dialog::Target::Cancel));
     f.step(Event::Code(&digits_of(&child)), &mut Live);
     assert_eq!(f.state(), State::BackupChecked { by });
+    first_tick(&mut f);
     f.step(
         Event::Tick {
             now_us: f.now_us() + ERROR_US,
@@ -310,6 +314,7 @@ fn a_backup_written_to_the_card_clears_the_mark() {
     f.step(Event::Card(Outcome::NextName(1)), &mut Live);
     press(&mut f, keyboard::Key::Ok);
     f.step(Event::Card(Outcome::Exists(false)), &mut Live);
+    encrypt_yes(&mut f);
     let password = b"Correct-Horse-9";
     type_on(&mut f, password);
     press(&mut f, keyboard::Key::Ok);
@@ -343,4 +348,97 @@ fn a_seed_loaded_has_a_backup() {
     load(&mut f, &digits_of(&child));
     assert_eq!(f.seed_count(), 2, "the same slot");
     assert!(in_use_backed(&f), "loaded: a backup");
+}
+
+/// **The check takes a code only as the home Scan would load it.** One code
+/// may be a SeedQR or the words; frames are read as words only, as the home
+/// Scan reads them. A seed's SeedQR digits sent in frames fail the check,
+/// as the home Scan refuses them, so the check never calls good a copy the
+/// unit would not load. The same words in frames pass both.
+#[test]
+fn a_code_checked_is_one_the_home_scan_loads() {
+    let by = Check::Code {
+        plain: false,
+        compact: false,
+    };
+    let scan_back = |f: &mut Flow<'_, 6>| {
+        export_row(f, 0);
+        f.step(item(&menu::SEED_BACKUP, 1), &mut Live);
+        f.step(item(&menu::QR_EXPORT, 1), &mut Live);
+        f.step(on_choice(0), &mut Live);
+        f.step(back_button(), &mut Live);
+        assert_eq!(f.state(), State::BackupAsk { by });
+        f.touch(answer(dialog::Target::Cancel));
+        assert!(matches!(f.state(), State::BackupScan { .. }));
+    };
+    let words_of = |m: &bip39::Mnemonic| {
+        (0..m.len())
+            .map(|i| m.word(i).unwrap())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+
+    // The check: digits in frames fail, the mark kept; words in frames pass.
+    let mut m = Memory::new();
+    let mut f: Flow<'_, 6> = booted(&mut m, &[]);
+    let child = child_unchecked(&mut f);
+    scan_back(&mut f);
+    let out = f.step(Event::Opaque(&digits_of(&child)), &mut Live);
+    assert_eq!(out.screen, Screen::CheckFailed { qr: true });
+    assert!(!in_use_backed(&f), "digits in frames are no backup");
+    first_tick(&mut f);
+    f.step(
+        Event::Tick {
+            now_us: f.now_us() + ERROR_US,
+        },
+        &mut Live,
+    );
+    assert_eq!(f.state(), State::BackupAsk { by });
+    f.touch(answer(dialog::Target::Cancel));
+    let out = f.step(Event::Opaque(words_of(&child).as_bytes()), &mut Live);
+    assert_eq!(out.screen, Screen::BackupChecked);
+    assert!(in_use_backed(&f), "its words in frames");
+
+    // The home Scan, on the same two.
+    let mut m = Memory::new();
+    let mut f: Flow<'_, 6> = booted(&mut m, &[]);
+    f.step(scan(), &mut Live);
+    f.step(Event::Opaque(&digits_of(&child)), &mut Live);
+    assert_eq!(f.state(), State::Refused(Refusal::PlainText));
+    let mut m = Memory::new();
+    let mut f: Flow<'_, 6> = booted(&mut m, &[]);
+    f.step(scan(), &mut Live);
+    f.step(Event::Opaque(words_of(&child).as_bytes()), &mut Live);
+    assert_eq!(f.state(), State::Loading);
+}
+
+/// **A compact SeedQR loads whatever its first bytes spell.** A compact
+/// SeedQR is the seed's 16 or 32 bytes, and a seed whose bytes begin with
+/// the letters `kpub` was refused by the home Scan as a broken kpub while
+/// Backup Check took it. A kpub is never 16 or 32 bytes, so such a code is
+/// read as a SeedQR: the home Scan loads it, as Backup Check checks it.
+#[test]
+fn a_compact_seedqr_spelling_kpub_loads() {
+    // Scanned from home, loaded, and its fingerprint read.
+    fn loaded(code: &[u8]) -> [u8; 4] {
+        let mut m = Memory::new();
+        let mut f: Flow<'_, 6> = booted(&mut m, &[]);
+        f.step(scan(), &mut Live);
+        f.step(Event::Code(code), &mut Live);
+        assert_eq!(f.state(), State::Loading, "{} bytes", code.len());
+        f.touch(answer(dialog::Target::Accept));
+        f.step(no_passphrase(), &mut Live);
+        opened(&mut f);
+        f.fingerprint().expect("loaded")
+    }
+    for len in [16usize, 32] {
+        let mut entropy = vec![0x5Au8; len];
+        entropy[..4].copy_from_slice(b"kpub");
+        let m = bip39::from_entropy(&entropy).unwrap();
+        let words = (0..m.len())
+            .map(|i| m.word(i).unwrap())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert_eq!(loaded(&entropy), loaded(words.as_bytes()), "{len} bytes");
+    }
 }

@@ -317,6 +317,21 @@ fn a_descriptor_is_read_from_a_text_file() {
         out[..n].to_vec()
     };
     let long = [b'x'; 65];
+    // A seed's backup, for a delete to be begun on.
+    let backup = {
+        use kassigner_crypto::backup::{seal_slot, FILE_MAX};
+        let mut out = [0u8; FILE_MAX];
+        let n = seal_slot(
+            &Slot::mnemonic(mnemonic(), b"").unwrap(),
+            b"Correct-Horse-9",
+            &[1; 16],
+            &[2; 12],
+            kassigner_crypto::container::SealKdf::Pbkdf2Sha256,
+            &mut out,
+        )
+        .unwrap();
+        out[..n].to_vec()
+    };
     let mut sd = card_with(&[
         (b"ROCKY   JPG", COLOR),
         (
@@ -327,9 +342,34 @@ fn a_descriptor_is_read_from_a_text_file() {
         (b"UTF8    TXT", "caf\u{e9} au lait".as_bytes()),
         (b"SEALED  TXT", &sealed),
         (b"EMPTY   TXT", b"\n\n"),
+        (b"SD0001  KAS", &backup),
     ]);
     let mut m = Memory::new();
     let mut f: Flow<'_, 6> = seeded(&mut m);
+
+    // A delete begun and backed out of at its password, before any of it:
+    // the reads below are no deletes, and fail as reads.
+    {
+        use kassigner_fw::ui::backup::{self, pick_zone, Pick};
+        f.step(card(2), &mut Live);
+        f.step(item(&menu::TOOLS, 1), &mut Live);
+        f.step(
+            tap_in(backup::zone(SCALE, backup::Target::Import).unwrap()),
+            &mut Live,
+        );
+        f.step(item(&menu::IMPORT, 0), &mut Live);
+        f.step(item(&menu::IMPORT_SD, 0), &mut Live);
+        run_job(&mut f, &mut sd, Job::List);
+        f.step(
+            tap_in(pick_zone(SCALE, 1, 0, Pick::Trash(0)).unwrap()),
+            &mut Live,
+        );
+        assert_eq!(f.state(), State::RestorePassword { page: 0 });
+        f.step(back_button(), &mut Live);
+        assert_eq!(f.state(), State::RestoreList { page: 0 });
+        f.step(home_button(), &mut Live);
+        assert_eq!(f.state(), State::Home);
+    }
     to_source(&mut f, &mut sd, 0);
 
     let out = caption_file(&mut f, &mut sd, b"CAPTION TXT");
@@ -369,6 +409,7 @@ fn a_descriptor_is_read_from_a_text_file() {
         );
         assert_eq!(f.card_said().failed, sd_card::DESCRIPTOR_LOAD_FAILED);
         // A minute on, inside the idle wipe's four.
+        first_tick(&mut f);
         f.step(
             Event::Tick {
                 now_us: 60_000_000 * (k as u64 + 1),
@@ -511,6 +552,7 @@ fn a_card_with_no_photos_says_so() {
         f.card_said().empty,
         ("No photos found", "No .JPG files on the card")
     );
+    first_tick(&mut f);
     f.step(Event::Tick { now_us: 60_000_000 }, &mut Live);
     assert_eq!(f.state(), State::StegoCarrier);
 }
@@ -740,6 +782,7 @@ fn a_photo_the_carrier_cannot_take_is_refused_by_name() {
         let out = hide_backup(&mut f, &mut sd);
         assert_eq!(out.screen, Screen::Refused(Refusal::Stego(why)), "{why:?}");
         assert_eq!(on_card(&mut sd, b"ROCKY   JPG"), file, "nothing written");
+        first_tick(&mut f);
         f.step(Event::Tick { now_us: 30_000_000 }, &mut Live);
         assert_eq!(f.state(), State::StegoCarrier, "{why:?}");
         assert_eq!((f.descriptor(), f.hint()), ("", ""));
@@ -880,6 +923,7 @@ fn opening_over<const N: usize>(f: &mut Flow<'_, N>) -> kassigner_fw::flow::Outp
 
 /// A refusal's time over: where it rests.
 fn refusal_over<const N: usize>(f: &mut Flow<'_, N>) -> State {
+    first_tick(f);
     let now = f.now_us() + 10_000_000;
     f.step(Event::Tick { now_us: now }, &mut Live);
     f.state()
@@ -1236,6 +1280,7 @@ the summer we drove south to see";
             outcome: Outcome::Failed(card::Error::Backup("Line over 128 characters"))
         }
     );
+    first_tick(&mut f);
     let now = f.now_us() + 60_000_000;
     f.step(Event::Tick { now_us: now }, &mut Live);
 
@@ -1679,4 +1724,70 @@ fn other_opens_the_photos_other_backup() {
     f.step(no_passphrase(), &mut Live);
     opened(&mut f);
     assert_eq!(f.fingerprint(), Some(wallet().fingerprint()));
+}
+
+/// **A card that fails halfway through a read leaves nothing of the file.**
+/// A file is read block by block straight into its buffer, and a failed
+/// read says no length: the photo's buffer and, for a caption, the
+/// request's are wiped whole.
+#[test]
+fn a_read_that_fails_halfway_leaves_nothing() {
+    use kassigner_fw::ui::backup::{pick_zone_in, Pick};
+    const COLOR: &[u8] =
+        include_bytes!("../../../../crates/kassigner-jpeg/tests/fixtures/color_rst.jpg");
+    let mut caption = b"Rocky at the beach\n".to_vec();
+    while caption.len() < 3 * kassigner_fat32::block::BLOCK_SIZE {
+        caption.extend_from_slice(b"and a second line, not read\n");
+    }
+    assert!(COLOR.len() > 2 * kassigner_fat32::block::BLOCK_SIZE);
+
+    // The photo.
+    let mut sd = card_with(&[(b"ROCKY   JPG", COLOR)]);
+    let mut m = Memory::new();
+    let mut f: Flow<'_, 6> = seeded(&mut m);
+    to_stego(&mut f);
+    f.step(carrier(0), &mut Live);
+    let outcome = card::run(
+        Job::ListPhotos,
+        Kind::SdV2High,
+        &mut sd,
+        &mut f.card_request(),
+    );
+    f.step(Event::Card(outcome), &mut Live);
+    let out = f.step(
+        tap_in(pick_zone_in(SCALE, 1, 0, false, Pick::Row(0)).unwrap()),
+        &mut Live,
+    );
+    assert_eq!(out.command, Some(Command::Card(Job::Read)));
+    read_failing_at_the_end(&mut f, &mut sd);
+    drop(f);
+    assert!(m.photo.iter().all(|&b| b == 0), "nothing of the photo");
+
+    // A caption, after a photo read whole.
+    let mut sd = card_with(&[(b"ROCKY   JPG", COLOR), (b"CAPTION TXT", &caption)]);
+    let mut m = Memory::new();
+    let mut f: Flow<'_, 6> = seeded(&mut m);
+    to_source(&mut f, &mut sd, 0);
+    f.step(item(&menu::DESCRIPTOR_SOURCE, 1), &mut Live);
+    let outcome = card::run(
+        Job::ListText,
+        Kind::SdV2High,
+        &mut sd,
+        &mut f.card_request(),
+    );
+    f.step(Event::Card(outcome), &mut Live);
+    let n = f.backups().len();
+    let i = f
+        .backups()
+        .iter()
+        .position(|b| b == b"CAPTION TXT")
+        .expect("listed");
+    let out = f.step(
+        tap_in(pick_zone_in(SCALE, n, 0, false, Pick::Row(i)).unwrap()),
+        &mut Live,
+    );
+    assert_eq!(out.command, Some(Command::Card(Job::Read)));
+    read_failing_at_the_end(&mut f, &mut sd);
+    drop(f);
+    assert!(m.request.iter().all(|&b| b == 0), "nothing of the caption");
 }

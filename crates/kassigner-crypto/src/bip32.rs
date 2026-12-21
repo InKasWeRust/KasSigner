@@ -75,15 +75,19 @@ impl From<PublicError> for Bip32Error {
     }
 }
 
-/// The network prefix of an extended private key's text form.
+/// The prefix of an extended private key's text form: a network's, or
+/// BIP32's own.
 ///
-/// Upstream: `wallet/bip32/src/prefix.rs`, `KPRV` and `KTRV`.
+/// Upstream: `wallet/bip32/src/prefix.rs`, `KPRV`, `KTRV` and `XPRV`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PrivatePrefix {
     /// Mainnet: `kprv`.
     Kprv,
     /// Testnet: `ktrv`.
     Ktrv,
+    /// BIP32's own, Bitcoin mainnet's bytes: `xprv`. The same key as under
+    /// `kprv`, for a tool that reads only this form.
+    Xprv,
 }
 
 impl PrivatePrefix {
@@ -91,6 +95,7 @@ impl PrivatePrefix {
         match self {
             PrivatePrefix::Kprv => 0x038f_2ef4,
             PrivatePrefix::Ktrv => 0x0390_9e07,
+            PrivatePrefix::Xprv => 0x0488_ade4,
         }
     }
 
@@ -98,6 +103,7 @@ impl PrivatePrefix {
         match v {
             0x038f_2ef4 => Some(PrivatePrefix::Kprv),
             0x0390_9e07 => Some(PrivatePrefix::Ktrv),
+            0x0488_ade4 => Some(PrivatePrefix::Xprv),
             _ => None,
         }
     }
@@ -133,10 +139,22 @@ impl core::fmt::Debug for ExtendedPrivateKey {
     }
 }
 
-impl Drop for ExtendedPrivateKey {
-    fn drop(&mut self) {
+/// Every field, where the key stands: its place in the tree and its
+/// parent's fingerprint name the wallet too, and were left behind a key
+/// that only cleared its secrets.
+impl Zeroize for ExtendedPrivateKey {
+    fn zeroize(&mut self) {
         self.private_key.zeroize();
         self.chain_code.zeroize();
+        self.depth.zeroize();
+        self.parent_fingerprint.zeroize();
+        self.child_number.zeroize();
+    }
+}
+
+impl Drop for ExtendedPrivateKey {
+    fn drop(&mut self) {
+        self.zeroize();
     }
 }
 

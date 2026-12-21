@@ -196,7 +196,7 @@ pub struct ServerInfo {
     /// Upstream's rule: a client refuses a node that reports other than 1.
     pub rpc_api_version: u16,
     pub rpc_api_revision: u16,
-    /// The node's version, such as `2.1.0`.
+    /// The node's version, such as `2.3.0`.
     pub server_version: String,
     /// The network it follows, as it names itself, such as `mainnet` or
     /// `testnet-10`. An app refuses any but `mainnet`.

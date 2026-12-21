@@ -563,3 +563,101 @@ fn every_code_has_three_and_a_half_modules_of_white_around_it() {
         }
     }
 }
+
+/// A panel that refuses its next `refuse` writes, and remembers the light
+/// it was last set to, if its light can be set at all.
+struct Faulty {
+    panel: Panel,
+    refuse: u32,
+    light: Option<Backlight>,
+    light_stuck: bool,
+}
+
+impl Display for Faulty {
+    fn size(&self) -> Size {
+        self.panel.size()
+    }
+
+    fn blit(&mut self, rect: Rect, pixels: &[u16]) -> Result<(), Error> {
+        if self.refuse > 0 {
+            self.refuse -= 1;
+            return Err(Error::Io);
+        }
+        self.panel.blit(rect, pixels)
+    }
+
+    fn fill(&mut self, rect: Rect, color: u16) -> Result<(), Error> {
+        if self.refuse > 0 {
+            self.refuse -= 1;
+            return Err(Error::Io);
+        }
+        self.panel.fill(rect, color)
+    }
+
+    fn set_backlight(&mut self, level: Backlight) -> Result<(), Error> {
+        if self.light_stuck {
+            return Err(Error::Io);
+        }
+        self.light = Some(level);
+        Ok(())
+    }
+}
+
+/// **Nothing is left lit under a screen the panel refused.** A screen the
+/// panel refuses is painted again, whole; refused twice, the backlight goes
+/// out, and a backlight that will not go out is said, so it is tried again.
+/// A screen the panel takes is painted once and the light left alone.
+#[test]
+fn a_screen_the_panel_refuses_goes_dark() {
+    use kassigner_fw::ui::band::{cover, render, Painted};
+
+    let whole = Rect::new(0, 0, 320, 240);
+    // One screen: a band at a time, all in one colour; how often it was
+    // asked for, and whether each time whole.
+    let screen = |lcd: &mut dyn Display, asked: &mut Vec<bool>, fresh: bool| {
+        asked.push(fresh);
+        let mut band = [0u16; 320 * 8];
+        let _ = render(lcd, whole, 0x0000, &mut band, |b| {
+            b.fill(0, 0, 320, 240, 0xFFFF);
+        });
+    };
+    let run = |refuse: u32, light_stuck: bool| {
+        let mut lcd = Faulty {
+            panel: Panel::new(320, 240),
+            refuse,
+            light: None,
+            light_stuck,
+        };
+        let mut asked = Vec::new();
+        let ((), painted) = cover(&mut lcd, false, |l, fresh| screen(l, &mut asked, fresh));
+        (painted, asked, lcd)
+    };
+
+    // The panel takes it: painted once, as asked, the light untouched.
+    let (painted, asked, lcd) = run(0, false);
+    assert_eq!(painted, Painted::Whole);
+    assert_eq!(asked, [false]);
+    assert_eq!(lcd.light, None);
+    assert_eq!(lcd.panel.at(319, 239), 0xFFFF, "the screen is on the panel");
+
+    // Refused once: painted again, whole, and all of it is there.
+    let (painted, asked, lcd) = run(1, false);
+    assert_eq!(painted, Painted::Whole);
+    assert_eq!(asked, [false, true]);
+    assert_eq!(lcd.light, None);
+    assert_eq!(lcd.panel.at(0, 0), 0xFFFF);
+    assert_eq!(lcd.panel.at(319, 239), 0xFFFF);
+
+    // Refused both times: the backlight goes out, the old picture kept.
+    let (painted, asked, lcd) = run(u32::MAX, false);
+    assert_eq!(painted, Painted::Dark);
+    assert_eq!(asked, [false, true]);
+    assert_eq!(lcd.light, Some(Backlight::Off));
+    assert_eq!(lcd.panel.at(0, 0), 0x1234, "what was there is still there");
+
+    // Refused both times and the backlight will not go out: said as lit.
+    let (painted, asked, lcd) = run(u32::MAX, true);
+    assert_eq!(painted, Painted::Lit);
+    assert_eq!(asked, [false, true]);
+    assert_eq!(lcd.light, None);
+}

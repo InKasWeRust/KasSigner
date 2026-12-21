@@ -20,7 +20,7 @@
 //! Drawing calls take panel coordinates and clip to the band: a screen is
 //! one function that draws everything, and [`render`] calls it once per band.
 
-use kassigner_hal::display::{Display, Error, Rect};
+use kassigner_hal::display::{Backlight, Display, Error, Rect, Size};
 
 use super::color::blend;
 use super::font::Font;
@@ -528,4 +528,84 @@ fn mix(a: u16, b: u16, t: i32) -> u16 {
         (((ca * (256 - t) + cb * t + 128) >> 8) as u16 & mask) << shift
     };
     channel(11, 0x1F) | channel(5, 0x3F) | channel(0, 0x1F)
+}
+
+/// A panel that notes whether it refused anything sent to it. A screen is
+/// painted by many calls whose results the painting code does not carry
+/// back; this is how [`cover`] learns that one of them failed.
+pub struct Watched<'a, D: ?Sized> {
+    lcd: &'a mut D,
+    failed: bool,
+}
+
+impl<D: Display + ?Sized> Display for Watched<'_, D> {
+    fn size(&self) -> Size {
+        self.lcd.size()
+    }
+
+    fn blit(&mut self, rect: Rect, pixels: &[u16]) -> Result<(), Error> {
+        let r = self.lcd.blit(rect, pixels);
+        self.failed |= r.is_err();
+        r
+    }
+
+    fn fill(&mut self, rect: Rect, color: u16) -> Result<(), Error> {
+        let r = self.lcd.fill(rect, color);
+        self.failed |= r.is_err();
+        r
+    }
+
+    fn set_backlight(&mut self, level: Backlight) -> Result<(), Error> {
+        self.lcd.set_backlight(level)
+    }
+}
+
+/// How a screen went onto the panel ([`cover`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Painted {
+    /// The panel took every part of it.
+    Whole,
+    /// The panel refused it twice and the backlight was put out, so what
+    /// it was to replace is not left lit.
+    Dark,
+    /// The panel refused it twice and the backlight would not go out
+    /// either: what it was to replace may still be lit. To be tried again.
+    Lit,
+}
+
+/// Paint a screen over the one showing, and never leave lit what the new
+/// screen was meant to replace.
+///
+/// `paint` draws the screen to the panel it is given, whole when told
+/// `true`. If the panel refuses any of it, it is painted once more, whole;
+/// refused again, the backlight is put out. The panel keeps the old
+/// picture, but unlit it cannot be read, where it would otherwise stay on
+/// show for as long as the unit is powered: a seed's code after the idle
+/// wipe, say, with nobody there. This holds for every screen, not only
+/// those that show a secret: a viewfinder may have a SeedQR in view, and
+/// a rule with no list of screens has none to fall out of step with.
+///
+/// Returns what the last `paint` returned, and how it went.
+pub fn cover<D, R>(
+    lcd: &mut D,
+    whole: bool,
+    mut paint: impl FnMut(&mut Watched<'_, D>, bool) -> R,
+) -> (R, Painted)
+where
+    D: Display + ?Sized,
+{
+    let mut watched = Watched { lcd, failed: false };
+    let first = paint(&mut watched, whole);
+    if !watched.failed {
+        return (first, Painted::Whole);
+    }
+    watched.failed = false;
+    let again = paint(&mut watched, true);
+    if !watched.failed {
+        return (again, Painted::Whole);
+    }
+    match watched.lcd.set_backlight(Backlight::Off) {
+        Ok(()) => (again, Painted::Dark),
+        Err(_) => (again, Painted::Lit),
+    }
 }

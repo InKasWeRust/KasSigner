@@ -42,7 +42,7 @@ pub const ADC_RESET_PULSE_US: u32 = 20;
 pub const REGI2C_RESET_US: u32 = 1;
 /// SAR ADC: first conversions after enable.
 pub const ADC_WARMUP_US: u32 = 1_000;
-/// Gap between successive `rng_data` reads.
+/// Gap between successive reads of the noise source (`entropy::read`).
 ///
 /// ESP-IDF's `esp_random` waits at least 14 µs per byte from this chip's
 /// generator, the rate its `hw_random.c` says the P4 was tested at ("around
@@ -50,8 +50,8 @@ pub const ADC_WARMUP_US: u32 = 1_000;
 /// the ADC's trigger interval (100 cycles of 40 MHz), so no two reads share
 /// a conversion.
 ///
-/// The SP 800-90B figure and the health-test cutoffs hold only for the gap
-/// the `p4_entropy` capture measured them at: re-assess if this changes.
+/// Every SP 800-90B figure (rev 1.3, v3.2 both registers) and the health
+/// cutoffs hold only for the gap the captures used: re-assess if it changes.
 pub const RNG_READ_GAP_US: u32 = 56;
 
 /// Wait `us` microseconds. Thin wrapper so call sites read as intent.

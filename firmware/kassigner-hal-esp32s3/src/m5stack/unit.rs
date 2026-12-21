@@ -238,14 +238,16 @@ static mut APP_CORE_STACK: Stack<CORE1_STACK_BYTES> = Stack::new();
 /// image, payload and scratch, which a decode cut short leaves holding a
 /// code's picture and bytes; the panel's transfer buffer; the camera,
 /// stopped, its two buffers zeroed (mid-scan they hold the last frames) and
-/// the PSRAM one written back; and the backlight, off, since the panel keeps
-/// the last screen, a SeedQR maybe, and would show it until power-off if
-/// lit.
+/// the PSRAM one written back; and the panel's picture, taken off show two
+/// ways, since the panel keeps the last screen, a SeedQR maybe, and would
+/// show it until the reset if lit: the panel told to stop showing it
+/// ([`super::sdspi::panel_display_off`], which waits on nothing), then the
+/// backlight, off.
 ///
 /// The backlight is the PMU's DLDO1 rail, written over I2C0 taken afresh,
 /// since the unit's driver may be mid-transfer; [`Recovering`] frees a
 /// device holding SDA first. It runs last, as the one step that waits on
-/// another chip; if it fails the panel stays lit.
+/// another chip; if it fails the panel stays lit, on the blank page.
 pub fn quiesce() {
     decode_core::clear_for_panic();
     // SAFETY: this module's static, `SPI_BUFFER_BYTES` long; the display
@@ -258,6 +260,7 @@ pub fn quiesce() {
         );
     }
     super::dvp::clear_for_panic();
+    super::sdspi::panel_display_off();
     // SAFETY: I2C0 and its two pins, taken again for one write; the unit is
     // halting, so its driver over them never runs again.
     let (i2c0, sda, scl) = unsafe {
@@ -398,9 +401,12 @@ pub fn bring_up(
         panel::SIZE,
     );
     // Black before any light: a reset clears neither the panel's memory nor
-    // its picture, so the backlight comes on only once it is cleared.
-    let _ = lcd.clear(0x0000);
-    let _ = lcd.set_backlight(Backlight::Level(DEFAULT_BRIGHTNESS));
+    // its picture, so the backlight comes on only once it is cleared. A
+    // refused clear leaves it off: the first screen the panel takes whole
+    // lights it.
+    if lcd.clear(0x0000).is_ok() {
+        let _ = lcd.set_backlight(Backlight::Level(DEFAULT_BRIGHTNESS));
+    }
 
     // ── The generator ───────────────────────────────────────────────────
     let mut raw = Rng::new();

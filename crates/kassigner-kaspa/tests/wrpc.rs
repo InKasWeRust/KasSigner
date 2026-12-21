@@ -8,10 +8,10 @@
 //! wRPC conformance: `kassigner_kaspa::wrpc` against a node's own code.
 //!
 //! Every request written here is read back by a node's code (workflow-rpc
-//! 0.18.0's framing and the request types at the pinned rev) as the request
+//! 0.19.0's framing and the request types at the pinned rev) as the request
 //! upstream builds, and a Borsh request is byte for byte upstream's client's.
 //! Every reply read here is written as a node writes it, which is checked
-//! against a live kaspad 2.1.0 (`a_live_kaspad_frames_as_these_tests_do`).
+//! against a live kaspad 2.3.0 (`a_live_kaspad_frames_as_these_tests_do`).
 //! Host-only, like `upstream.rs`.
 //!
 //! `the_node_vectors_are_current` writes what these checks prove into
@@ -532,8 +532,8 @@ fn both<'a>(borsh: &'a [u8], json: &'a [u8]) -> [Message<'a>; 2] {
 fn server_info(network: UpNetworkId) -> GetServerInfoResponse {
     GetServerInfoResponse {
         rpc_api_version: 1,
-        rpc_api_revision: 0,
-        server_version: "2.1.0".into(),
+        rpc_api_revision: 1,
+        server_version: "2.3.0".into(),
         network_id: network,
         has_utxo_index: true,
         is_synced: false,
@@ -584,8 +584,8 @@ fn the_server_info_reply_reads_as_written() {
             );
             let info = m.server_info().unwrap();
             assert_eq!(info.rpc_api_version, RPC_API_VERSION);
-            assert_eq!(info.rpc_api_revision, 0);
-            assert_eq!(info.server_version.to_string(), "2.1.0");
+            assert_eq!(info.rpc_api_revision, 1);
+            assert_eq!(info.server_version.to_string(), "2.3.0");
             assert_eq!(info.network, want);
             assert_eq!(info.network.to_string(), network.to_string());
             assert!(info.has_utxo_index && !info.is_synced);
@@ -1034,8 +1034,8 @@ fn a_live_kaspad_frames_as_these_tests_do() {
         &read("single.submit.error.borsh"),
         Call::SubmitTransaction,
     );
-    // The id it was sent, kept with its answer: an earlier single-signature
-    // vector's, before its fee changed.
+    // The id it was sent, kept with its answer: the single-signature
+    // vector's, as `single.submit.id` has it.
     let id = String::from_utf8(read("single.submit.id")).unwrap();
     let refusal = format!(
         "Rejected transaction {id}: transaction {id} is an orphan where orphan is disallowed"
@@ -1061,7 +1061,7 @@ fn a_live_kaspad_frames_as_these_tests_do() {
         let info = wrpc::read(&info, encoding).unwrap().server_info().unwrap();
         assert_eq!(
             (info.server_version.to_string(), info.network.to_string()),
-            ("2.1.0".to_string(), "mainnet".to_string())
+            ("2.3.0".to_string(), "mainnet".to_string())
         );
         assert!(info.has_utxo_index);
         let fees = message("fee_estimate.reply");

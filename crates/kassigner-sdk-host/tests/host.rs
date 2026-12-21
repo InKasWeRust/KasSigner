@@ -1526,7 +1526,7 @@ fn a_request_over_the_block_storage_limit_is_refused() {
 
     // A sweep of the same coin at a rate that eats most of it: the one output
     // left is small enough that its storage mass is over the limit, and a
-    // sweep is priced on compute alone, so nothing caught it before.
+    // sweep is priced on the relay mass alone, so nothing caught it before.
     let mut sweep = RequestBuilder::new();
     sweep
         .spend_kcc3(&k, &coin(2, 25_000_000), None, None)

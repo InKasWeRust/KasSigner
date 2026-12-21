@@ -42,13 +42,13 @@ sha2 = { version = "0.11", default-features = false, features = ["zeroize"] }
 # `kassigner-kaspa`'s, which gives their reasons, so `Cargo.lock` gains no
 # package.
 #
-# rusty-kaspa at the commit tag `v2.1.0` points at: a card's spends run
+# rusty-kaspa at the commit tag `v2.3.0` points at: a card's spends run
 # through its script engine, signed by the library upstream signs with.
-kaspa-consensus-core = { git = "https://github.com/kaspanet/rusty-kaspa", rev = "01b532e8b553523216471682649693af92f0fd16" }
-kaspa-addresses = { git = "https://github.com/kaspanet/rusty-kaspa", rev = "01b532e8b553523216471682649693af92f0fd16" }
-kaspa-txscript = { git = "https://github.com/kaspanet/rusty-kaspa", rev = "01b532e8b553523216471682649693af92f0fd16" }
+kaspa-consensus-core = { git = "https://github.com/kaspanet/rusty-kaspa", rev = "2607c4629fe3eddad4e957247c6955358fc96e04" }
+kaspa-addresses = { git = "https://github.com/kaspanet/rusty-kaspa", rev = "2607c4629fe3eddad4e957247c6955358fc96e04" }
+kaspa-txscript = { git = "https://github.com/kaspanet/rusty-kaspa", rev = "2607c4629fe3eddad4e957247c6955358fc96e04" }
 secp256k1 = { version = "0.29.0", features = ["global-context", "rand-std"] }
-# SilverScript 1.0.1 and its ABI crate: each card's source in `sil/`
+# SilverScript 1.0.3 and its ABI crate: each card's source in `sil/`
 # compiles to the bytes in `src/card/`.
-silverscript-lang = "=1.0.1"
-silverscript-abi = "=1.0.1"
+silverscript-lang = "=1.0.3"
+silverscript-abi = "=1.0.3"

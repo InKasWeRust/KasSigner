@@ -166,6 +166,40 @@ pub fn verification(
     }
 }
 
+// ── The stateless screen ────────────────────────────────────────────────────
+
+/// A memory card with a caution sign on its corner, 90 pixels square.
+static SD_CAUTION: Image = Image::new(
+    90,
+    90,
+    include_bytes!("../../assets/images/sd_caution_90.raw"),
+);
+
+/// The title of the screen after the verification screen.
+pub const STATELESS: &str = "STATELESS BY DESIGN";
+
+/// Its three lines.
+pub const STATELESS_LINES: [&str; 3] = [
+    "Nothing is saved on this unit.",
+    "SD cards: only for backups,",
+    "only ones you trust.",
+];
+
+/// The screen after the verification screen, before Home, at every start:
+/// what the unit keeps, which is nothing, and what that asks of an SD card.
+/// On the two S3 boards the card's socket shares the display's wires, and
+/// no software stops a card built to listen on them; the unit can only say
+/// which cards to put in.
+pub fn stateless(band: &mut Band<'_>, scale: Scale, kit: &Kit) {
+    place(band, scale, &SD_CAUTION, scale.zone(115, 10, 90, 90));
+    let mid = scale.x(160);
+    band.text_centered(kit.title, mid, scale.y(135), TEAL, STATELESS);
+    let [first, second, third] = STATELESS_LINES;
+    band.text_centered(kit.body, mid, scale.y(167), TEXT, first);
+    band.text_centered(kit.body, mid, scale.y(193), TEXT_DIM, second);
+    band.text_centered(kit.body, mid, scale.y(213), TEXT_DIM, third);
+}
+
 /// The hash line when the board could not read its image.
 pub const HASH_UNREAD: &str = "Hash: not read";
 

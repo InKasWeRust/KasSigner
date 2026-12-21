@@ -16,7 +16,7 @@
 //! (`kaspanet/kccs` pull request 37): keys behind a script hash,
 //! `<P> OP_CHECKSIG`, off the chain until they spend, with accounts as
 //! BIP44's under the same coin type on every network. A wallet convention,
-//! not consensus; rusty-kaspa 2.1.0's wallet does not derive it yet.
+//! not consensus; rusty-kaspa 2.3.0's wallet does not derive it yet.
 //!
 //! The paths are Kaspa's, so they live here: a wrong number gives another
 //! address. The key-holding crate and every public-key integrator derive

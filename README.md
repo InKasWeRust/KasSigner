@@ -94,8 +94,9 @@ register and nothing to buy from us.
 **Cold and stateless.** The unit's radios stay off from boot: data moves only
 as QR codes on a screen or files on an SD card. Nothing is ever written to its
 flash: you load your seed when you need it, from a SeedQR, your words, an
-encrypted card backup or a photo, and power-off erases it. A unit at rest
-holds nothing to steal.
+encrypted card backup or a photo, and power-off erases it. Use SD cards only
+for backups, and only ones you trust; the unit says so at every start. A unit
+at rest holds nothing to steal.
 
 **Open, so you can check it.** Every line is open source, and the firmware is
 100% Rust on bare metal, with no operating system underneath. The release
@@ -124,13 +125,14 @@ and signs mainnet only.
 | --- | --- | --- | --- |
 | M5Stack CoreS3 | 320×240 | Battery | Built in |
 | Waveshare ESP32-S3-Touch-LCD-2 | 320×240 | USB | An OV5640 module you add, fixed focus or autofocus |
-| Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5, chip revision 1.3 only | 480×320 | Battery | Built in |
+| Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5, chip revision 1.3 or 3.2 | 480×320 | Battery | Built in |
 
 ESP32 chips, made by Espressif, run millions of everyday devices. These three
 boards add a touch screen, an SD card slot and a camera, which is all a signer
 needs. One firmware runs on all of them, so units of different kinds sign
-together, multisig included. A P4 board with a v3.x chip is not supported yet:
-the firmware stops at boot on it.
+together, multisig included. The P4 board runs it on two chip revisions,
+1.3 and 3.2, and each has its own release image:
+[docs/INSTALL.md](docs/INSTALL.md) says how to tell them apart.
 
 ## Where it comes from
 
@@ -141,6 +143,7 @@ followed through v1.0.7.
 
 v1.1.0 is a fresh start: all new code, built as fifteen Rust crates, a third
 board on the ESP32-P4, and an SDK so any Kaspa wallet can work with a unit.
+v1.1.3 adds the P4's newer chip, revision 3.2.
 
 ## Find your way
 

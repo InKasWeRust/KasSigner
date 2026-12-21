@@ -40,7 +40,8 @@ pub use table::*;
 
 /// Why a filesystem operation failed: `Device`, the card failed and the
 /// filesystem may be fine; `Format`, the bytes on the card do not describe a
-/// filesystem this can use, and retrying will not help.
+/// filesystem this can use, and retrying will not help; `ReadBack`, the card
+/// took a write and gave other bytes back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fat32Error {
     /// The block device failed underneath.
@@ -48,6 +49,9 @@ pub enum Fat32Error {
     /// The card does not hold a filesystem this can use; the message says
     /// what was wrong.
     Format(&'static str),
+    /// Data written over a file read back as other bytes (a worn or
+    /// counterfeit card). The file it was to replace is as it was.
+    ReadBack,
 }
 
 impl From<block::Error> for Fat32Error {

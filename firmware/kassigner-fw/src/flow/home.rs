@@ -56,7 +56,7 @@ impl<'b, const N: usize> Flow<'b, N> {
             image_read,
         };
         self.state = if checks_ok {
-            self.since_us = self.now_us;
+            self.start_timed();
             State::Verified(self.check)
         } else {
             State::Halted(Halt::SelfTest)
@@ -111,8 +111,9 @@ impl<'b, const N: usize> Flow<'b, N> {
                     .is_some_and(|t| now_us.saturating_sub(t) >= WIPE_HOLD_US) =>
             {
                 self.wipe_everything();
-                self.since_us = now_us;
+                self.start_timed();
                 self.state = State::Wiped;
+                self.wiped = Some(true);
                 return None;
             }
             _ => {}
@@ -159,12 +160,26 @@ impl<'b, const N: usize> Flow<'b, N> {
             || self.raw_key.is_some()
     }
 
-    /// Whether anything the idle wipe takes is held: a seed, or anything
-    /// typed or rolled towards a seed or key, even with no seed loaded.
-    /// Public for the P4's binary, whose reset button cuts the power while
-    /// this holds.
+    /// Whether a scan holds frames of a transmission not yet whole. What
+    /// they carry is not known until the last arrives, and another unit
+    /// shows a seed's words in frames: read in part and left, they are part
+    /// of a seed. Only while the scanner is up; the frames go with the
+    /// camera.
+    fn scan_in_progress(&self) -> bool {
+        self.progress.0 > 0
+            && matches!(
+                self.state,
+                State::Scanning | State::MessageScan | State::BackupScan { .. }
+            )
+    }
+
+    /// Whether anything the idle wipe takes is held: a seed, anything typed
+    /// or rolled towards a seed or key, or a scan's frames read in part,
+    /// even with no seed loaded. Public for the P4's binary, whose reset
+    /// button cuts the power while this holds.
     pub fn holds_secret(&self) -> bool {
         self.holds_seed()
+            || self.scan_in_progress()
             || !self.typed.is_empty()
             || !self.first.is_empty()
             || self.word_filled > 0
@@ -172,6 +187,23 @@ impl<'b, const N: usize> Flow<'b, N> {
             // A descriptor or a hint: Stego Import holds them with no seed.
             || !self.desc.is_empty()
             || self.hint_len > 0
+    }
+
+    /// Clear a BIP85 child's index and the keypad's digits, which are
+    /// secrets too: on the full wipe, and when the last seed is deleted
+    /// (the idle wipe runs only while [`Flow::holds_secret`]).
+    pub(super) fn forget_index(&mut self) {
+        self.bip85_index = 0;
+        self.key_account = 0;
+        self.addr_index = 0;
+        wipe::wipe(&mut self.pad);
+        self.pad_len = 0;
+    }
+
+    /// Whether a BIP85 child's index or any keypad digit is still held, for
+    /// the tests: never part of a [`Screen`].
+    pub fn keeps_index(&self) -> bool {
+        self.bip85_index != 0 || self.pad_len != 0 || self.pad.iter().any(|&b| b != 0)
     }
 
     /// Whether a job runs across ticks; the idle wipe lets it finish.
@@ -189,7 +221,7 @@ impl<'b, const N: usize> Flow<'b, N> {
                 | State::CardBusy(_)
                 | State::Searching { .. }
                 | State::SavingsSearching { .. }
-                | State::KprvDeriving
+                | State::KprvDeriving { .. }
                 | State::KeyDeriving
                 | State::GroupDeriving
                 | State::Bip85Deriving
@@ -210,11 +242,15 @@ impl<'b, const N: usize> Flow<'b, N> {
         self.made_later = false;
         self.checks.clear();
         self.drop_request();
-        self.keys = None;
-        self.opening.zeroize();
+        self.drop_keys();
+        // Each is cleared where it stands as it drops. None was moved out
+        // and left behind an empty tag: `Flow::take_pending` and its like.
         self.pending = None;
         self.collector = None;
         self.raw_key = None;
+        // A scan's count of frames: the frames go with the camera.
+        self.progress = (0, 0);
+        self.received = 0;
         self.typed.clear();
         self.first.clear();
         // What stego holds (payloads, the photo's copy, the window), as its
@@ -248,7 +284,7 @@ impl<'b, const N: usize> Flow<'b, N> {
         ] {
             wipe::wipe(buffer);
         }
-        self.buffers.signatures.fill(InputSignature::EMPTY);
+        self.drop_signatures();
         for key in self.buffers.pump.iter_mut() {
             wipe::wipe(key);
         }
@@ -260,16 +296,16 @@ impl<'b, const N: usize> Flow<'b, N> {
         self.msg_held = 0;
         self.msg_read = 0;
         self.msg_len = 0;
-        self.forming = None;
+        self.drop_forming();
+        if let Some(group) = self.group.as_mut() {
+            group.zeroize();
+        }
         self.group = None;
-        self.loading = None;
+        self.drop_loading();
         wipe::wipe(&mut self.file_addr);
         self.file_addr_len = 0;
-        self.savings = None;
-        // A BIP85 child's index and the keypad's digits are secrets too.
-        self.bip85_index = 0;
-        wipe::wipe(&mut self.pad);
-        self.pad_len = 0;
+        self.drop_savings();
+        self.forget_index();
         self.branches.clear();
         self.deferred = None;
         self.group_from = [None; limits::MAX_MULTISIG_KEYS];
@@ -305,6 +341,9 @@ impl<'b, const N: usize> Flow<'b, N> {
                     MenuId::ImportSd => parent(MenuId::Import),
                     MenuId::SeedBackup | MenuId::WatchOnly | MenuId::SigningKeys => {
                         parent(MenuId::Export)
+                    }
+                    MenuId::MasterKey | MenuId::KaspaKey | MenuId::AccountKey => {
+                        parent(MenuId::SigningKeys)
                     }
                     MenuId::QrExport => parent(MenuId::SeedBackup),
                     MenuId::SignMessage | MenuId::Multisig => parent(MenuId::Tools),
@@ -381,7 +420,7 @@ impl<'b, const N: usize> Flow<'b, N> {
             menu::Target::Item(1) if id == MenuId::Tools => self.state = State::ImportExport,
             // Create Multisig: M and N first, 2 of 3 as it opens.
             menu::Target::Item(0) if id == MenuId::Multisig => {
-                self.forming = None;
+                self.drop_forming();
                 self.state = CREATE_MULTISIG;
             }
             // Multisig Address and Descriptor need a held group; without
@@ -479,16 +518,38 @@ impl<'b, const N: usize> Flow<'b, N> {
                 self.typed.clear();
                 self.state = State::RawKey;
             }
-            // Signing Keys: kprv Master, kprv Account, Private Key, shown.
-            menu::Target::Item(0) if id == MenuId::SigningKeys => self.open_master(),
-            menu::Target::Item(1) if id == MenuId::SigningKeys => self.open_account(),
-            menu::Target::Item(2) if id == MenuId::SigningKeys => self.open_address(
-                State::Menu {
-                    menu: MenuId::SigningKeys,
-                    page: 0,
-                },
-                true,
-            ),
+            // Signing Keys: Master, Kaspa and Account key each lead to
+            // their two text forms; Address key to the address screen. Each
+            // by way of its question ([`State::KeyWarn`]).
+            menu::Target::Item(0) if id == MenuId::SigningKeys => {
+                self.open_key_forms(KeyLevel::Master);
+            }
+            menu::Target::Item(1) if id == MenuId::SigningKeys => {
+                self.open_key_forms(KeyLevel::Kaspa);
+            }
+            menu::Target::Item(2) if id == MenuId::SigningKeys => {
+                self.open_key_forms(KeyLevel::Account);
+            }
+            // A key's two text forms: kprv, then xprv.
+            menu::Target::Item(row @ 0..=1)
+                if matches!(
+                    id,
+                    MenuId::MasterKey | MenuId::KaspaKey | MenuId::AccountKey
+                ) =>
+            {
+                let level = match id {
+                    MenuId::MasterKey => KeyLevel::Master,
+                    MenuId::KaspaKey => KeyLevel::Kaspa,
+                    _ => KeyLevel::Account,
+                };
+                let form = if row == 0 {
+                    KeyForm::Kprv
+                } else {
+                    KeyForm::Xprv
+                };
+                self.state = State::KprvDeriving { level, form };
+            }
+            menu::Target::Item(3) if id == MenuId::SigningKeys => self.open_address_key(),
             // Watch-Only's three kpub rows, on the tick after the tap
             // ([`Flow::kpub_row`]).
             menu::Target::Item(row @ 0..=2) if id == MenuId::WatchOnly => {
@@ -604,6 +665,9 @@ impl<'b, const N: usize> Flow<'b, N> {
             MenuId::QrExport => &menu::QR_EXPORT,
             MenuId::WatchOnly => &menu::WATCH_ONLY,
             MenuId::SigningKeys => &menu::SIGNING_KEYS,
+            MenuId::MasterKey => &menu::MASTER_KEY,
+            MenuId::KaspaKey => &menu::KASPA_KEY,
+            MenuId::AccountKey => &menu::ACCOUNT_KEY,
             MenuId::SignMessage => &menu::SIGN_MESSAGE,
             MenuId::Multisig => &menu::MULTISIG,
             MenuId::StegoSource => &menu::DESCRIPTOR_SOURCE,

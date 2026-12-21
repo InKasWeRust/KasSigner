@@ -105,6 +105,9 @@ pub enum Refusal {
     PlainText,
     /// The seed in use is a key, where its words are needed.
     NoPhrase,
+    /// The seed in use has no master key `m` above it (an account's key or
+    /// a raw key), where a key is derived from `m`.
+    NoMaster,
     /// No seed in use.
     NoWallet,
     /// The seed in use was made here and its backup is unchecked: until it
@@ -172,6 +175,7 @@ impl Refusal {
             Refusal::SeedNotMessage => refusal::SEED_NOT_MESSAGE,
             Refusal::PlainText => refusal::PLAIN_TEXT,
             Refusal::NoPhrase => refusal::NO_PHRASE,
+            Refusal::NoMaster => refusal::NO_MASTER,
             Refusal::NoWallet => refusal::NO_WALLET,
             Refusal::NotBackedUp => refusal::NOT_BACKED_UP,
             Refusal::NotOpened => refusal::NOT_OPENED,

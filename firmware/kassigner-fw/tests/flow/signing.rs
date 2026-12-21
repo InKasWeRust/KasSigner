@@ -130,19 +130,26 @@ fn a_payload_that_is_not_a_request_is_refused() {
     assert_eq!(f.state(), State::Refused(Refusal::NotARequest));
     assert_eq!(out.command, Some(Command::CameraOff));
     assert_eq!(out.screen, Screen::Refused(Refusal::NotARequest));
+    // The refusal's time begins at its first tick, the clock at HOME_US.
+    first_tick(&mut f);
     f.step(
         Event::Tick {
-            now_us: VERIFIED_US + REFUSED_US - 1,
+            now_us: HOME_US + REFUSED_US - 1,
         },
         &mut Live,
     );
     assert_eq!(
         f.state(),
         State::Refused(Refusal::NotARequest),
-        "a refusal holds for its time; the clock was at VERIFIED_US when it began"
+        "a refusal holds for its time; the clock was at HOME_US when it began"
     );
-    f.step(Event::Tick { now_us: 1 << 40 }, &mut Live);
-    assert_eq!(f.state(), State::Home);
+    f.step(
+        Event::Tick {
+            now_us: HOME_US + REFUSED_US,
+        },
+        &mut Live,
+    );
+    assert_eq!(f.state(), State::Home, "and no longer than its time");
 }
 
 /// The pages are walked with taps; CONFIRM SEND? comes only past the last.
@@ -1198,9 +1205,10 @@ fn a_record_naming_what_is_not_there_is_refused() {
         ("Cannot review", "Covenant input out of range")
     );
     assert!(f.page(|_| ()).is_none(), "no review was started");
+    first_tick(&mut f);
     f.step(
         Event::Tick {
-            now_us: VERIFIED_US + REFUSED_US,
+            now_us: HOME_US + REFUSED_US,
         },
         &mut Live,
     );
@@ -1218,9 +1226,10 @@ fn a_record_naming_what_is_not_there_is_refused() {
         Refusal::NotARequest.words(),
         ("Request not readable", "Not a KSPT or PSKB it reads")
     );
+    first_tick(&mut f);
     f.step(
         Event::Tick {
-            now_us: VERIFIED_US + 2 * REFUSED_US,
+            now_us: HOME_US + 2 * REFUSED_US,
         },
         &mut Live,
     );
@@ -1298,12 +1307,7 @@ fn a_request_that_is_not_ours_is_asked_about_then_searched() {
     f.step(scan(), &mut Live);
     deliver(&mut f, &req);
     // Nothing pumped yet: the first tick finds nothing to look through.
-    let out = f.step(
-        Event::Tick {
-            now_us: VERIFIED_US,
-        },
-        &mut Live,
-    );
+    let out = f.step(Event::Tick { now_us: HOME_US }, &mut Live);
     assert_eq!(out.screen, Screen::Asking { checked: 25 });
     assert!(f.page(|_| ()).is_none(), "no review was started");
     f.touch(answer(dialog::Target::Cancel));
@@ -1463,12 +1467,7 @@ fn a_pumped_unit_searches_without_asking() {
     let mut m = Memory::new();
     let mut f: Flow<'_, 1> = seeded(&mut m);
     for _ in 0..kassigner_fw::keyring::SWEEP {
-        f.step(
-            Event::Tick {
-                now_us: VERIFIED_US,
-            },
-            &mut Live,
-        );
+        f.step(Event::Tick { now_us: HOME_US }, &mut Live);
     }
     let deep = wallet().signing_key(Path::change(700)).unwrap().x_only();
     let spk = p2pk(&deep);
@@ -1534,6 +1533,117 @@ fn scanning_reports_progress() {
             }
         );
     }
+}
+
+/// **A fee can be hidden across two requests, and the unit signs both**: a
+/// known limit, written down in `SECURITY.md`, not a rule the unit keeps. A
+/// signature covers the amount of its own coin only (as rusty-kaspa's
+/// sighash has it), every amount is taken on the request's word, and the
+/// unit remembers nothing of a request once it is done. Here two coins of
+/// 100 KAS pay 100 KAS to a stranger. The first request says the second
+/// coin holds 1 KAS, the second says so of the first: each review shows a
+/// fee of 1 KAS, and the first coin's signature from the first request with
+/// the second coin's from the second complete a transaction whose fee is
+/// 100 KAS. The day the unit refuses this, the test's second request is to
+/// expect that refusal.
+#[test]
+fn a_fee_hidden_across_two_requests_signs_today() {
+    use kassigner_fw::ui::review::Totals;
+
+    let w = wallet();
+    let (key_a, key_b) = (
+        x_only(&w),
+        w.signing_key(Path::receive(1)).unwrap().x_only(),
+    );
+    let (spk_a, spk_b) = (p2pk(&key_a), p2pk(&key_b));
+    let stranger = p2pk(&[0x42; 32]);
+    let outputs: [(u64, &[u8]); 1] = [(100 * KAS, &stranger)];
+    // One transaction each time: only the amounts said of its two coins
+    // differ.
+    let stated = |a: u64, b: u64| {
+        request_of(
+            VERSION,
+            0,
+            &[0, 0, 0],
+            &[(a, &spk_a), (b, &spk_b)],
+            &outputs,
+        )
+    };
+    let first = stated(100 * KAS, KAS);
+    let second = stated(KAS, 100 * KAS);
+    let truth = stated(100 * KAS, 100 * KAS);
+    let shown = Totals {
+        spent: 101 * KAS,
+        out: 100 * KAS,
+        fee: KAS,
+    };
+
+    // A request reviewed to its end, confirmed and signed, then Home: what
+    // CONFIRM SEND? showed, and the reply's signature for each input.
+    fn signed(f: &mut Flow<'_, 1>, req: &[u8]) -> (Option<Totals>, Vec<[u8; 64]>) {
+        f.step(scan(), &mut Live);
+        deliver(f, req);
+        assert_eq!(f.state(), State::Reviewing, "accepted for review");
+        let pages = match f.step(Event::Tick { now_us: 1 }, &mut Live).screen {
+            Screen::Page { pages, .. } => pages,
+            other => panic!("{other:?}"),
+        };
+        for _ in 1..pages {
+            arrow(f, RIGHT);
+        }
+        let out = arrow(f, RIGHT);
+        assert_eq!(
+            (out.screen, f.state()),
+            (Screen::Confirm, State::Confirming)
+        );
+        let totals = f.totals();
+        assert_eq!(f.summary().map(|(t, _)| t), totals, "TX REVIEW's window");
+        f.touch(on_confirm(review::Target::Confirm));
+        assert_eq!(f.state(), State::Signing);
+        f.step(Event::Tick { now_us: 2 }, &mut Live);
+        reply_shown(f);
+        let k = kspt::parse(f.reply(), &P).expect("the reply parses");
+        let sigs = k
+            .inputs()
+            .map(|input| {
+                let s: Vec<_> = input.signatures().collect();
+                assert_eq!(s.len(), 1, "one signature an input");
+                assert_eq!(s[0].sighash_type, SIG_HASH_ALL.to_u8());
+                <[u8; 64]>::try_from(s[0].bytes).expect("64 bytes")
+            })
+            .collect();
+        f.step(LEFT, &mut Live);
+        f.touch(home_button());
+        assert_eq!(f.state(), State::Home);
+        (totals, sigs)
+    }
+
+    let mut m = Memory::new();
+    let mut f: Flow<'_, 1> = seeded(&mut m);
+    let (shown_1, sigs_1) = signed(&mut f, &first);
+    assert_eq!(shown_1, Some(shown), "request 1 shows a fee of 1 KAS");
+    assert_eq!(sigs_1.len(), 2, "both inputs signed");
+    // The seed still in use, the second request.
+    let (shown_2, sigs_2) = signed(&mut f, &second);
+    assert_eq!(shown_2, Some(shown), "request 2 shows the same fee");
+    assert_eq!(sigs_2.len(), 2, "both inputs signed");
+
+    // What the chain holds, 100 KAS in each coin: a fee of 100 KAS, a
+    // hundred times what either review showed.
+    let true_fee = 200 * KAS - 100 * KAS;
+    assert_eq!(true_fee, 100 * KAS);
+    assert_eq!(true_fee, 100 * shown.fee);
+    let spent = kspt_spent(&kspt::parse(&truth, &P).expect("parse"));
+    let (true_a, true_b) = (spent[0].digest, spent[1].digest);
+
+    // The first coin's signature from the first request and the second
+    // coin's from the second are the ones a node takes.
+    assert!(bip340::verify(&key_a, &true_a, &sigs_1[0]), "A, request 1");
+    assert!(bip340::verify(&key_b, &true_b, &sigs_2[1]), "B, request 2");
+    // The two made over a false amount are not: each signature does cover
+    // its own coin's amount.
+    assert!(!bip340::verify(&key_b, &true_b, &sigs_1[1]), "B, request 1");
+    assert!(!bip340::verify(&key_a, &true_a, &sigs_2[0]), "A, request 2");
 }
 
 // ── Time-Locked Savings cards ───────────────────────────────────────────────

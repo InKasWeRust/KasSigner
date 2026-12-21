@@ -407,9 +407,9 @@ pub fn seal(
 }
 
 /// [`seal`] past [`policy`], for [`crate::backup`] alone: a seed's backup
-/// holds its password to a rule of its own, which lets a seed that has a
-/// passphrase be sealed under no password
-/// ([`crate::backup::passphrase_guards`]). Nothing else may skip the policy,
+/// holds its password to a rule of its own, which lets a seed's words be
+/// sealed under no password if their owner so chooses
+/// ([`crate::backup::password_optional`]). Nothing else may skip the policy,
 /// so this does not leave the crate.
 ///
 /// # Errors
@@ -444,8 +444,8 @@ pub(crate) fn seal_past_policy(
 /// [`seal_with_key`] takes.
 ///
 /// One seal answers to another rule: a seed's backup, in [`crate::backup`],
-/// takes no password at all when the seed has a passphrase, and this policy
-/// for any password it does take.
+/// takes no password at all if its owner so chooses, and this policy for
+/// any password it does take.
 ///
 /// # Errors
 ///

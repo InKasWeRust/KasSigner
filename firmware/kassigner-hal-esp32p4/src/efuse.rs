@@ -39,9 +39,9 @@
 //! and the PAC, both Espressif's, put them at BLK0 bits 88 to 111, four
 //! bits each: `RD_REPEAT_DATA1` bits 24 to 31 and `RD_REPEAT_DATA2` bits 0
 //! to 15. On rev 1.3, bits 155 to 159 are `DCDC_VSET`, a voltage setting;
-//! ESP-IDF's rev 3 table keeps the four bits and adds a fifth from bit 155
-//! on, where the generator took the whole field from. `bring_up` refuses
-//! any ROM but ECO2's, so rev 3 never runs this.
+//! ESP-IDF's rev 3 table keeps the four bits and adds a fifth, one bit each
+//! at 155 to 159 and 164, where the generator took the whole field from: a
+//! v3 build adds it (`fifth_bit`), a rev 1.3 build never reads it.
 //!
 //! # Verified on a locked unit
 //!
@@ -120,7 +120,7 @@ pub fn read() -> Reading {
     for (i, key) in keys.iter_mut().enumerate() {
         let data: [u32; 8] = ef::read_field_le(KEY[i]);
         *key = KeyBlock {
-            purpose: purposes[i],
+            purpose: purposes[i] | fifth_bit(i),
             purpose_locked: ef::read_bit(WR_DIS_KEY_PURPOSE[i]),
             bits: data.iter().map(|word| word.count_ones()).sum(),
             locked: ef::read_bit(WR_DIS_KEY[i]),
@@ -152,4 +152,28 @@ impl Provisioning for Fuses {
     fn read(&self) -> Reading {
         read()
     }
+}
+
+/// Key `i`'s fifth purpose bit on v3, in place (`0x10` or 0): the PAC's
+/// `key_purpose_N_h`, BLK0 bits 155 to 159 and 164 (`RD_REPEAT_DATA3` bits
+/// 27 to 31, `RD_REPEAT_DATA4` bit 4), as in ESP-IDF's v3 table. v3's
+/// purposes run to 31 (16 to 18 are its ECDSA keys); with four bits, 25
+/// would read as digest slot 0's 9. A rev 1.3 build gets 0 without reading:
+/// there these bits are `DCDC_VSET` and a pad setting. At the end of the
+/// file, and a plain number, so a rev 1.3 build compiles to the same code.
+fn fifth_bit(i: usize) -> u8 {
+    if esp_hal::KASSIGNER_ECO2 {
+        return 0;
+    }
+    let r = regs();
+    let data3 = r.rd_repeat_data3().read();
+    let set = match i {
+        0 => data3.key_purpose_0_h().bit(),
+        1 => data3.key_purpose_1_h().bit(),
+        2 => data3.key_purpose_2_h().bit(),
+        3 => data3.key_purpose_3_h().bit(),
+        4 => data3.key_purpose_4_h().bit(),
+        _ => r.rd_repeat_data4().read().key_purpose_5_h().bit(),
+    };
+    u8::from(set) << 4
 }

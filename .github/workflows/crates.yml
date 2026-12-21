@@ -5,6 +5,8 @@
 # The `chain` job is the local verification chain, run the same way:
 #   fmt    cargo fmt --all -- --check
 #   tests  cargo test-all
+#          cargo test --release -p kassigner-fw --test flow   (memory left
+#          by a wipe or a delete: optimised builds only)
 #   clippy cargo clippy-all        (-D warnings)
 # The aliases are the root .cargo/config.toml's; they turn on the ESP32-S3
 # crate's `waveshare`, `m5stack` and `decode` features so its host tests run
@@ -64,6 +66,10 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Tests
         run: cargo test-all
+      # What a wipe or a delete leaves in the flow's memory shows only in an
+      # optimised build: these tests are not compiled in the run above.
+      - name: Tests, the flow optimised
+        run: cargo test --locked --release -p kassigner-fw --test flow
       - name: Clippy
         run: cargo clippy-all
 
@@ -320,7 +326,18 @@ jobs:
           done
 
   p4:
-    name: the P4 signer, built as the release builds it
+    name: the ${{ matrix.unit }} signer, built as the release builds it
+    # The P4, each chip revision its own build: `p4` for revision 1.3 and
+    # `p4v3` for revision 3.2. They share a feature and differ by the
+    # minimum chip revision, and one failing does not stop the other.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - unit: P4
+            build: p4
+          - unit: P4 revision 3.2
+            build: p4v3
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -354,17 +371,27 @@ jobs:
       - name: esp-hal fork for the ESP32-P4
         run: sh firmware/kassigner-hal-esp32p4/esp-hal-fork/fork.sh
       # A green host run does not prove the device build: its features and
-      # target differ. This is `release/build.sh`'s P4 build, the images
-      # left to the release: from the signer's folder, whose
-      # `.cargo/config.toml` adds the linker script and flags. The build
-      # date is the release's.
+      # target differ. This is `release/build.sh`'s build of each P4
+      # firmware, the images left to the release: from the signer's folder,
+      # whose `.cargo/config.toml` adds the linker script and flags and sets
+      # revision 1.3's minimum chip revision, which the `p4v3` build
+      # replaces with 3.2's, into its own folder, as there. The build date
+      # is the release's.
       - name: Build
         working-directory: firmware/kassigner-signer
         env:
           SOURCE_DATE_EPOCH: "0"
-        run: >-
-          cargo build --locked --release --features p4
-          --target riscv32imafc-unknown-none-elf -Z build-std=core,alloc
+          BUILD: ${{ matrix.build }}
+        run: |
+          if [ "$BUILD" = p4v3 ]; then
+            cargo build --locked --release --features p4 \
+              --target riscv32imafc-unknown-none-elf -Z build-std=core,alloc \
+              --config 'env.ESP_HAL_CONFIG_MIN_CHIP_REVISION="301"' \
+              --target-dir ../../target/p4v3
+          else
+            cargo build --locked --release --features p4 \
+              --target riscv32imafc-unknown-none-elf -Z build-std=core,alloc
+          fi
 
   s3:
     name: the ${{ matrix.board }} signer, built as the release builds it

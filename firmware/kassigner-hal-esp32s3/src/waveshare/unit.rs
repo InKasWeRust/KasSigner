@@ -388,8 +388,10 @@ pub fn bring_up(
         .init(&mut delay)
         .map_err(|_| Error::Peripheral("ST7789"))?;
     let mut lcd = Panel::new(display, WaveshareBacklight, panel::SIZE);
-    // Black through the driver too, before any light.
-    let _ = lcd.clear(0x0000);
+    // Black through the driver too, before any light. A refused clear
+    // leaves the light off: the first screen the panel takes whole lights
+    // it.
+    let cleared = lcd.clear(0x0000).is_ok();
 
     // Then the heap, before anything allocates (nothing above does); `heap`
     // takes PSRAM out of `p`. The mode is the binary's to state: esp-hal 1.2
@@ -568,7 +570,9 @@ pub fn bring_up(
             lcd
         );
     }
-    let _ = lcd.set_backlight(Backlight::Level(DEFAULT_BRIGHTNESS));
+    if cleared {
+        let _ = lcd.set_backlight(Backlight::Level(DEFAULT_BRIGHTNESS));
+    }
     delay.delay_millis(30);
 
     // ── The generator ───────────────────────────────────────────────────

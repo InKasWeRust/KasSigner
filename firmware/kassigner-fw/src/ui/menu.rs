@@ -219,17 +219,46 @@ pub static WATCH_ONLY: Menu = Menu {
     ],
 };
 
-/// Signing Keys, under Export: the seed in use's master key `m`, account
-/// `m/44'/111111'/0'` and one address's key, shown as text and as a code,
-/// never stored or written to the card. Both extended keys are `kprv`,
-/// rusty-kaspa's prefix, which gives the network, not the level.
+/// Signing Keys, under Export: the seed in use's keys, widest first, each
+/// named by what it controls: the master key `m`, every coin of the seed;
+/// Kaspa's, `m/44'/111111'`, every single-signature Kaspa account; an
+/// account's,
+/// `m/44'/111111'/n'`; and one address's. Shown as text and as a code,
+/// never stored or written to the card.
 pub static SIGNING_KEYS: Menu = Menu {
     title: "SIGNING KEYS",
     items: &[
-        item("kprv Master", Icon::Fingerprint),
-        item("kprv Account", Icon::Lock),
-        item("Private Key", Icon::PasswordCursor),
+        item("Master key", Icon::Fingerprint),
+        item("Kaspa key", Icon::Coin),
+        item("Account key", Icon::Lock),
+        item("Address key", Icon::PasswordCursor),
     ],
+};
+
+/// The two text forms of an extended key, the same key either way: `kprv`,
+/// rusty-kaspa's prefix for mainnet, and `xprv`, BIP32's own, for a tool
+/// that reads only that one. The prefix gives the form, not the level.
+const KEY_FORMS: &[Item] = &[
+    item("kprv (Kaspa)", Icon::Coin),
+    item("xprv (BIP32)", Icon::GitFork),
+];
+
+/// Master key's two forms, under Signing Keys.
+pub static MASTER_KEY: Menu = Menu {
+    title: "MASTER KEY",
+    items: KEY_FORMS,
+};
+
+/// Kaspa key's two forms, under Signing Keys.
+pub static KASPA_KEY: Menu = Menu {
+    title: "KASPA KEY",
+    items: KEY_FORMS,
+};
+
+/// Account key's two forms, under Signing Keys.
+pub static ACCOUNT_KEY: Menu = Menu {
+    title: "ACCOUNT KEY",
+    items: KEY_FORMS,
 };
 
 const DISPLAY: Item = setting("Display", Icon::Laptop, Setting::Display);

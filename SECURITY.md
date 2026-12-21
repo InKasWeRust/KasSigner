@@ -45,7 +45,7 @@ credited in [CHANGELOG.md](CHANGELOG.md), unless you ask not to be named.
 | 1.0.x | No. Frozen on the `v1.0.x` branch |
 
 On the three units: M5Stack CoreS3, Waveshare ESP32-S3-Touch-LCD-2 and
-Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5 (chip revision 1.3 only). Mainnet only.
+Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5 (chip revision 1.3 or 3.2). Mainnet only.
 
 ## The security model
 
@@ -55,7 +55,7 @@ attacker has to get through all of them.
 | Wall | What it does |
 | --- | --- |
 | Air gap | No network stack. Switching the radio off is the first thing the firmware does at boot; on the P4 board, its separate Wi-Fi chip is held powered down. Data moves only as QR codes on a screen or files on an SD card, never across a cable. A unit not locked with Secure Boot (below) keeps its USB port open for flashing and logs, and runs whatever anyone flashes to it: it is for testing only. Locking is the owner's choice, and theirs to do: lock a unit before trusting it with a seed. |
-| Memory only | Nothing is ever written to flash, settings included. Seeds and keys live in RAM, and are wiped when their screen is left, on a 6-second hold of the logo, after 4 idle minutes, on a crash and at power-off. |
+| Memory only | Nothing is ever written to flash, settings included. Seeds and keys live in RAM. A loaded seed stays until you delete it; a private key shown by Signing Keys is wiped when its screen is left. Everything is wiped on a 6-second hold of the logo, after 4 idle minutes, on a crash and at power-off. |
 | Boot self-tests | At every boot the unit checks its arithmetic, its memory and its cryptography against known answers, Kaspa's sighash among them. Any failure stops it. |
 | Secure Boot, your key | An owner can lock a unit to firmware signed with their own key. The release is built with no key of any kind, and no project key is ever trusted on a unit. The boot screen names every hole left open: a free key slot, JTAG, download mode. |
 | Image hash on screen | At every boot the unit hashes its own firmware and shows the hash, to compare with the release's signed list ([REPRODUCIBLE.md](REPRODUCIBLE.md)). The hash is the firmware's own report: it confirms a flash you made yourself, and says nothing for firmware someone else wrote. |
@@ -82,10 +82,17 @@ amounts on the unit's screen, every time.
 
 What the request says about the coins being spent, each coin's amount and
 covenant id, is a node's word, and the unit cannot check it against the chain.
-Its signature covers the amount of each coin it signs, so a false one there
-makes a transaction the network refuses. The amounts of coins someone else
-signs, and with them the fee, and every covenant id are taken on the request's
-word.
+Its signature covers the amount of each coin it signs, and it refuses a
+request unless it signs every coin in it, so within one request a false
+amount makes a transaction the network refuses. A coin's covenant id is in
+no signature, and is taken on the request's word.
+
+That holds for one request, not for two. A signature covers the amount of its
+own coin only, and the unit remembers nothing between requests, so a dishonest
+wallet that gets the same payment signed twice with different amounts can
+build a transaction paying a far larger fee than either review showed (known
+to Bitcoin signers as CVE-2020-14199). If a wallet asks you to sign again a
+payment you have already signed, stop and find out why.
 
 ## What it does not protect against
 
@@ -99,6 +106,15 @@ word.
   that has been out of your hands. An unlocked unit runs whatever was last
   flashed to it, which is why it is for testing only; a locked one runs only
   what its owner's key signed. Nothing tells a lookalike from the real unit.
+- **A hostile SD card.** On the two S3 units the card's socket shares the
+  display's clock and data wires. An ordinary card ignores them while it is
+  not being read. A device built to look like a card could record what the
+  unit draws, seed words and QR codes among it, and no firmware can stop
+  that. The P4 board's card has wires of its own. Use a card only when you
+  need one, for a backup or a file, use only cards you trust, and take the
+  card out when the job is done. At every start, on the screen after the
+  verification screen, the unit says the short of it: nothing is saved on
+  it, SD cards only for backups, only ones you trust.
 - **A compromised build.** A backdoored toolchain or dependency would end up in
   the binary. Rebuild the release and compare.
 - **A leaked signing key.** Whoever holds an owner's Secure Boot key can sign
@@ -121,7 +137,7 @@ Everything that does not touch the hardware builds and tests on any computer
 with Rust 1.95: no board and no ESP toolchain needed
 ([CONTRIBUTING.md](CONTRIBUTING.md)). The tests run the same known-answer
 checks a unit runs at boot, and compare the Kaspa crate against rusty-kaspa
-2.1.0 itself.
+2.3.0 itself.
 
 Where review counts most:
 
@@ -131,6 +147,19 @@ Where review counts most:
 | `crates/kassigner-kaspa`, `crates/kassigner-protocol` | Everything that reads data from outside |
 | `firmware/kassigner-fw` | The review: what is shown, and what is signed |
 | `firmware/kassigner-hal-esp32s3`, `firmware/kassigner-hal-esp32p4` | The only `unsafe` |
+
+On a unit, four bench builds check what the "Memory only" wall says. None
+is ever in a release, and each runs on your own unit:
+
+| Build | What it checks |
+| --- | --- |
+| Wipe probe | After the last seed is deleted and after a wipe, the unit searches its own memory for a published test seed's values. It runs on a locked unit, whose memory nothing reads over USB, through JTAG or download mode |
+| Seed probe | Deriving keys leaves no copy of the seed on the stack or in PSRAM |
+| Panic probe | A crash clears memory before the unit halts |
+| Watchdog probe | A unit that stops answering is reset |
+
+Their lines, unit by unit, and the file that explains each are in
+[CONTRIBUTING.md](CONTRIBUTING.md), under "On a unit".
 
 The full model, threat by threat, is in the User Manual's "Security model"
 chapter, a PDF in every release.

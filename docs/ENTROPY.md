@@ -82,12 +82,12 @@ The credit is what the unit counts. The measured figure is the worst one
 found for that source, over every condition tried. All numbers are in
 [`firmware/kassigner-fw/src/limits.rs`](../firmware/kassigner-fw/src/limits.rs).
 
-| Source | Credit | Worst measured, M5Stack | Worst measured, Waveshare S3 | P4 |
-|---|---|---|---|---|
-| Camera | 1 bit per 160 bytes (0.006 a byte) | 0.013 a byte | 0.310 a byte | 0.78 a byte |
-| Motion sensor | 1 bit per 2 bytes (0.5 a byte) | 2.40 a byte | 2.21 a byte | has none |
-| Touch | 1 bit per 2 moving touches (0.5 a touch) | 5.00 a touch | 3.69 a touch | 4.67 a touch |
-| Generator | nothing | 7.18 a byte | 6.95 a byte | 7.27 a byte |
+| Source | Credit | Worst measured, M5Stack | Worst measured, Waveshare S3 | P4, revision 1.3 | P4, revision 3.2 |
+|---|---|---|---|---|---|
+| Camera | 1 bit per 160 bytes (0.006 a byte) | 0.013 a byte | 0.310 a byte | 0.78 a byte | 0.77 a byte |
+| Motion sensor | 1 bit per 2 bytes (0.5 a byte) | 2.40 a byte | 2.21 a byte | has none | has none |
+| Touch | 1 bit per 2 moving touches (0.5 a touch) | 5.00 a touch | 3.69 a touch | 4.67 a touch | 4.59 a touch |
+| Generator | nothing | 7.18 a byte | 6.95 a byte | 7.27 a byte | 7.29 a byte |
 
 So the thinnest margin is the M5's camera with a bright bulb in view, about
 twice the credit. Every other pair is four times or more.
@@ -103,7 +103,8 @@ all three units.
 
 Taken in September and October 2026 on this tree, with the capture builds
 described under [Reproducing](#reproducing); the touch figures and the P4's
-camera in November 2026, after the release. Unless a section says
+camera in November 2026, after the release; a P4 at chip revision 3.2 on 13
+and 14 December 2026. Unless a section says
 otherwise the tool is NIST's SP 800-90B `ea_non_iid`, the figure is the
 lowest of its estimators, and the unit is bits per byte.
 
@@ -114,12 +115,12 @@ every time, so the sample is the change of each sampled byte between two
 consecutive frames, the bytes spread across the whole sensor. A seed takes
 512 such bytes per pass; a capture takes 8,192 per pass, 262,144 in all.
 
-| Condition | M5Stack (GC0308) | Waveshare S3 (OV5640) | P4 (OV5647) |
-|---|---|---|---|
-| Room light, still | 0.212 | 1.331 | 1.576 |
-| Moving | not run | 1.096 | not run |
-| Bright bulb in view | 0.013 | 0.883 | 1.095 |
-| Lens covered | 0.000 | 0.310 | 0.781 |
+| Condition | M5Stack (GC0308) | Waveshare S3 (OV5640) | P4, revision 1.3 (OV5647) | P4, revision 3.2 |
+|---|---|---|---|---|
+| Room light, still | 0.212 | 1.331 | 1.576 | 1.506 |
+| Moving | not run | 1.096 | not run | not run |
+| Bright bulb in view | 0.013 | 0.883 | 1.095 | 1.374 |
+| Lens covered | 0.000 | 0.310 | 0.781 | 0.774 |
 
 - Bright light is the weak case on all three: where the picture saturates, bytes
   stop changing, and the tool counts those runs as predictable.
@@ -129,10 +130,11 @@ consecutive frames, the bytes spread across the whole sensor. A seed takes
   busy. The liveness check exists for that capture, and refuses it.
 - The Waveshare's sensor settings were changed after these runs, and the
   runs were not repeated. Its worst figure is fifty times the credit.
-- The P4 with its lens covered still carries the sensor's noise (two runs,
-  0.781 and 0.786), but so faintly that a seed's 512-byte sample shows 8 to
-  13 distinct values, under the 16 the liveness check asks for. The check
-  refuses it: a P4 makes no seed in the dark.
+- The P4 with its lens covered still carries the sensor's noise (0.781 and
+  0.786 on revision 1.3, 0.774 on 3.2), but so faintly that a seed's
+  512-byte sample shows 7 to 13 distinct values, under the 16 the liveness
+  check asks for. The check refuses it: a P4 of either revision makes no
+  seed in the dark.
 - A capture writes each frame's bytes out before it takes the next, so its
   frames are further apart than a seed's, about a second and a half on the
   P4 against a tenth of a second. Sensor noise does not depend on the wait;
@@ -173,26 +175,30 @@ per event.
 | Waveshare S3 | Slow | 3.69 | 1.11 | 0.93 |
 | Waveshare S3 | Moderate | 4.14 | 1.76 | 3.11 |
 | Waveshare S3 | Very fast | 4.17 | 4.73 | 2.58 |
-| P4 | Slow | 4.84 | 2.29 | 0.34 |
-| P4 | Moderate | 5.20 | 1.09 | 4.70 |
-| P4 | Very fast | 4.67 | 5.38 | 4.27 |
+| P4, revision 1.3 | Slow | 4.84 | 2.29 | 0.34 |
+| P4, revision 1.3 | Moderate | 5.20 | 1.09 | 4.70 |
+| P4, revision 1.3 | Very fast | 4.67 | 5.38 | 4.27 |
+| P4, revision 3.2 | Slow | 4.60 | 0.64 | 0.57 |
+| P4, revision 3.2 | Moderate | 4.63 | 2.03 | 3.65 |
+| P4, revision 3.2 | Very fast | 4.59 | 4.74 | 4.56 |
 
 - **The timing is the unit, not the person.** On the seed screen a pass
   takes a steady 100 ms on the M5, 125 ms on the Waveshare and 113 ms on the
-  P4, each a little different from the last. The figure is that jitter in
-  the microsecond count. It is real and it is in every event, but a finger
-  does not make it.
+  P4 (112 on revision 3.2), each a little different from the last. The
+  figure is that jitter in the microsecond count. It is real and it is in
+  every event, but a finger does not make it.
 - **The position is the person, and it follows the hand.** At one read a
   pass, a slow finger takes small steps that repeat; a fast one lands
   somewhere new every time. One hand drives both directions, so the two
   position columns are not added.
 - **A slow hand on the M5 gives less position than the credit**, 0.2 to 0.3
   of a bit against half a bit. The timing carries that case. On the other
-  two units, and at any faster hand, position alone is over the credit.
+  units, and at any faster hand, position alone is over the credit.
 - The time a seed is fed is the time since the last pass with a finger on
   the screen, moved or not. Measured the other way, since the last event
-  that counted, the timing figures are the same within half a bit, in
-  either direction, on every unit.
+  that counted, the timing figures are the same within half a bit on the
+  S3 units and the revision 1.3 P4, and within a bit on the revision 3.2,
+  in either direction.
 
 2,048 events is far fewer samples than the tool is designed for, so these
 are rough figures.
@@ -209,15 +215,27 @@ figures were replaced by the ones above.
 | M5Stack | ESP32-S3 hardware generator | 262,144 bytes | 7.18 |
 | Waveshare S3 | ESP32-S3 hardware generator | 262,144 bytes | 6.95 |
 | P4, chip revision 1.3 | SAR ADC noise, read 56 µs apart | 1,048,576 bytes for the second run | 7.27, then 7.31 |
+| P4, chip revision 3.2 | Its own random block, read 56 µs apart | 1,048,576 bytes | 7.29 |
+| P4, chip revision 3.2 | SAR ADC noise, as on 1.3, with the block off | 1,048,576 bytes | 7.35 |
 
 - On the same tool, 200 KB of a computer's own random bytes measures 7.06,
   so the two S3 figures are at the tool's ceiling for a capture that size.
   They were taken before the firmware started the S3's SAR ADC as a second
   feed for its generator, and not repeated after.
-- The P4 at this chip revision has no dedicated generator block: its only
+- The P4 at chip revision 1.3 has no dedicated generator block: its only
   source is ADC noise, which the firmware starts itself. It was assessed
   twice, with an earlier start-up sequence (7.269) and with Espressif's
   (7.31). Its health-test cutoffs are computed from the lower figure.
+- From chip revision 3.0 the P4 has a random block of its own, which
+  Espressif's headers describe only as a ring oscillator with a timer mixed
+  in. The `p4v3` build starts the ADC as on 1.3 and then the block, as
+  Espressif's bootloader does, and reads the block. On the same tool, a
+  mebibyte of a computer's own random bytes measures 7.35. Both 3.2 figures
+  give the same health-test cutoffs as 7.269, so those stay.
+- Five cold boots of the 3.2 for each of its two sources, comparing the
+  first words read after each: any two boots differed in 55 to 78 of 128
+  bits, where random words differ in about 64. That is a sanity check, not
+  the standard's restart test, which asks for a thousand restarts.
 - v1.0.x measured the S3's generator on the same two boards with a larger
   sample; that is in the
   [`v1.0.x` branch's document](https://github.com/InKasWeRust/KasSigner/blob/v1.0.x/docs/ENTROPY.md).
@@ -230,7 +248,7 @@ figures were replaced by the ones above.
 | Motion sample | At least 48 bytes; on each of the three axes, 60% of the values tested are distinct; not the same as any of the eight samples before | Not absorbed, not credited |
 | Touch | The finger moved since the last event | Not counted |
 | S3 generator, every 32 words drawn | No word repeated, all distinct, no bit position stuck, not a counter, set bits within 30% to 70% | The draw is zeroed and refused |
-| P4 generator, every byte | SP 800-90B's two continuous tests: the same byte 4 times in a row, or a window's first byte 16 times in 512 | The generator refuses until the unit restarts |
+| P4 generator, either revision, every byte | SP 800-90B's two continuous tests: the same byte 4 times in a row, or a window's first byte 16 times in 512 | The generator refuses until the unit restarts |
 
 On every unit the flow draws from a ChaCha20 generator seeded from the
 tested source: 64 raw bytes through SHA-256, a fresh seed at least every
@@ -288,11 +306,17 @@ They are behind the `capture` feature and never in a release image.
 |---|---|---|
 | M5Stack | `firmware/kassigner-hal-esp32s3` | `m5-capture-cam`, `m5-capture-rng`, `m5-capture-touch`, `m5-capture-imu` |
 | Waveshare S3 | `firmware/kassigner-hal-esp32s3` | `ws-capture-cam`, `ws-capture-rng`, `ws-capture-touch`, `ws-capture-imu` |
-| P4 | `firmware/kassigner-hal-esp32p4` | `p4-entropy` |
+| P4, chip revision 1.3 | `firmware/kassigner-hal-esp32p4` | `p4-entropy` |
+| P4, chip revision 3.2 | `firmware/kassigner-hal-esp32p4` | `p4v3-entropy` |
 
 The touch runs used a `touchcap` build of `kassigner-signer`, and the P4's
 camera a `p4_capture` example of `kassigner-hal-esp32p4`. Both were written
 after the `v1.1.0` tag: they are in this tree, not in v1.1.0's.
+`p4v3-entropy` captures the revision 3.2's block; its ADC figure was
+captured before the `p4v3` build moved to the block. On the locked revision
+3.2, the camera and touch builds were `p4v3-capture-build` and
+`p4v3-touchcap-build`, each signed with the unit's key and written over its
+firmware.
 
 One condition per run. The analysis is done on a computer with
 [NIST's SP 800-90B tools](https://github.com/usnistgov/SP800-90B_EntropyAssessment),

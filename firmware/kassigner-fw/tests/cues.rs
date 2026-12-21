@@ -247,8 +247,18 @@ fn cues_fall_where_their_events_do() {
         None
     );
     assert_eq!(
-        for_step(&Screen::Verified(clean), &home, false, false),
+        for_step(&Screen::Stateless, &home, false, false),
         Some(Cue::Boot)
+    );
+    // The verification screen gives way to the stateless one in silence;
+    // a tap past a red one only clicks.
+    assert_eq!(
+        for_step(&Screen::Verified(clean), &Screen::Stateless, false, false),
+        None
+    );
+    assert_eq!(
+        for_step(&Screen::Verified(clean), &Screen::Stateless, true, true),
+        Some(Cue::Click)
     );
 
     // A job on the card: the success or the error, once.

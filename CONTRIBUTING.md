@@ -114,7 +114,7 @@ Some things will not be merged, however well they are done:
   program. Anything that holds or moves private key material is level 2. The
   SDK never reaches level 2, and `crates/kassigner-sdk/tests/no_keys.rs`
   checks it.
-- `kassigner-kaspa` follows rusty-kaspa 2.1.0 and is tested against it. Where
+- `kassigner-kaspa` follows rusty-kaspa 2.3.0 and is tested against it. Where
   the two disagree, rusty-kaspa is right.
 - `unsafe` lives only in `kassigner-hal-esp32s3` and `kassigner-hal-esp32p4`,
   as little as possible, each block with a `// SAFETY:` comment saying why it
@@ -124,8 +124,9 @@ Some things will not be merged, however well they are done:
   what only `unsafe` gives, `kassigner-hal` defines a safe trait, each board
   implements it, and the logic lives once in `kassigner-fw`.
 - A type that holds a secret wipes itself when dropped. A secret leaves the
-  unit sealed, or in the clear to the person (words, SeedQR); never in the
-  clear to a file, a card or the console.
+  unit sealed, or in the clear to the person (words, SeedQR). It never goes
+  in the clear to the console, and to a card only as a seed backup its owner
+  chose to save with no password, past the warning.
 - No network-capable dependencies in the firmware.
 - A new board is a new crate under `firmware/`. `kassigner-fw` never names a
   board.
@@ -153,8 +154,9 @@ Then, once after every clone, from the repository root:
 sh firmware/kassigner-hal-esp32p4/esp-hal-fork/fork.sh
 ```
 
-It makes the esp-hal fork the ESP32-P4 needs, from crates.io sources checked
-against the index. Until it has run, no cargo command in the workspace
+It makes the esp-hal fork, from crates.io sources checked against the index.
+Its fixes switch on only in the P4 revision 1.3 build; every other build gets
+esp-hal as published. Until it has run, no cargo command in the workspace
 resolves.
 
 For the SDK packages, also the browser target on the same Rust and the two
@@ -162,7 +164,7 @@ tools their build checks at exact versions:
 
 ```sh
 rustup target add wasm32-unknown-unknown --toolchain 1.95.0
-cargo install wasm-bindgen-cli --version 0.2.100 --locked
+cargo install wasm-bindgen-cli --version 0.2.126 --locked
 ```
 
 and Binaryen's `wasm-opt` 133 (`brew install binaryen`, or Binaryen's own
@@ -183,11 +185,50 @@ From `firmware/kassigner-signer`, with the unit on USB:
 | M5Stack CoreS3 | `cargo +esp195 m5` | `cargo +esp195 m5-diag` |
 | Waveshare ESP32-S3-Touch-LCD-2, autofocus camera | `cargo +esp195 ws-af` | `cargo +esp195 ws-af-diag` |
 | Waveshare ESP32-S3-Touch-LCD-2, fixed-focus camera | `cargo +esp195 ws-ff` | `cargo +esp195 ws-ff-diag` |
-| Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5 | `cargo +esp195 p4` | `cargo +esp195 p4-diag` |
+| Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5, chip revision 1.3 | `cargo +esp195 p4` | `cargo +esp195 p4-diag` |
+| Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5, chip revision 3.2 | `cargo +esp195 p4v3` | `cargo +esp195 p4v3-diag` |
+
+The revision 3.2 lines build into their own folder, `target/p4v3`, so the two
+P4 builds do not rebuild each other.
 
 The hardware tests: `cargo +esp195 m5-hwtest` or `cargo +esp195 ws-hwtest` from
-`firmware/kassigner-hal-esp32s3`, and `cargo +esp195 p4-hwtest` from
+`firmware/kassigner-hal-esp32s3`, and `cargo +esp195 p4-hwtest` (revision 1.3)
+or `cargo +esp195 p4v3-hwtest` (revision 3.2) from
 `firmware/kassigner-hal-esp32p4`.
+
+The probes are bench builds, never shipped. Each is run as `cargo +esp195
+<line>` from the folder named, and is explained by the notes at the top of
+its file: what it runs and how to read what it prints. Not every probe has a
+line for every unit. A line ending in `-build` only builds: its image is
+signed with a locked unit's key and written as an update
+([docs/LOCKING.md](docs/LOCKING.md)).
+
+From `firmware/kassigner-signer`:
+
+| Probe | What it is for | Lines | Explained in |
+| --- | --- | --- | --- |
+| Wipe | The firmware searching its own memory for a published test seed's values: with the seed held, after it is deleted, after a wipe | `m5-wipeprobe`, `ws-af-wipeprobe`, `ws-ff-wipeprobe`; the same three ending in `-build`, `p4-wipeprobe-build`, `p4v3-wipeprobe-build` | `src/device/wipeprobe.rs` |
+| Seed | A fixed seed stored, derived from and scrubbed, then the stack and PSRAM searched for what is left | `m5-seedprobe`, `ws-seedprobe`, `p4-seedprobe` | `examples/seed_probe.rs` |
+| Panic | A marker planted, a panic on either core, then what the panic left | `m5-panicprobe`, `ws-panicprobe`, `p4-panicprobe`; the same three ending in `1` for core 1 | `examples/panic_probe.rs` |
+| Watchdog | The loop stops feeding the watchdog, which resets the chip | `m5-wdtprobe`, `ws-wdtprobe`, `p4-wdtprobe`, `p4v3-wdtprobe` | `Cargo.toml`, the `wdtprobe` feature |
+| Stack | How deep the two stacks go, with no scrub running | `m5-stackprobe`, `ws-stackprobe` | `Cargo.toml`, the `stackprobe` feature |
+| Touch capture | Every read of a finger on the seed screen, written out raw | `m5-touchcap`, `ws-touchcap`, `p4-touchcap`, `p4-touchcap-build`, `p4v3-touchcap-build` | `src/device/touchcap.rs` |
+| UI | The brand screens drawn a band at a time, with timings and memory | `m5-ui`, `ws-ui`, `p4-ui` | `examples/ui_probe.rs` |
+| Decode | The same QR frames decoded the same way on each unit | `m5-decode`, `ws-decode`, `p4-decode` | `examples/decode_probe.rs` |
+| Search | What one address costs to derive, with and without the curve's tables | `m5-search`, `ws-search`, `p4-search`; the same three ending in `-tables` | `examples/search_probe.rs` |
+
+From the two board crates, besides the hardware tests:
+
+| Probe | What it is for | Lines | Explained in |
+| --- | --- | --- | --- |
+| Captures, S3 units | Raw samples of the camera, the chip's generator, touch and the IMU, and QR frames | `m5-capture-cam`, `-rng`, `-touch`, `-imu`, `-qr`, `-qr-read`; the same six starting `ws-` | `firmware/kassigner-hal-esp32s3/examples/m5_capture.rs`, `waveshare_capture.rs` |
+| Unit, P4 | The layer the flow talks to: bring-up, viewfinder, decoder, touch | `p4-unit`, `p4v3-unit` | `firmware/kassigner-hal-esp32p4/examples/p4_unit.rs` |
+| Entropy, P4 | The chip's generator, raw | `p4-entropy`, `p4v3-entropy` | `firmware/kassigner-hal-esp32p4/examples/p4_entropy.rs` |
+| Camera capture, P4 | Raw camera samples, for a locked unit | `p4-capture-build`, `p4v3-capture-build` | `firmware/kassigner-hal-esp32p4/examples/p4_capture.rs` |
+
+The wipe probe is loaded with one seed only, the published test seed its
+notes give in words. Never load another on it: its console stays open on a
+locked unit too.
 
 ### Auto-generated files
 

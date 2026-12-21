@@ -116,6 +116,104 @@ pub const fn import_key() -> Dialog<'static> {
     }
 }
 
+/// A Signing Keys key's question, before any of the key is shown: `what`
+/// the key is, its path where it has one, so someone asked for the key at it
+/// knows this is the row; and what it controls, CANCEL or SHOW.
+const fn key_question<'a>(title: &'a str, what: &'a str, controls: [&'a str; 3]) -> Dialog<'a> {
+    Dialog {
+        title,
+        title_ink: ORANGE,
+        rule: RED_BUTTON,
+        lines: [
+            (what, ORANGE),
+            (controls[0], TEXT_DIM),
+            (controls[1], TEXT_DIM),
+            (controls[2], TEXT_DIM),
+        ],
+        cancel: "CANCEL",
+        accept: "SHOW",
+        accept_face: RED_BUTTON,
+        hold: None,
+        choice: false,
+    }
+}
+
+/// Master key's question: every key of the seed is under `m`, the
+/// single-key accounts' (`m/44'`), its multisig keys (`m/45'`) and KCC-3's
+/// (`m/22'`). Of a multisig it gives this seed's key, not the other
+/// signers', so the words speak of this seed's keys and not of spending.
+pub const fn master_key() -> Dialog<'static> {
+    key_question(
+        "MASTER KEY",
+        "m",
+        [
+            "Every key of this seed comes",
+            "from it: 44', 45' and 22' alike.",
+            "Whoever sees it has them all.",
+        ],
+    )
+}
+
+/// Kaspa key's question: what the key controls is the accounts under
+/// `m/44'`, BIP44's, named by that path. Multisig (`m/45'`) and KCC-3
+/// (`m/22'`) accounts are not under it, and KCC-3's are single-key too, so
+/// "single-key" would claim more than this key has.
+pub const fn kaspa_key() -> Dialog<'static> {
+    key_question(
+        "KASPA KEY",
+        super::address::KASPA_PATH,
+        [
+            "Spends from every 44' account",
+            "of this seed. Whoever sees",
+            "this key can take them all.",
+        ],
+    )
+}
+
+/// Account key's question, after its number: `path` is the account's
+/// ([`super::address::account_path`]).
+pub const fn account_key(path: &str) -> Dialog<'_> {
+    key_question(
+        "ACCOUNT KEY",
+        path,
+        [
+            "Spends from every address of",
+            "this account. Whoever sees this",
+            "key can take them all.",
+        ],
+    )
+}
+
+/// Address key's question, before the address screen. No level between an
+/// account and its addresses is hardened, so one address's key and the
+/// account's kpub (its public key and chain code) give the account's key:
+/// showing one key to whoever has the kpub is showing the account.
+pub const fn address_key() -> Dialog<'static> {
+    key_question(
+        "ADDRESS KEY",
+        "One address of this account",
+        [
+            "Spends from that address. With",
+            "this account's kpub, it also",
+            "gives the whole account's key.",
+        ],
+    )
+}
+
+/// Address key's question for a raw key: its one key, with no account
+/// above it.
+pub const fn raw_address_key() -> Dialog<'static> {
+    key_question(
+        "ADDRESS KEY",
+        "This key's address",
+        [
+            "Spends from that address.",
+            "Whoever sees this key",
+            "can take it all.",
+        ],
+    )
+}
+
 /// Sign Message's question: the address that signs, drawn under the first
 /// line.
 pub const fn sign_with() -> Dialog<'static> {
@@ -248,12 +346,31 @@ pub const fn format(hold: Option<u8>) -> Dialog<'static> {
     }
 }
 
-/// A seed with a passphrase, its backup about to be saved with no password
-/// (ENCRYPT FILE?'s No): what then protects it, and what does not. The file
-/// holds the words, which with no passphrase open a wallet too, so the last
-/// line says the words alone are exposed. Asked as a format is, SAVE held:
-/// the one save a card's finder could read.
-pub const fn no_password(hold: Option<u8>) -> Dialog<'static> {
+/// A seed's backup about to be saved with no password (ENCRYPT FILE?'s No):
+/// what then protects it, and what does not. `guarded`, the seed has a
+/// passphrase: the file holds the words, which with no passphrase open a
+/// wallet too, so the last line says the words alone are exposed. Not
+/// `guarded`, nothing protects it at all, and the lines say so. Asked as a
+/// format is, SAVE held: the one save a card's finder could read.
+pub const fn no_password(hold: Option<u8>, guarded: bool) -> Dialog<'static> {
+    if !guarded {
+        return Dialog {
+            title: "WARNING",
+            title_ink: ORANGE,
+            rule: RED_BUTTON,
+            lines: [
+                ("NO PASSWORD ON THIS FILE", ORANGE),
+                ("Nothing protects this backup.", TEXT_DIM),
+                ("Anyone with this card", TEXT_DIM),
+                ("has your words.", TEXT_DIM),
+            ],
+            cancel: "CANCEL",
+            accept: "SAVE",
+            accept_face: RED_BUTTON,
+            hold,
+            choice: false,
+        };
+    }
     Dialog {
         title: "WARNING",
         title_ink: ORANGE,
@@ -261,7 +378,7 @@ pub const fn no_password(hold: Option<u8>) -> Dialog<'static> {
         lines: [
             ("NO PASSWORD ON THIS FILE", ORANGE),
             ("Only your passphrase", TEXT_DIM),
-            ("protects this backup.", TEXT_DIM),
+            ("protects your funds.", TEXT_DIM),
             ("The words alone are exposed.", TEXT_DIM),
         ],
         cancel: "CANCEL",
@@ -407,7 +524,7 @@ pub const fn address_exported() -> Dialog<'static> {
 }
 
 /// A seed has been shown: its backup to the card, or the code again. Not
-/// called encrypted: a seed with a passphrase may be saved with no password
+/// called encrypted: a seed may be saved with no password
 /// ([`no_password`]).
 pub const fn seed_exported() -> Dialog<'static> {
     let mut d = ask(

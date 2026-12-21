@@ -122,6 +122,19 @@ wdtprobe = []
 # to the seed, so that screen never makes one. `m5-touchcap`, `ws-touchcap`,
 # `p4-touchcap` and, for a locked P4, `p4-touchcap-build`; never shipped.
 touchcap = []
+# The wipe probe: the unit searches its own memory for a published test
+# seed's values, with that seed held, after it is deleted and after a wipe,
+# and says the counts on the console, which stays open. For a locked unit,
+# whose memory nothing reads over USB, through JTAG or download mode.
+# `m5-wipeprobe`, `ws-af-wipeprobe`,
+# `ws-ff-wipeprobe` and, built to be signed, the same ending in `-build`,
+# `p4-wipeprobe-build` and `p4v3-wipeprobe-build`; never shipped, and only
+# ever with that seed.
+wipeprobe = [
+    "kassigner-fw/wipe-probe",
+    "kassigner-hal-esp32s3?/wipe-probe",
+    "kassigner-hal-esp32p4?/wipe-probe",
+]
 
 # The decode probe's frame, in internal RAM without `unsafe`: examples only,
 # and only on a unit. Already in the lock through the board crates.

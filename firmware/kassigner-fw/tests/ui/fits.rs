@@ -261,40 +261,91 @@ fn keyboard_titles_fit_between_the_corners() {
     }
 }
 
-/// Signing Keys' screens fit on both panels: titles at the longest index, a
-/// private key's hex, and the master and account kprv of 64 seeds in at
-/// most [`TEXT_LINES`] lines.
+/// Signing Keys' screens fit on both panels: titles at the longest index
+/// and account, a private key's hex, the master, Kaspa and account keys of
+/// 64 seeds as kprv and as xprv in at most [`TEXT_LINES`] lines, the
+/// account keypad's words, and each key's question at the longest account.
 #[test]
 fn signing_keys_screens_fit() {
     use kassigner_crypto::bip32::{ExtendedPrivateKey, PrivatePrefix, XPRV_TEXT_MAX};
     use kassigner_fw::ui::address::{self, TEXT_LINES};
-    use kassigner_kaspa::derivation::SINGLE_ACCOUNT;
+    use kassigner_fw::ui::keypad;
+    use kassigner_kaspa::derivation::{single_account, SINGLE_ACCOUNT};
     let mut kprvs = Vec::new();
     for i in 0..64u8 {
         let m = kassigner_crypto::bip39::from_entropy(&[i; 16]).unwrap();
         let mut scratch = vec![0u8; kassigner_crypto::bip39::scratch_for(0)];
         let seed = kassigner_crypto::bip39::to_seed(&m, "", &mut scratch).unwrap();
         let master = ExtendedPrivateKey::from_seed(seed.as_bytes()).unwrap();
-        for k in [master.clone(), master.derive_path(&SINGLE_ACCOUNT).unwrap()] {
-            let mut out = [0u8; XPRV_TEXT_MAX];
-            let n = k.to_text(PrivatePrefix::Kprv, &mut out).unwrap();
-            kprvs.push(String::from_utf8(out[..n].to_vec()).unwrap());
+        for k in [
+            master.clone(),
+            master.derive_path(&SINGLE_ACCOUNT[..2]).unwrap(),
+            master.derive_path(&SINGLE_ACCOUNT).unwrap(),
+            master.derive_path(&single_account(99_999)).unwrap(),
+        ] {
+            for prefix in [PrivatePrefix::Kprv, PrivatePrefix::Xprv] {
+                let mut out = [0u8; XPRV_TEXT_MAX];
+                let n = k.to_text(prefix, &mut out).unwrap();
+                kprvs.push(String::from_utf8(out[..n].to_vec()).unwrap());
+            }
         }
     }
+    let mut bufs = [[0u8; address::KEY_TITLE_MAX]; 4];
+    let [a, b, c, d] = &mut bufs;
+    let key_titles = [
+        address::key_title(true, address::LEVEL_MASTER, None, a),
+        address::key_title(false, address::LEVEL_KASPA, None, b),
+        address::key_title(true, address::LEVEL_ACCOUNT, Some(0), c),
+        address::key_title(false, address::LEVEL_ACCOUNT, Some(99_999), d),
+    ];
+    assert_eq!(
+        key_titles,
+        [
+            "KPRV MASTER",
+            "XPRV KASPA",
+            "KPRV ACCOUNT 0",
+            "XPRV ACCOUNT 99999"
+        ]
+    );
+    assert_eq!(key_titles[3].len(), address::KEY_TITLE_MAX);
+    let mut path = [0u8; address::ACCOUNT_PATH_MAX];
+    assert_eq!(address::account_path(3, &mut path), "m/44'/111111'/3'");
+    let longest = address::account_path(99_999, &mut path);
+    assert_eq!(longest, "m/44'/111111'/99999'");
+    assert_eq!(longest.len(), address::ACCOUNT_PATH_MAX);
+    assert_eq!(dialog::kaspa_key().lines[0].0, address::KASPA_PATH);
+    let questions = [
+        dialog::master_key(),
+        dialog::kaspa_key(),
+        dialog::account_key(longest),
+        dialog::address_key(),
+        dialog::raw_address_key(),
+    ];
     for size in SIZES {
         let scale = Scale::for_panel(size);
         let kit = kit(size);
         let back = kassigner_fw::ui::chrome::corner(scale, Nav::Back);
         let home = kassigner_fw::ui::chrome::corner(scale, Nav::Home);
         let room = i32::from(home.x) - i32::from(back.x + back.width);
-        for title in [
-            "RECEIVE KEY #99999",
-            "CHANGE KEY #99999",
-            address::KPRV_MASTER,
-            address::KPRV_ACCOUNT,
-        ] {
+        for title in ["RECEIVE KEY #99999", "CHANGE KEY #99999"]
+            .into_iter()
+            .chain(key_titles)
+            .chain([keypad::ACCOUNT_TITLE])
+        {
             let w = kit.header.width(title);
             assert!(w <= room, "{title} is {w} wide in {room} at {size:?}");
+        }
+        for line in questions
+            .iter()
+            .flat_map(|q| q.lines.map(|(line, _)| line))
+            .chain(dialog::no_password(None, true).lines.map(|(line, _)| line))
+            .chain(dialog::no_password(None, false).lines.map(|(line, _)| line))
+            .chain([keypad::ACCOUNT_HINT])
+        {
+            assert!(
+                kit.body.width(line) <= scale.len(300),
+                "{line:?} at {size:?}"
+            );
         }
         let width = i32::from(size.width) - 2 * scale.len(10);
         let hex = "d".repeat(25);

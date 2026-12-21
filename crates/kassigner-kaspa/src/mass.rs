@@ -309,7 +309,7 @@ pub fn wallet_storage_mass(
 }
 
 /// The minimum relay fee, in sompi per kilogram of mass: 100 sompi a gram.
-/// Upstream: `MINIMUM_RELAY_TRANSACTION_FEE`.
+/// Upstream: `MINIMUM_RELAY_TRANSACTION_FEE_PER_KG`.
 pub const MINIMUM_RELAY_FEE_PER_KG: u64 = 100_000;
 
 /// The fee `mass` grams need to be relayed, as upstream's
@@ -329,7 +329,7 @@ pub fn minimum_relay_fee(mass: u64) -> u64 {
 pub const SIGNATURE_SCRIPT_SIZE: u64 = 1 + 64 + 1;
 
 /// The compute mass an unsigned transaction's signatures will add, as
-/// upstream's `calc_signature_compute_mass_for_inputs` estimates it: one
+/// upstream's `calc_unsigned_consensus_transaction_masses` estimates it: one
 /// [`SIGNATURE_SCRIPT_SIZE`] per required signature, at least one, per input.
 pub fn signature_compute_mass(inputs: usize, minimum_signatures: u16, rates: &MassRates) -> u64 {
     SIGNATURE_SCRIPT_SIZE

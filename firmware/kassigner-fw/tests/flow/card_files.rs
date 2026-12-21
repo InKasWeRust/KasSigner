@@ -19,10 +19,9 @@
 
 use super::*;
 
-/// **A card alone never opens the funds.** A seed with a passphrase is
-/// asked ENCRYPT FILE? after its backup's name, as a seed with none is not
-/// (the test after this one goes from the name straight to the password).
-/// Yes is the password, held to the policy as ever. No is warned of first:
+/// **A seed's backup is saved with no password only past a warning.** A
+/// seed with a passphrase is asked ENCRYPT FILE? after its backup's name
+/// (a seed with none too: the test after this one). Yes is the password, held to the policy as ever. No is warned of first:
 /// CANCEL and a SAVE lifted early go back to ENCRYPT FILE?, and SAVE held
 /// for its time seals the seed under no password. The file is sealed all
 /// the same and opens under the empty password, to the same words, and
@@ -98,7 +97,13 @@ fn a_seed_with_a_passphrase_may_be_saved_with_no_password() {
     // No: the warning. CANCEL goes back to ENCRYPT FILE?.
     let no_password = |armed, held_since| State::BackupNoPassword { armed, held_since };
     let out = f.touch(answer(dialog::Target::Accept));
-    assert_eq!(out.screen, Screen::BackupNoPassword { hold: None });
+    assert_eq!(
+        out.screen,
+        Screen::BackupNoPassword {
+            hold: None,
+            guarded: true
+        }
+    );
     assert_eq!(out.command, None, "nothing written yet");
     f.touch(answer(dialog::Target::Cancel));
     assert_eq!(f.state(), State::KpubEncrypt);
@@ -109,7 +114,13 @@ fn a_seed_with_a_passphrase_may_be_saved_with_no_password() {
     };
     f.touch(answer(dialog::Target::Accept));
     let out = f.touch(answer(dialog::Target::Accept));
-    assert_eq!(out.screen, Screen::BackupNoPassword { hold: Some(0) });
+    assert_eq!(
+        out.screen,
+        Screen::BackupNoPassword {
+            hold: Some(0),
+            guarded: true
+        }
+    );
     assert_eq!(f.state(), no_password(true, None));
     let t = 20_000_000;
     f.step(Event::Tick { now_us: t }, &mut Live);
@@ -120,7 +131,13 @@ fn a_seed_with_a_passphrase_may_be_saved_with_no_password() {
         },
         &mut Live,
     );
-    assert_eq!(out.screen, Screen::BackupNoPassword { hold: Some(50) });
+    assert_eq!(
+        out.screen,
+        Screen::BackupNoPassword {
+            hold: Some(50),
+            guarded: true
+        }
+    );
     let out = f.step(answer(dialog::Target::Accept), &mut Live);
     assert_eq!(out.command, None);
     assert_eq!(f.state(), State::KpubEncrypt, "released at half the time");
@@ -171,8 +188,161 @@ fn a_seed_with_a_passphrase_may_be_saved_with_no_password() {
         !file.windows(n).any(|w| w == &plain[..n]),
         "the words are not readable in the file"
     );
-    assert_eq!(mnemonic.len(), digits.len() / 4, "the same words");
+    let mut back = [0u8; slot::SEEDQR_MAX];
+    let len = slot::to_seedqr(mnemonic, &mut back);
+    assert_eq!(&back[..len], &digits[..], "the same words");
     assert!(open_slot(&file, b"Piggy-Bank-2026", b"kas", None).is_err());
+}
+
+/// **A seed with no passphrase is asked ENCRYPT FILE? too.** It may have
+/// come from outside the unit, and the choice is its owner's. Yes is the
+/// password. No is warned of in its own words, nothing then protecting the
+/// file (`guarded` false): CANCEL goes back to ENCRYPT FILE?, and SAVE held
+/// for its time seals the seed under no password. The file is sealed all
+/// the same and opens under the empty password, to the same words, and
+/// under no other.
+#[test]
+fn a_seed_with_no_passphrase_may_be_saved_with_no_password() {
+    use kassigner_crypto::backup::open_slot;
+    use kassigner_fw::card::{Job, Outcome};
+    use kassigner_fw::ui::backup;
+
+    let mut m = Memory::new();
+    let mut f: Flow<'_, 6> = booted(&mut m, &[]);
+    let digits = seedqr();
+    load(&mut f, &digits);
+
+    f.step(home_button(), &mut Live);
+    f.step(card(2), &mut Live);
+    f.step(item(&menu::TOOLS, 1), &mut Live);
+    f.step(
+        tap_in(backup::zone(SCALE, backup::Target::Export).unwrap()),
+        &mut Live,
+    );
+    f.step(item(&menu::EXPORT, 0), &mut Live);
+    f.step(item(&menu::SEED_BACKUP, 2), &mut Live);
+    f.step(
+        tap_in(backup::zone(SCALE, backup::Target::Understand).unwrap()),
+        &mut Live,
+    );
+    f.step(Event::Card(Outcome::NextName(3)), &mut Live);
+    f.step(key(0, keyboard::Key::Ok), &mut Live);
+
+    // The name is free: ENCRYPT FILE?. Yes is the password; Back from it
+    // leaves the save, and the same steps come to ENCRYPT FILE? again.
+    let out = f.step(Event::Card(Outcome::Exists(false)), &mut Live);
+    assert_eq!(out.screen, Screen::KpubEncrypt);
+    f.touch(answer(dialog::Target::Cancel));
+    assert_eq!(
+        f.state(),
+        State::BackupPassword {
+            page: 0,
+            again: false
+        }
+    );
+    f.step(back_button(), &mut Live);
+    f.step(item(&menu::SEED_BACKUP, 2), &mut Live);
+    f.step(
+        tap_in(backup::zone(SCALE, backup::Target::Understand).unwrap()),
+        &mut Live,
+    );
+    f.step(Event::Card(Outcome::NextName(3)), &mut Live);
+    f.step(key(0, keyboard::Key::Ok), &mut Live);
+    f.step(Event::Card(Outcome::Exists(false)), &mut Live);
+    assert_eq!(f.state(), State::KpubEncrypt);
+
+    // No: the warning, in the words of a seed nothing else protects.
+    let out = f.touch(answer(dialog::Target::Accept));
+    assert_eq!(
+        out.screen,
+        Screen::BackupNoPassword {
+            hold: None,
+            guarded: false
+        }
+    );
+    assert_eq!(out.command, None, "nothing written yet");
+    f.touch(answer(dialog::Target::Cancel));
+    assert_eq!(f.state(), State::KpubEncrypt);
+
+    let Event::Tap { x, y } = answer(dialog::Target::Accept) else {
+        unreachable!()
+    };
+    // A hold under way on a warning the panel did not take
+    // (`Event::NotDrawn`) is dropped: the lift may not be seen either, and
+    // the time alone must not finish it.
+    f.touch(answer(dialog::Target::Accept));
+    f.touch(answer(dialog::Target::Accept));
+    let t = 30_000_000;
+    f.step(Event::Tick { now_us: t }, &mut Live);
+    f.step(Event::Press { x, y }, &mut Live);
+    assert!(matches!(
+        f.state(),
+        State::BackupNoPassword {
+            held_since: Some(_),
+            ..
+        }
+    ));
+    f.step(Event::NotDrawn, &mut Live);
+    assert_eq!(f.state(), State::KpubEncrypt, "the warning is left");
+    let out = f.step(
+        Event::Tick {
+            now_us: t + HOLD_US,
+        },
+        &mut Live,
+    );
+    assert_eq!(out.screen, Screen::KpubEncrypt);
+    assert_eq!(out.command, None, "nothing sealed, nothing written");
+
+    // SAVE held for its time: sealed under no password, then written.
+    f.touch(answer(dialog::Target::Accept));
+    f.touch(answer(dialog::Target::Accept));
+    let t = 40_000_000;
+    f.step(Event::Tick { now_us: t }, &mut Live);
+    f.step(Event::Press { x, y }, &mut Live);
+    let out = f.step(
+        Event::Tick {
+            now_us: t + HOLD_US,
+        },
+        &mut Live,
+    );
+    assert!(matches!(out.screen, Screen::BackupSealing { done: 0, .. }));
+    let mut ticks = 0;
+    let out = loop {
+        ticks += 1;
+        let out = f.step(
+            Event::Tick {
+                now_us: t + HOLD_US,
+            },
+            &mut Live,
+        );
+        if !matches!(out.screen, Screen::BackupSealing { .. }) {
+            break out;
+        }
+        assert!(ticks < 40, "sealed in its batches");
+    };
+    assert_eq!(out.command, Some(Command::Card(Job::Write)));
+    let file = {
+        let r = f.card_request();
+        r.file[..r.len].to_vec()
+    };
+
+    // Sealed: a container, the words not readable in it; the empty password
+    // opens it to the same words, and another does not.
+    assert!(kassigner_protocol::container::parse(&file).is_ok());
+    let opened = open_slot(&file, b"", b"", None).expect("opens under no password");
+    let Slot::Mnemonic { mnemonic, .. } = &opened else {
+        panic!("a seed backup")
+    };
+    let mut plain = [0u8; kassigner_crypto::backup::SEED_PLAINTEXT_MAX];
+    let n = kassigner_crypto::backup::seed_plaintext(mnemonic, &mut plain);
+    assert!(
+        !file.windows(n).any(|w| w == &plain[..n]),
+        "the words are not readable in the file"
+    );
+    let mut back = [0u8; slot::SEEDQR_MAX];
+    let len = slot::to_seedqr(mnemonic, &mut back);
+    assert_eq!(&back[..len], &digits[..], "the same words");
+    assert!(open_slot(&file, b"Piggy-Bank-2026", b"", None).is_err());
 }
 
 /// Backup to SD, step by step: the warning; the next free name, kept or
@@ -242,8 +412,9 @@ fn a_seed_is_backed_up_to_the_card_and_the_file_opens_again() {
     let out = f.touch(answer(dialog::Target::Accept));
     assert_eq!(out.command, Some(Command::Card(Job::Read)));
     let out = f.step(Event::Card(Outcome::Read(0)), &mut Live);
+    assert_eq!(out.screen, Screen::KpubEncrypt, "ENCRYPT FILE? first");
     assert!(matches!(
-        out.screen,
+        encrypt_yes(&mut f),
         Screen::Keyboard {
             typing: Typing::Password,
             ..
@@ -395,6 +566,7 @@ fn a_seed_is_backed_up_to_the_card_and_the_file_opens_again() {
         0,
         "the sealed file is wiped once written"
     );
+    first_tick(&mut f);
     let out = f.step(
         Event::Tick {
             now_us: 1_000_000 + card_done_us(Job::Write, Outcome::Written),
@@ -495,6 +667,7 @@ fn a_sealed_backup_is_written_over_only_under_its_own_password() {
         Job::Write,
         Outcome::Failed(Error::Backup("Wrong password or damaged file")),
     );
+    first_tick(&mut f);
     f.step(Event::Tick { now_us: t }, &mut Live);
     assert_eq!(f.state(), State::BackupName { page: 0 });
     assert_eq!(f.typed().0, "SD0001");
@@ -534,8 +707,9 @@ fn a_sealed_backup_is_written_over_only_under_its_own_password() {
     overwrite(&mut f, &mut sd);
     type_on(&mut f, old_password);
     press(&mut f, keyboard::Key::Ok);
+    assert_eq!(opened_at(&mut f, &mut t), Screen::KpubEncrypt);
     assert!(matches!(
-        opened_at(&mut f, &mut t),
+        encrypt_yes(&mut f),
         Screen::Keyboard {
             typing: Typing::Password,
             ..
@@ -562,6 +736,7 @@ fn a_sealed_backup_is_written_over_only_under_its_own_password() {
     let original = mnemonic();
     assert!((0..original.len()).all(|i| words.index(i) == original.index(i)));
     t += card_done_us(Job::Write, Outcome::Written);
+    first_tick(&mut f);
     f.step(Event::Tick { now_us: t }, &mut Live);
     assert_eq!(
         f.state(),
@@ -620,9 +795,10 @@ fn a_file_the_unit_cannot_check_is_not_written_over() {
             "{case}"
         );
         assert_eq!(&on_card(&mut sd, b"SD0001  KAS"), file, "{case}");
+        first_tick(&mut f);
         f.step(
             Event::Tick {
-                now_us: VERIFIED_US + ERROR_US,
+                now_us: HOME_US + ERROR_US,
             },
             &mut Live,
         );
@@ -637,8 +813,9 @@ fn a_file_the_unit_cannot_check_is_not_written_over() {
     load(&mut f, &seedqr());
     f.step(home_button(), &mut Live);
     backup_as(&mut f, &mut sd, b"SD0001");
+    assert_eq!(overwrite(&mut f, &mut sd), Screen::KpubEncrypt);
     assert!(matches!(
-        overwrite(&mut f, &mut sd),
+        encrypt_yes(&mut f),
         Screen::Keyboard {
             typing: Typing::Password,
             ..
@@ -755,6 +932,7 @@ fn a_backup_on_the_card_is_restored() {
             outcome: Outcome::Failed(Error::Backup("Wrong password or damaged file"))
         }
     );
+    first_tick(&mut f);
     f.step(
         Event::Tick {
             now_us: t + card_done_us(
@@ -778,6 +956,7 @@ fn a_backup_on_the_card_is_restored() {
             outcome: Outcome::Failed(Error::Backup("Made on a P4: open it on a P4"))
         }
     );
+    first_tick(&mut f);
     t += 10_000_000;
     f.step(Event::Tick { now_us: t }, &mut Live);
 
@@ -796,6 +975,7 @@ fn a_backup_on_the_card_is_restored() {
         }
     );
     t += 10_000_000;
+    first_tick(&mut f);
     f.step(Event::Tick { now_us: t }, &mut Live);
     assert_eq!(f.state(), State::RestoreList { page: 0 });
 
@@ -942,6 +1122,7 @@ fn a_backup_is_deleted_from_the_list() {
         }
     );
     t.set(t.get() + 10_000_000);
+    first_tick(&mut f);
     f.step(Event::Tick { now_us: t.get() }, &mut Live);
     assert_eq!(f.state(), State::RestoreList { page: 0 });
     assert_eq!(f.backups().len(), 2, "both still there");
@@ -985,6 +1166,7 @@ fn a_backup_is_deleted_from_the_list() {
             outcome: Outcome::Listed { count: 0, extra: 0 }
         }
     );
+    first_tick(&mut f);
     f.step(
         Event::Tick {
             now_us: u64::MAX / 2,
@@ -1092,6 +1274,7 @@ fn a_backup_with_no_password_restores_with_none() {
         "{:?}",
         f.state()
     );
+    first_tick(&mut f);
     t.set(t.get() + 10_000_000);
     f.step(Event::Tick { now_us: t.get() }, &mut Live);
     assert_eq!(f.backups().len(), 2, "both still there");
@@ -1165,6 +1348,7 @@ fn a_card_failure_says_what_was_being_done() {
         assert!(!outcome.ok(), "{outcome:?}");
         assert_eq!(f.card_said().failed, failed);
         t += 10_000_000;
+        first_tick(f);
         f.step(Event::Tick { now_us: t }, &mut Live);
         (outcome, f.state())
     };

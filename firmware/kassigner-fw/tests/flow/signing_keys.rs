@@ -14,27 +14,40 @@
 // You should have received a copy of the GNU General Public License
 // along with this program. If not, see <https://www.gnu.org/licenses/>.
 
-//! Signing Keys and Import Raw Key: the kprvs and a private key shown, a raw
-//! key typed and used, and its dialogs.
+//! Signing Keys and Import Raw Key: the master, Kaspa and account keys
+//! shown as kprv and as xprv, a private key shown, a raw key typed and
+//! used, and its dialogs.
 
 use super::*;
 
 // ── Signing Keys ────────────────────────────────────────────────────────────
 
-/// A key's text, as kprv.
-fn kprv_text(k: &kassigner_crypto::bip32::ExtendedPrivateKey) -> String {
-    use kassigner_crypto::bip32::{PrivatePrefix, XPRV_TEXT_MAX};
-    let mut out = [0u8; XPRV_TEXT_MAX];
-    let n = k.to_text(PrivatePrefix::Kprv, &mut out).unwrap();
+/// A key's text under `prefix`.
+fn text_of(
+    k: &kassigner_crypto::bip32::ExtendedPrivateKey,
+    prefix: kassigner_crypto::bip32::PrivatePrefix,
+) -> String {
+    let mut out = [0u8; kassigner_crypto::bip32::XPRV_TEXT_MAX];
+    let n = k.to_text(prefix, &mut out).unwrap();
     String::from_utf8(out[..n].to_vec()).unwrap()
 }
 
-/// Private Key's DERIVING, on opening and after each change of chain or
+/// A key's text, as kprv.
+fn kprv_text(k: &kassigner_crypto::bip32::ExtendedPrivateKey) -> String {
+    text_of(k, kassigner_crypto::bip32::PrivatePrefix::Kprv)
+}
+
+/// A key's text, as xprv.
+fn xprv_text(k: &kassigner_crypto::bip32::ExtendedPrivateKey) -> String {
+    text_of(k, kassigner_crypto::bip32::PrivatePrefix::Xprv)
+}
+
+/// Address key's DERIVING, on opening and after each change of chain or
 /// index, and the tick that works the key out. No key is held while it is
 /// up.
 fn derived<const N: usize>(f: &mut Flow<'_, N>) -> kassigner_fw::flow::Output {
     assert_eq!(f.state(), State::KeyDeriving, "DERIVING first");
-    assert_eq!(f.key_text(), None, "no key while it is worked out");
+    assert!(!f.keeps_key(), "no key while it is worked out");
     let now_us = f.now_us() + 1;
     let out = f.step(Event::Tick { now_us }, &mut Live);
     assert_eq!(f.state(), State::Address, "the key, on the tick after");
@@ -53,14 +66,99 @@ fn signing_key<const N: usize>(f: &mut Flow<'_, N>, row: usize) -> kassigner_fw:
         &mut Live,
     );
     f.step(item(&menu::EXPORT, 2), &mut Live);
-    assert_eq!(
-        f.state(),
-        State::Menu {
-            menu: MenuId::SigningKeys,
-            page: 0
-        }
-    );
+    assert_eq!(f.state(), SIGNING_KEYS);
     f.step(item(&menu::SIGNING_KEYS, row), &mut Live)
+}
+
+/// The Signing Keys menu.
+const SIGNING_KEYS: State = State::Menu {
+    menu: MenuId::SigningKeys,
+    page: 0,
+};
+
+/// A key's menu of two text forms.
+fn forms(level: KeyLevel) -> State {
+    State::Menu {
+        menu: level.menu(),
+        page: 0,
+    }
+}
+
+/// A row of a key's two forms, kprv then xprv: DERIVING, no key held while
+/// it is up, then the key's text on the tick after.
+fn form<const N: usize>(
+    f: &mut Flow<'_, N>,
+    level: KeyLevel,
+    form: KeyForm,
+) -> kassigner_fw::flow::Output {
+    assert_eq!(f.state(), forms(level), "the key's two forms first");
+    let (m, row) = (f.menu(level.menu()), usize::from(form == KeyForm::Xprv));
+    let out = f.step(item(m, row), &mut Live);
+    assert_eq!(out.screen, Screen::KprvDeriving { level });
+    assert!(!f.keeps_key(), "nothing before the tick");
+    let now_us = f.now_us() + 1;
+    let out = f.step(Event::Tick { now_us }, &mut Live);
+    assert_eq!(f.state(), State::Kprv { level, form });
+    out
+}
+
+/// A key of the account keypad.
+fn pad(k: kassigner_fw::ui::keypad::Key) -> Event<'static> {
+    use kassigner_fw::ui::keypad;
+    tap_in(keypad::zone(SCALE, keypad::Target::Key(k)).unwrap())
+}
+
+/// Account key, from the home grid: the keypad, `digits` typed, GO.
+fn account_number<const N: usize>(f: &mut Flow<'_, N>, digits: &[u8]) {
+    use kassigner_fw::ui::keypad::Key;
+    signing_key(f, 2);
+    assert_eq!(f.state(), State::AccountNumber);
+    for &d in digits {
+        f.step(pad(Key::Digit(d)), &mut Live);
+    }
+    f.step(pad(Key::Go), &mut Live);
+}
+
+/// A key's question, up and holding no key: read and answered SHOW.
+fn show<const N: usize>(f: &mut Flow<'_, N>, key: Warned) -> kassigner_fw::flow::Output {
+    assert_eq!(f.state(), State::KeyWarn(key), "the key's question first");
+    assert!(!f.keeps_key(), "no key before SHOW");
+    read(f);
+    f.touch(answer(dialog::Target::Accept))
+}
+
+/// Master key, from the home grid: its question answered SHOW.
+fn master_key<const N: usize>(f: &mut Flow<'_, N>) {
+    signing_key(f, 0);
+    show(f, Warned::Master);
+}
+
+/// Kaspa key, from the home grid: its question answered SHOW.
+fn kaspa_key<const N: usize>(f: &mut Flow<'_, N>) {
+    signing_key(f, 1);
+    show(f, Warned::Kaspa);
+}
+
+/// Account key, from the home grid: its number, GO, its question answered
+/// SHOW.
+fn account_key<const N: usize>(f: &mut Flow<'_, N>, digits: &[u8]) {
+    account_number(f, digits);
+    show(f, Warned::Account);
+}
+
+/// Address key, from the home grid: its question, a seed's or a raw key's,
+/// answered SHOW.
+fn address_key<const N: usize>(f: &mut Flow<'_, N>, key: Warned) -> kassigner_fw::flow::Output {
+    signing_key(f, 3);
+    show(f, key)
+}
+
+/// A refusal's time, from the tick that starts its clock: home after it.
+fn rest<const N: usize>(f: &mut Flow<'_, N>) {
+    first_tick(f);
+    let now_us = f.now_us() + REFUSED_US;
+    f.step(Event::Tick { now_us }, &mut Live);
+    assert_eq!(f.state(), State::Home);
 }
 
 /// A tap on the text of the address screen's layout, `single` as drawn.
@@ -69,8 +167,8 @@ fn on_text(single: bool) -> Event<'static> {
     tap_in(screen::zone(SCALE, single, true, screen::Target::Address).unwrap())
 }
 
-/// **kprv Master is rusty-kaspa's**: a 24-word seed from rusty-kaspa's own
-/// mnemonic vectors (the kaspa mainnet entry) gives the kprv rusty-kaspa
+/// **Master key's kprv is rusty-kaspa's**: a 24-word seed from rusty-kaspa's
+/// own mnemonic vectors (the kaspa mainnet entry) gives the kprv rusty-kaspa
 /// writes for it.
 #[test]
 fn kprv_master_is_rusty_kaspas() {
@@ -83,11 +181,16 @@ fn kprv_master_is_rusty_kaspas() {
     let mut f: Flow<'_, 6> = booted(&mut mem, &[]);
     load(&mut f, &qr[..n]);
     f.step(home_button(), &mut Live);
-    let out = signing_key(&mut f, 0);
-    assert_eq!(out.screen, Screen::KprvDeriving);
-    assert_eq!(f.key_text(), None, "nothing before the tick");
-    let out = f.step(Event::Tick { now_us: 1 }, &mut Live);
-    assert_eq!(out.screen, Screen::Kprv { master: true });
+    master_key(&mut f);
+    let out = form(&mut f, KeyLevel::Master, KeyForm::Kprv);
+    assert_eq!(
+        out.screen,
+        Screen::Kprv {
+            level: KeyLevel::Master,
+            form: KeyForm::Kprv,
+            account: 0
+        }
+    );
     assert_eq!(
         f.key_text(),
         Some(
@@ -96,63 +199,268 @@ fn kprv_master_is_rusty_kaspas() {
     );
 }
 
-/// **Signing Keys shows the three keys and keeps none**: kprv Master (`m`),
-/// kprv Account (`m/44'/111111'/0'` with its origin), and Private Key, the
-/// Address screen over each address's key; each with its code. Once left,
-/// no key is held.
+/// **Kaspa key is the key at `m/44'/111111'`, in both forms.** The 12-word
+/// "abandon" test seed's, worked out apart from this tree: the same key
+/// under `kprv` and under `xprv`, and the parent whose fingerprint the
+/// account's key carries.
 #[test]
-fn signing_keys_shows_the_three_keys() {
+fn the_kaspa_key_is_the_one_above_the_account() {
+    use kassigner_crypto::bip32::{ExtendedPrivateKey, PrivatePrefix};
+    use kassigner_kaspa::derivation::SINGLE_ACCOUNT;
+    const KPRV: &str = "kprv63oPgsEUSTMTvzGofBUwoM5yhrqVWTPP2JoZAihN5vXoeLtRFSYWbvkaZ3DGtViVajUtBFquqtFd9q9HJE78YQjdLDyN4fKGxRgsTYvMaGW";
+    const XPRV: &str = "xprv9wnZLsHUEdsE8YaDfUvSJQE1mUarouHN1f4CZTRze14NHYfAHLXG4geEoWiJsPZYUQtZAxzdMpWDmGW3vb5J7EvqkJLT5b98D8Sc8XNirUQ";
+    const ACCOUNT: &str = "kprv65YUEJDB9cdBQreWqeparu9zQnQJGCVqtp69WS23QZPiwP5XdmB94bydJsK37ehzbYWXYroSZupcW5zKAjyJbeqojEKVTBXJdJN5tdBtM6k";
+    let phrase = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon \
+                  abandon about";
+    let m = bip39::from_words(phrase.split(' ')).unwrap();
+    let mut qr = [0u8; slot::SEEDQR_MAX];
+    let n = slot::to_seedqr(&m, &mut qr);
+    let mut mem = Memory::new();
+    let mut f: Flow<'_, 6> = booted(&mut mem, &[]);
+    load(&mut f, &qr[..n]);
+    f.step(home_button(), &mut Live);
+
+    kaspa_key(&mut f);
+    form(&mut f, KeyLevel::Kaspa, KeyForm::Kprv);
+    assert_eq!(f.key_text(), Some(KPRV));
+    f.step(back_button(), &mut Live);
+    form(&mut f, KeyLevel::Kaspa, KeyForm::Xprv);
+    assert_eq!(f.key_text(), Some(XPRV));
+
+    // One key, two texts; and the account's key is its child 0'.
+    let (p, kprv) = ExtendedPrivateKey::from_text(KPRV.as_bytes()).unwrap();
+    assert_eq!(p, PrivatePrefix::Kprv);
+    let (p, xprv) = ExtendedPrivateKey::from_text(XPRV.as_bytes()).unwrap();
+    assert_eq!(p, PrivatePrefix::Xprv);
+    assert_eq!(kprv.private_key(), xprv.private_key());
+    assert_eq!(kprv.chain_code(), xprv.chain_code());
+    assert_eq!((kprv.depth(), kprv.child_number()), (2, SINGLE_ACCOUNT[1]));
+    let account = kprv.derive_child(SINGLE_ACCOUNT[2]).unwrap();
+    assert_eq!(kprv_text(&account), ACCOUNT);
+    f.step(home_button(), &mut Live);
+    account_key(&mut f, &[]);
+    form(&mut f, KeyLevel::Account, KeyForm::Kprv);
+    assert_eq!(f.key_text(), Some(ACCOUNT));
+}
+
+/// **Every key and form is the one worked out apart from this tree.** The
+/// 12-word "abandon" test seed's master key and accounts 0 and 3 (its Kaspa
+/// key is in the test above), as kprv and as xprv, against texts made by a
+/// separate script (BIP39, BIP32 and Base58Check from the specifications
+/// alone; its master xprv is the one BIP39 wallets give for this seed).
+#[test]
+fn each_key_and_form_matches_vectors_made_apart() {
+    const MASTER: [&str; 2] = [
+        "kprv5y2qurMHCsXYqi1QoHPHz5JDcJ1FBjYgerR5Dehe7q5Co3TDm7n9q2T4dPDBwYwNYDvMR9XNAkaghw94L49vqPzvWxipwqSxRzD9jWrgb29",
+        "xprv9s21ZrQH143K3GJpoapnV8SFfukcVBSfeCficPSGfubmSFDxo1kuHnLisriDvSnRRuL2Qrg5ggqHKNVpxR86QEC8w35uxmGoggxtQTPvfUu",
+    ];
+    const ACCOUNT_0: [&str; 2] = [
+        "kprv65YUEJDB9cdBQreWqeparu9zQnQJGCVqtp69WS23QZPiwP5XdmB94bydJsK37ehzbYWXYroSZupcW5zKAjyJbeqojEKVTBXJdJN5tdBtM6k",
+        "xprv9yXdtJGAwo8wcQwvqxG5MxJ2UQ9fZePptALnuAkfxdvHaarGff9tXMsHZLp56YZ3VDvCYZxA5r5D7XM5o6wUAV329JgaU7M9t17pZTqtide",
+    ];
+    const ACCOUNT_3: [&str; 2] = [
+        "kprv65YUEJDB9cdBZTDUBiRWR2CN4Dxdd2512yGaQ2PXKLbp7tCrVWZV4X1fuq7ytUyKkDUNLJcLFvtkcNBpWMNVKhnbD6LSqDYjo1ynHydWpXu",
+        "xprv9yXdtJGAwo8wm1WtC1rzv5LQ7qhzvTxz2KXDnm89sR8Nm5ybXQYEXGuLAJd1sNpNdtt3L1m3ms9MDoYb8iLetXyodAhXr9Nb3ijWxpZV47X",
+    ];
+    let phrase = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon \
+                  abandon about";
+    let m = bip39::from_words(phrase.split(' ')).unwrap();
+    let mut qr = [0u8; slot::SEEDQR_MAX];
+    let n = slot::to_seedqr(&m, &mut qr);
+    let mut mem = Memory::new();
+    let mut f: Flow<'_, 6> = booted(&mut mem, &[]);
+    load(&mut f, &qr[..n]);
+
+    let both = |f: &mut Flow<'_, 6>, level: KeyLevel, want: [&str; 2]| {
+        form(f, level, KeyForm::Kprv);
+        assert_eq!(f.key_text(), Some(want[0]), "{level:?} kprv");
+        f.step(back_button(), &mut Live);
+        form(f, level, KeyForm::Xprv);
+        assert_eq!(f.key_text(), Some(want[1]), "{level:?} xprv");
+        f.step(home_button(), &mut Live);
+    };
+    f.step(home_button(), &mut Live);
+    master_key(&mut f);
+    both(&mut f, KeyLevel::Master, MASTER);
+    account_key(&mut f, &[]);
+    both(&mut f, KeyLevel::Account, ACCOUNT_0);
+    account_key(&mut f, &[3]);
+    both(&mut f, KeyLevel::Account, ACCOUNT_3);
+}
+
+/// **A seed's passphrase is in every key shown.** The "abandon" seed loaded
+/// with the passphrase `a`: its master key, Kaspa key and account 0, against
+/// texts made by the same separate script, none of them the keys the seed
+/// gives without it.
+#[test]
+fn the_passphrase_is_in_every_key() {
+    const MASTER: &str = "kprv5y2qurMHCsXYptvCPM4JUAyRuAMeZ1NiZXHDEfSrom2BGPphTAqSobWskFG1c69GARQoRZGUk9bViAPSjnQAqeFyosCf8aeCe3ggtpdUq91";
+    const KASPA: &str = "xprv9w4ZowEdUsGYtRaYqCqKxs9PV2Zxkbd17miFaxAgEy74spzYXW1CXMc8fov6hrYG8k7BXDz1wGk3WGYagDqRhhLfPDebQnAp8dgdk32krWo";
+    const ACCOUNT_0: &str = "kprv667jZmfJgXeqL7F6DZCpkFw2ZWS7kWP946GSP1iHTLXnNhZuHqyQUPwWYfhWLKfJNa6ERckL8GaohdHHFxAFnwLexQVHombBcmyHgQHtEB2";
+    let phrase = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon \
+                  abandon about";
+    let m = bip39::from_words(phrase.split(' ')).unwrap();
+    let mut qr = [0u8; slot::SEEDQR_MAX];
+    let n = slot::to_seedqr(&m, &mut qr);
+    let mut mem = Memory::new();
+    let mut f: Flow<'_, 6> = booted(&mut mem, &[]);
+    f.step(scan(), &mut Live);
+    f.step(Event::Code(&qr[..n]), &mut Live);
+    f.touch(answer(dialog::Target::Accept));
+    assert_eq!(f.state(), State::Passphrase { page: 0 });
+    // The passphrase, and again.
+    for _ in 0..2 {
+        f.step(key(0, keyboard::Key::Char(b'a')), &mut Live);
+        f.step(key(0, keyboard::Key::Ok), &mut Live);
+    }
+    opened(&mut f);
+    f.step(home_button(), &mut Live);
+
+    master_key(&mut f);
+    form(&mut f, KeyLevel::Master, KeyForm::Kprv);
+    assert_eq!(f.key_text(), Some(MASTER));
+    f.step(home_button(), &mut Live);
+    kaspa_key(&mut f);
+    form(&mut f, KeyLevel::Kaspa, KeyForm::Xprv);
+    assert_eq!(f.key_text(), Some(KASPA));
+    f.step(home_button(), &mut Live);
+    account_key(&mut f, &[]);
+    form(&mut f, KeyLevel::Account, KeyForm::Kprv);
+    assert_eq!(f.key_text(), Some(ACCOUNT_0));
+}
+
+/// **Signing Keys shows the four keys and keeps none**: Master key (`m`),
+/// Kaspa key (`m/44'/111111'`) after its question, Account key
+/// (`m/44'/111111'/0'` with its origin), each as kprv and as xprv with its
+/// code, and Address key, the Address screen over each address's key. Once
+/// left, no key is held.
+#[test]
+fn signing_keys_shows_the_four_keys() {
     use kassigner_crypto::bip32::ExtendedPrivateKey;
     use kassigner_fw::ui::{address as screen, keypad};
     use kassigner_kaspa::derivation::SINGLE_ACCOUNT;
     let mut mem = Memory::new();
     let mut f: Flow<'_, 6> = seeded(&mut mem);
     let master = master_of(&mnemonic());
-    let signing_keys = State::Menu {
-        menu: MenuId::SigningKeys,
-        page: 0,
-    };
 
-    // kprv Master.
-    signing_key(&mut f, 0);
-    f.step(Event::Tick { now_us: 1 }, &mut Live);
-    assert_eq!(f.state(), State::Kprv { master: true });
+    // Master key: its two forms, then the key in each.
+    master_key(&mut f);
+    form(&mut f, KeyLevel::Master, KeyForm::Kprv);
     let text = f.key_text().unwrap().to_owned();
     assert_eq!(text, kprv_text(&master));
     let (_, k) = ExtendedPrivateKey::from_text(text.as_bytes()).unwrap();
     assert_eq!(k.depth(), 0);
     let out = f.step(on_text(true), &mut Live);
-    assert_eq!(out.screen, Screen::KprvQr { master: true });
+    assert_eq!(
+        out.screen,
+        Screen::KprvQr {
+            level: KeyLevel::Master,
+            form: KeyForm::Kprv
+        }
+    );
     assert_eq!(read_back(&f.key_code().unwrap()), text.as_bytes());
     f.step(on_text(true), &mut Live);
-    assert_eq!(f.state(), State::Kprv { master: true });
+    assert_eq!(
+        f.state(),
+        State::Kprv {
+            level: KeyLevel::Master,
+            form: KeyForm::Kprv
+        }
+    );
     f.step(back_button(), &mut Live);
-    assert_eq!(f.state(), signing_keys);
-    assert_eq!(f.key_text(), None);
+    assert_eq!(f.state(), forms(KeyLevel::Master), "back to its two forms");
+    assert!(!f.keeps_key());
     assert!(f.key_code().is_none());
+    form(&mut f, KeyLevel::Master, KeyForm::Xprv);
+    let text = f.key_text().unwrap().to_owned();
+    assert_eq!(text, xprv_text(&master));
+    assert!(text.starts_with("xprv"));
+    f.step(on_text(true), &mut Live);
+    assert_eq!(read_back(&f.key_code().unwrap()), text.as_bytes());
+    f.step(on_text(true), &mut Live);
+    f.step(back_button(), &mut Live);
+    f.step(back_button(), &mut Live);
+    assert_eq!(f.state(), SIGNING_KEYS, "and from them to Signing Keys");
+    assert!(!f.keeps_key());
 
-    // kprv Account, with its origin.
+    // Kaspa key: the question first. A tap as it comes up answers nothing;
+    // Cancel returns; SHOW goes on.
     let out = f.step(item(&menu::SIGNING_KEYS, 1), &mut Live);
-    assert_eq!(out.screen, Screen::Kprv { master: false });
+    assert_eq!(
+        out.screen,
+        Screen::KeyWarn {
+            key: Warned::Kaspa,
+            account: Hidden(0)
+        }
+    );
+    f.touch(answer(dialog::Target::Accept));
+    assert_eq!(
+        f.state(),
+        State::KeyWarn(Warned::Kaspa),
+        "before it has been read"
+    );
+    read(&mut f);
+    f.touch(answer(dialog::Target::Cancel));
+    assert_eq!(f.state(), SIGNING_KEYS);
+    f.step(item(&menu::SIGNING_KEYS, 1), &mut Live);
+    read(&mut f);
+    f.touch(answer(dialog::Target::Accept));
+    let kaspa = master.derive_path(&SINGLE_ACCOUNT[..2]).unwrap();
+    form(&mut f, KeyLevel::Kaspa, KeyForm::Kprv);
+    let text = f.key_text().unwrap().to_owned();
+    assert_eq!(text, kprv_text(&kaspa));
+    let (_, k) = ExtendedPrivateKey::from_text(text.as_bytes()).unwrap();
+    assert_eq!((k.depth(), k.child_number()), (2, SINGLE_ACCOUNT[1]));
+    let purpose = master.derive_path(&SINGLE_ACCOUNT[..1]).unwrap();
+    assert_eq!(k.parent_fingerprint(), purpose.fingerprint());
+    f.step(back_button(), &mut Live);
+    form(&mut f, KeyLevel::Kaspa, KeyForm::Xprv);
+    assert_eq!(f.key_text(), Some(xprv_text(&kaspa).as_str()));
+    f.step(home_button(), &mut Live);
+    assert!(!f.keeps_key());
+
+    // Account key: the keypad on account 0, then that account's key with
+    // its origin.
+    let out = signing_key(&mut f, 2);
+    assert_eq!(
+        out.screen,
+        Screen::AccountNumber {
+            typed: Hidden(*b"0\0\0\0\0"),
+            len: 1
+        }
+    );
+    f.step(pad(keypad::Key::Go), &mut Live);
+    show(&mut f, Warned::Account);
+    let out = form(&mut f, KeyLevel::Account, KeyForm::Kprv);
+    assert_eq!(
+        out.screen,
+        Screen::Kprv {
+            level: KeyLevel::Account,
+            form: KeyForm::Kprv,
+            account: 0
+        }
+    );
     let text = f.key_text().unwrap().to_owned();
     let account = master.derive_path(&SINGLE_ACCOUNT).unwrap();
     assert_eq!(text, kprv_text(&account));
     let (_, k) = ExtendedPrivateKey::from_text(text.as_bytes()).unwrap();
     assert_eq!(k.depth(), 3);
     assert_eq!(k.child_number(), SINGLE_ACCOUNT[2]);
-    let parent = master.derive_path(&SINGLE_ACCOUNT[..2]).unwrap();
-    assert_eq!(k.parent_fingerprint(), parent.fingerprint());
+    assert_eq!(k.parent_fingerprint(), kaspa.fingerprint());
     f.step(on_text(true), &mut Live);
     assert_eq!(read_back(&f.key_code().unwrap()), text.as_bytes());
     f.step(on_text(true), &mut Live);
+    f.step(back_button(), &mut Live);
+    form(&mut f, KeyLevel::Account, KeyForm::Xprv);
+    assert_eq!(f.key_text(), Some(xprv_text(&account).as_str()));
     f.step(home_button(), &mut Live);
     assert_eq!(f.state(), State::Home);
-    assert_eq!(f.key_text(), None);
+    assert!(!f.keeps_key());
 
-    // Private Key: DERIVING first, a tap on it nothing; then receive key 0,
+    // Address key: DERIVING first, a tap on it nothing; then receive key 0,
     // the picker, the keypad, the code, each change under DERIVING.
     let w = wallet();
-    let out = signing_key(&mut f, 2);
+    let out = address_key(&mut f, Warned::Address);
     assert_eq!(out.screen, Screen::KeyDeriving);
     f.touch(back_button());
     assert_eq!(f.state(), State::KeyDeriving, "a tap while it derives");
@@ -194,11 +502,10 @@ fn signing_keys_shows_the_three_keys() {
     f.step(on(screen::Target::Index, true), &mut Live);
     assert_eq!(f.state(), State::AddressIndex);
     assert!(f.key_text().is_some(), "held while the keypad is up");
-    let key = |k| tap_in(keypad::zone(SCALE, keypad::Target::Key(k)).unwrap());
     for d in [7, 0, 0, 0, 0] {
-        f.step(key(keypad::Key::Digit(d)), &mut Live);
+        f.step(pad(keypad::Key::Digit(d)), &mut Live);
     }
-    f.step(key(keypad::Key::Go), &mut Live);
+    f.step(pad(keypad::Key::Go), &mut Live);
     derived(&mut f);
     assert_eq!(
         f.key_text(),
@@ -219,8 +526,8 @@ fn signing_keys_shows_the_three_keys() {
     f.step(on(screen::Target::Address, false), &mut Live);
     assert_eq!(f.state(), State::Address);
     f.step(back_button(), &mut Live);
-    assert_eq!(f.state(), signing_keys);
-    assert_eq!(f.key_text(), None);
+    assert_eq!(f.state(), SIGNING_KEYS);
+    assert!(!f.keeps_key());
 
     // Address, after it: addresses again.
     f.step(home_button(), &mut Live);
@@ -235,33 +542,239 @@ fn signing_keys_shows_the_three_keys() {
         }
     );
     assert_eq!(f.address_text(), address_of(Path::receive(0)));
-    assert_eq!(f.key_text(), None);
+    assert!(!f.keeps_key());
+}
+
+/// **Every Signing Keys row asks before it shows a key.** Master, Kaspa and
+/// Address key ask on the row's tap, Account key after its number's GO,
+/// with that number in the question. No key is held while a question is
+/// up. A tap as it comes up answers nothing, nor does a slide onto SHOW;
+/// Cancel and Back return to Signing Keys, Home goes home, and only SHOW
+/// goes on. A row refused is refused before its question.
+#[test]
+fn every_key_asks_before_it_is_shown() {
+    let mut mem = Memory::new();
+    let mut f: Flow<'_, 6> = seeded(&mut mem);
+    let asked = |key, account| Screen::KeyWarn {
+        key,
+        account: Hidden(account),
+    };
+    for (row, key) in [
+        (0, Warned::Master),
+        (1, Warned::Kaspa),
+        (3, Warned::Address),
+    ] {
+        f.step(home_button(), &mut Live);
+        let out = signing_key(&mut f, row);
+        assert_eq!(out.screen, asked(key, 0), "row {row}");
+        assert!(!f.keeps_key(), "{key:?}: nothing derived yet");
+        f.touch(answer(dialog::Target::Accept));
+        assert_eq!(f.state(), State::KeyWarn(key), "before it has been read");
+        read(&mut f);
+        slide(
+            &mut f,
+            point(answer(dialog::Target::Cancel)),
+            point(answer(dialog::Target::Accept)),
+        );
+        assert_eq!(f.state(), State::KeyWarn(key), "a slide onto SHOW");
+        f.touch(answer(dialog::Target::Cancel));
+        assert_eq!(f.state(), SIGNING_KEYS, "{key:?}: Cancel");
+        f.step(item(&menu::SIGNING_KEYS, row), &mut Live);
+        read(&mut f);
+        f.touch(back_button());
+        assert_eq!(f.state(), SIGNING_KEYS, "{key:?}: Back");
+        assert!(!f.keeps_key(), "{key:?}: Back made no key");
+        f.step(item(&menu::SIGNING_KEYS, row), &mut Live);
+        read(&mut f);
+        f.touch(home_button());
+        assert_eq!(f.state(), State::Home, "{key:?}: Home");
+        assert!(!f.keeps_key(), "{key:?}: and no key was made");
+    }
+
+    // Account key: the keypad first, then the question with the number.
+    account_number(&mut f, &[3]);
+    assert_eq!(f.state(), State::KeyWarn(Warned::Account));
+    read(&mut f);
+    f.touch(answer(dialog::Target::Cancel));
+    assert_eq!(f.state(), SIGNING_KEYS, "Cancel, not back to the keypad");
+    f.step(home_button(), &mut Live);
+    account_number(&mut f, &[3]);
+    read(&mut f);
+    f.touch(back_button());
+    assert_eq!(f.state(), SIGNING_KEYS, "Back, the same");
+    assert!(!f.keeps_key(), "and neither made a key");
+    f.step(home_button(), &mut Live);
+    account_number(&mut f, &[3]);
+    let out = f.step(Event::Tick { now_us: f.now_us() }, &mut Live);
+    assert_eq!(out.screen, asked(Warned::Account, 3));
+    show(&mut f, Warned::Account);
+    assert_eq!(f.state(), forms(KeyLevel::Account));
+
+    // SHOW on Address key goes on to the address screen's key, held while
+    // its screens are up and wiped once they are left.
+    f.step(home_button(), &mut Live);
+    address_key(&mut f, Warned::Address);
+    derived(&mut f);
+    assert!(f.key_text().is_some());
+    assert!(f.keeps_key(), "held while it is shown");
+    f.step(home_button(), &mut Live);
+    assert!(!f.keeps_key(), "and wiped on the way out");
+
+    // A raw key has no account above it, and its question says so; the rows
+    // that need a master key are refused with no question.
+    let hex = private_hex(&wallet(), Path::receive(5));
+    let mut mem = Memory::new();
+    let mut f: Flow<'_, 6> = booted(&mut mem, &[]);
+    raw_key_keyboard(&mut f);
+    type_hex(&mut f, &hex);
+    let out = f.step(hex_key(&f, keyboard::Key::Ok), &mut Live);
+    settled(&mut f, out);
+    read(&mut f);
+    f.touch(answer(dialog::Target::Accept));
+    while matches!(f.state(), State::Opening { .. }) {
+        f.step(
+            Event::Tick {
+                now_us: 2_000_000_000,
+            },
+            &mut Live,
+        );
+    }
+    f.step(home_button(), &mut Live);
+    for row in 0..3 {
+        signing_key(&mut f, row);
+        assert_eq!(f.state(), State::Refused(Refusal::NoMaster), "row {row}");
+        rest(&mut f);
+    }
+    let out = signing_key(&mut f, 3);
+    assert_eq!(out.screen, asked(Warned::RawKey, 0));
+    read(&mut f);
+    f.touch(answer(dialog::Target::Cancel));
+    assert_eq!(f.state(), SIGNING_KEYS, "a raw key's: Cancel");
+    f.step(item(&menu::SIGNING_KEYS, 3), &mut Live);
+    read(&mut f);
+    f.touch(back_button());
+    assert_eq!(f.state(), SIGNING_KEYS, "a raw key's: Back");
+    assert!(!f.keeps_key(), "and neither made a key");
+    f.step(item(&menu::SIGNING_KEYS, 3), &mut Live);
+    show(&mut f, Warned::RawKey);
+    derived(&mut f);
+    assert_eq!(f.key_text(), Some(hex.as_str()));
+}
+
+/// **Account key takes the account's number.** Its keypad opens on 0, the
+/// account the unit signs for; a digit replaces that lone 0; five digits at
+/// most; C clears, and GO on nothing does nothing. The key is the one at
+/// `m/44'/111111'/n'`, its number on its screen, and the next visit opens
+/// on 0 again.
+#[test]
+fn account_key_takes_the_accounts_number() {
+    use kassigner_crypto::bip32::ExtendedPrivateKey;
+    use kassigner_fw::ui::keypad::Key;
+    use kassigner_kaspa::derivation::{single_account, SINGLE_ACCOUNT};
+    let mut mem = Memory::new();
+    let mut f: Flow<'_, 6> = seeded(&mut mem);
+    let master = master_of(&mnemonic());
+    let typed = |out: kassigner_fw::flow::Output| match out.screen {
+        Screen::AccountNumber { typed, len } => {
+            String::from_utf8(typed.0[..usize::from(len)].to_vec()).unwrap()
+        }
+        other => panic!("{other:?}"),
+    };
+
+    assert_eq!(typed(signing_key(&mut f, 2)), "0");
+    let out = f.step(pad(Key::Digit(3)), &mut Live);
+    assert_eq!(typed(out), "3", "the lone 0 replaced");
+    let out = f.step(pad(Key::Digit(0)), &mut Live);
+    assert_eq!(typed(out), "30");
+    let out = f.step(pad(Key::Clear), &mut Live);
+    assert_eq!(typed(out), "");
+    f.step(pad(Key::Go), &mut Live);
+    assert_eq!(f.state(), State::AccountNumber, "GO on nothing");
+    let mut out = None;
+    for d in [9, 9, 9, 9, 9, 9] {
+        out = Some(f.step(pad(Key::Digit(d)), &mut Live));
+    }
+    assert_eq!(typed(out.unwrap()), "99999", "five digits at most");
+    f.step(back_button(), &mut Live);
+    assert_eq!(f.state(), SIGNING_KEYS);
+
+    // Account 3, in both forms.
+    f.step(home_button(), &mut Live);
+    account_key(&mut f, &[3]);
+    let out = form(&mut f, KeyLevel::Account, KeyForm::Kprv);
+    assert_eq!(
+        out.screen,
+        Screen::Kprv {
+            level: KeyLevel::Account,
+            form: KeyForm::Kprv,
+            account: 3
+        }
+    );
+    let third = master.derive_path(&single_account(3)).unwrap();
+    let text = f.key_text().unwrap().to_owned();
+    assert_eq!(text, kprv_text(&third));
+    let (_, k) = ExtendedPrivateKey::from_text(text.as_bytes()).unwrap();
+    assert_eq!(k.depth(), 3);
+    assert_eq!(k.child_number(), single_account(3)[2]);
+    let kaspa = master.derive_path(&SINGLE_ACCOUNT[..2]).unwrap();
+    assert_eq!(k.parent_fingerprint(), kaspa.fingerprint());
+    assert_ne!(
+        text,
+        kprv_text(&master.derive_path(&SINGLE_ACCOUNT).unwrap()),
+        "not account 0"
+    );
+    f.step(back_button(), &mut Live);
+    form(&mut f, KeyLevel::Account, KeyForm::Xprv);
+    assert_eq!(f.key_text(), Some(xprv_text(&third).as_str()));
+
+    // The largest number the keypad takes.
+    f.step(home_button(), &mut Live);
+    account_key(&mut f, &[9, 9, 9, 9, 9]);
+    form(&mut f, KeyLevel::Account, KeyForm::Kprv);
+    let last = master.derive_path(&single_account(99_999)).unwrap();
+    assert_eq!(f.key_text(), Some(kprv_text(&last).as_str()));
+
+    // And 0 again on the next visit.
+    f.step(home_button(), &mut Live);
+    assert_eq!(typed(signing_key(&mut f, 2)), "0");
 }
 
 /// **Signing Keys follows the seed in use**: a v1.0.7 xprv backup at the
-/// master, or at the account (no master; kprv Account keeps the zero parent
-/// fingerprint v1.0.7 wrote).
+/// master, or at the account. The account one has no master above it: no
+/// Master key, no Kaspa key and no account but `0'`, whose key keeps the
+/// zero parent fingerprint v1.0.7 wrote.
 #[test]
 fn signing_keys_follow_the_seed_in_use() {
     use kassigner_crypto::bip32::ExtendedPrivateKey;
     use kassigner_kaspa::bip32_public::ChildNumber;
-    use kassigner_kaspa::derivation::SINGLE_ACCOUNT;
+    use kassigner_kaspa::derivation::{single_account, SINGLE_ACCOUNT};
     let master = master_of(&mnemonic());
     let account = master.derive_path(&SINGLE_ACCOUNT).unwrap();
     let w = wallet();
 
-    // A master xprv.
+    // A master xprv: every key, as from the words.
     let mut mem = Memory::new();
     let mut f: Flow<'_, 6> = booted(&mut mem, &[]);
     restore_xprv(&mut f, master.clone());
-    signing_key(&mut f, 0);
-    f.step(Event::Tick { now_us: 1 }, &mut Live);
+    master_key(&mut f);
+    form(&mut f, KeyLevel::Master, KeyForm::Kprv);
     assert_eq!(f.key_text(), Some(kprv_text(&master).as_str()));
-    f.step(back_button(), &mut Live);
-    f.step(item(&menu::SIGNING_KEYS, 1), &mut Live);
+    f.step(home_button(), &mut Live);
+    kaspa_key(&mut f);
+    form(&mut f, KeyLevel::Kaspa, KeyForm::Kprv);
+    let kaspa = master.derive_path(&SINGLE_ACCOUNT[..2]).unwrap();
+    assert_eq!(f.key_text(), Some(kprv_text(&kaspa).as_str()));
+    f.step(home_button(), &mut Live);
+    account_key(&mut f, &[]);
+    form(&mut f, KeyLevel::Account, KeyForm::Kprv);
     assert_eq!(f.key_text(), Some(kprv_text(&account).as_str()));
-    f.step(back_button(), &mut Live);
-    f.step(item(&menu::SIGNING_KEYS, 2), &mut Live);
+    f.step(home_button(), &mut Live);
+    account_key(&mut f, &[2]);
+    form(&mut f, KeyLevel::Account, KeyForm::Kprv);
+    let second = master.derive_path(&single_account(2)).unwrap();
+    assert_eq!(f.key_text(), Some(kprv_text(&second).as_str()));
+    f.step(home_button(), &mut Live);
+    address_key(&mut f, Warned::Address);
     derived(&mut f);
     assert_eq!(
         f.key_text(),
@@ -280,26 +793,32 @@ fn signing_keys_follow_the_seed_in_use() {
     let mut mem = Memory::new();
     let mut f: Flow<'_, 6> = booted(&mut mem, &[]);
     restore_xprv(&mut f, v107.clone());
-    signing_key(&mut f, 0);
+    for row in [0, 1] {
+        signing_key(&mut f, row);
+        assert_eq!(
+            f.state(),
+            State::Refused(Refusal::NoMaster),
+            "no master above it, row {row}"
+        );
+        assert!(!f.keeps_key());
+        rest(&mut f);
+    }
+    account_number(&mut f, &[1]);
     assert_eq!(
         f.state(),
-        State::Refused(Refusal::NoPhrase),
-        "no master above it"
+        State::Refused(Refusal::NoMaster),
+        "no way from account 0 to account 1"
     );
-    assert_eq!(f.key_text(), None);
-    // The refusal's time, from the last tick the restore reported.
-    f.step(
-        Event::Tick {
-            now_us: VERIFIED_US + REFUSED_US,
-        },
-        &mut Live,
-    );
-    assert_eq!(f.state(), State::Home);
-    signing_key(&mut f, 1);
+    rest(&mut f);
+    account_key(&mut f, &[]);
+    form(&mut f, KeyLevel::Account, KeyForm::Kprv);
     assert_eq!(f.key_text(), Some(kprv_text(&v107).as_str()));
     assert_ne!(kprv_text(&v107), kprv_text(&account), "the origin kept");
     f.step(back_button(), &mut Live);
-    f.step(item(&menu::SIGNING_KEYS, 2), &mut Live);
+    form(&mut f, KeyLevel::Account, KeyForm::Xprv);
+    assert_eq!(f.key_text(), Some(xprv_text(&v107).as_str()));
+    f.step(home_button(), &mut Live);
+    address_key(&mut f, Warned::Address);
     derived(&mut f);
     assert_eq!(
         f.key_text(),
@@ -309,8 +828,8 @@ fn signing_keys_follow_the_seed_in_use() {
 
 /// **Import Raw Key takes a private key in hex and uses it.** OK needs all
 /// 64 digits; zero is refused. A raw key has no checksum, so its address is
-/// shown first, Cancel keeping the text for a typo. kprv Master is refused,
-/// a raw key having no tree.
+/// shown first, Cancel keeping the text for a typo. Master, Kaspa and
+/// Account key are refused, a raw key having no tree.
 #[test]
 fn a_raw_key_is_typed_and_used() {
     use kassigner_fw::flow::{Typing, RAW_KEY_HEX};
@@ -355,6 +874,7 @@ fn a_raw_key_is_typed_and_used() {
     settled(&mut f, out);
     assert_eq!(f.state(), State::Refused(Refusal::NotAKey));
     assert_eq!(f.typed().0, "");
+    first_tick(&mut f);
     f.step(
         Event::Tick {
             now_us: 1_000_000_000,
@@ -393,7 +913,7 @@ fn a_raw_key_is_typed_and_used() {
     }
     assert!(matches!(f.state(), State::Seeds { .. }), "{:?}", f.state());
     f.step(home_button(), &mut Live);
-    signing_key(&mut f, 2);
+    address_key(&mut f, Warned::RawKey);
     let out = derived(&mut f);
     assert_eq!(
         out.screen,
@@ -405,8 +925,27 @@ fn a_raw_key_is_typed_and_used() {
     );
     assert_eq!(f.key_text(), Some(hex.as_str()));
     f.step(home_button(), &mut Live);
-    signing_key(&mut f, 0);
-    assert_eq!(f.state(), State::Refused(Refusal::NoPhrase));
+    for row in 0..3 {
+        signing_key(&mut f, row);
+        assert_eq!(f.state(), State::Refused(Refusal::NoMaster), "row {row}");
+        first_tick(&mut f);
+        let now_us = f.now_us() + REFUSED_US;
+        f.step(Event::Tick { now_us }, &mut Live);
+        assert_eq!(f.state(), State::Home);
+    }
+    // No kpub either, of the account or as a cosigner: both come from a
+    // master key, and the refusal says that, not "mnemonic seed".
+    for row in [0, 2] {
+        watch_only(&mut f, row);
+        first_tick(&mut f);
+        assert_eq!(
+            f.state(),
+            State::Refused(Refusal::NoMaster),
+            "Watch-Only row {row}"
+        );
+        let now_us = f.now_us() + REFUSED_US;
+        f.step(Event::Tick { now_us }, &mut Live);
+    }
 }
 
 /// **LOAD SEED? and IMPORT KEY? answer only a tap down and up on the same
@@ -501,6 +1040,10 @@ fn a_double_tap_answers_neither_question() {
     )
     .unwrap();
     let twice = over(ok);
+    // Time goes by on the keyboard: the question's time is its own, from
+    // when it comes up, not the keyboard's.
+    let typing = f.now_us() + 10 * SETTLE_US;
+    f.step(Event::Tick { now_us: typing }, &mut Live);
     let out = f.touch(twice);
     settled(&mut f, out);
     assert_eq!(f.state(), State::RawKeyConfirm, "OK");
@@ -566,7 +1109,7 @@ fn a_double_tap_answers_neither_question() {
     );
 }
 
-/// **A raw key signs a message under its own address, after Private Key**
+/// **A raw key signs a message under its own address, after Address key**
 /// left the Address screen in its key mode (Sign Message with a raw key
 /// asks at once, with no Address screen to reset it). SIGN MESSAGE? and the
 /// result show the key's address, and the signature verifies against it.
@@ -594,9 +1137,9 @@ fn a_raw_key_signs_under_its_address_after_private_key() {
         );
     }
     f.step(home_button(), &mut Live);
-    signing_key(&mut f, 2);
+    address_key(&mut f, Warned::RawKey);
     derived(&mut f);
-    assert_eq!(f.key_text(), Some(hex.as_str()), "Private Key, opened");
+    assert_eq!(f.key_text(), Some(hex.as_str()), "Address key, opened");
     f.step(home_button(), &mut Live);
 
     sign_message(&mut f, 0);

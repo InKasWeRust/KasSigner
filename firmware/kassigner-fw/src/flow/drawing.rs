@@ -36,6 +36,7 @@ impl<'b, const N: usize> Flow<'b, N> {
             State::Boot => Screen::Booting,
             State::Halted(h) => Screen::Halted(h),
             State::Verified(check) => Screen::Verified(check),
+            State::Stateless => Screen::Stateless,
             State::Home => Screen::Home,
             State::Wiped => Screen::Wiped,
             State::Menu { menu, page } => Screen::Menu { menu, page },
@@ -282,6 +283,7 @@ impl<'b, const N: usize> Flow<'b, N> {
             State::KpubEncrypt => Screen::KpubEncrypt,
             State::BackupNoPassword { armed, held_since } => Screen::BackupNoPassword {
                 hold: self.held(armed, held_since),
+                guarded: self.backup_guarded(),
             },
             State::KpubScanned => Screen::KpubScanned,
             State::CreateMultisig { m, n } => Screen::CreateMultisig { m, n },
@@ -364,9 +366,25 @@ impl<'b, const N: usize> Flow<'b, N> {
                 change: self.addr_change,
                 index: self.addr_index,
             },
-            State::Kprv { master } => Screen::Kprv { master },
-            State::KprvQr { master } => Screen::KprvQr { master },
-            State::KprvDeriving => Screen::KprvDeriving,
+            State::Kprv { level, form } => Screen::Kprv {
+                level,
+                form,
+                account: self.key_account,
+            },
+            State::KprvQr { level, form } => Screen::KprvQr { level, form },
+            State::KprvDeriving { level, .. } => Screen::KprvDeriving { level },
+            State::KeyWarn(key) => Screen::KeyWarn {
+                key,
+                account: Hidden(if key == Warned::Account {
+                    self.key_account
+                } else {
+                    0
+                }),
+            },
+            State::AccountNumber => Screen::AccountNumber {
+                typed: Hidden(self.pad),
+                len: self.pad_len as u8,
+            },
             State::KeyDeriving => Screen::KeyDeriving,
             State::GroupDeriving => {
                 let (done, total) = self.branches.progress();

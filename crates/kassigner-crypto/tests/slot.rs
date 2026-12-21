@@ -602,7 +602,7 @@ fn a_backup_round_trips_without_the_passphrase() {
 
         assert!(matches!(
             open_slot(&file[..n], b"wrong", b"", None),
-            Err(BackupError::Container(_))
+            Err(BackupError::Container(OpenError::Authentication))
         ));
     }
 }
@@ -657,6 +657,46 @@ fn backups_refuse() {
     );
 }
 
+/// A backup is read back only as `kprv`. The text form also reads `ktrv`
+/// and BIP32's own `xprv` (Signing Keys shows a key under it), and a card
+/// holding a key under either is refused, though the key itself is one
+/// this unit would take as `kprv`.
+#[test]
+fn a_backup_holding_an_xprv_or_ktrv_text_is_refused() {
+    use kassigner_crypto::backup::FILE_MAX;
+    use kassigner_crypto::bip32::{PrivatePrefix, XPRV_TEXT_MAX};
+    use kassigner_crypto::container::seal;
+    use kassigner_protocol::container::Purpose;
+    let master = ExtendedPrivateKey::from_seed(&[5; 32]).unwrap();
+    for k in [master.clone(), master.derive_path(&SINGLE_ACCOUNT).unwrap()] {
+        for (prefix, taken) in [
+            (PrivatePrefix::Kprv, true),
+            (PrivatePrefix::Xprv, false),
+            (PrivatePrefix::Ktrv, false),
+        ] {
+            let mut text = [0u8; XPRV_TEXT_MAX];
+            let n = k.to_text(prefix, &mut text).unwrap();
+            let mut file = [0u8; FILE_MAX];
+            let m = seal(
+                Purpose::Xprv,
+                &text[..n],
+                CARD_PASSWORD,
+                &[1; 16],
+                &[2; 12],
+                SealKdf::Pbkdf2Sha256,
+                &mut file,
+            )
+            .expect("seal");
+            let back = open_slot(&file[..m], CARD_PASSWORD, b"", None);
+            if taken {
+                assert!(matches!(back, Ok(Slot::Xprv(_))), "{prefix:?}");
+            } else {
+                assert_eq!(back.err(), Some(BackupError::Malformed), "{prefix:?}");
+            }
+        }
+    }
+}
+
 /// An xprv slot seals into an xprv container and opens back to the same key.
 #[test]
 fn an_xprv_backup_round_trips() {
@@ -699,7 +739,7 @@ fn an_xprv_backup_round_trips() {
     file[5] = 2; // purpose byte: seed → xprv
     assert!(matches!(
         open_slot(&file[..m], CARD_PASSWORD, b"", None),
-        Err(BackupError::Container(_))
+        Err(BackupError::Container(OpenError::Authentication))
     ));
 }
 
@@ -733,6 +773,31 @@ fn an_argon2id_backup_needs_the_memory_to_open() {
     let a = slots.store(slot).unwrap();
     let b = slots.store(back).unwrap();
     assert_eq!(a, b);
+
+    // Under Argon2id too, a seed's words are sealed with no password if
+    // their owner so chooses, with a passphrase or with none, and open
+    // under the empty password and no other.
+    for passphrase in [&b"secret"[..], b""] {
+        let slot = Slot::mnemonic(mnemonic(1), passphrase).unwrap();
+        let n = seal_slot(
+            &slot,
+            b"",
+            &[3; 16],
+            &[4; 12],
+            SealKdf::Argon2id(&mut memory),
+            &mut file,
+        )
+        .expect("no password");
+        assert_eq!(
+            open_slot(&file[..n], CARD_PASSWORD, passphrase, Some(&mut memory)).err(),
+            Some(BackupError::Container(OpenError::Authentication))
+        );
+        let back = open_slot(&file[..n], b"", passphrase, Some(&mut memory)).expect("open");
+        let mut slots: Slots<SLOTS> = Slots::new();
+        let a = slots.store(slot).unwrap();
+        let b = slots.store(back).unwrap();
+        assert_eq!(a, b);
+    }
 }
 
 /// A taken mnemonic leaves nothing behind. A move copies and marks the
@@ -887,16 +952,18 @@ fn a_seed_shows_its_master_fingerprint() {
     assert_ne!(with_passphrase.fingerprint(), w.fingerprint());
 }
 
-/// **A card alone never opens the funds.** A seed with a passphrase may be
-/// sealed under no password: the file is sealed all the same, its words not
-/// readable in it, and opens under the empty password and no other. A seed
-/// with no passphrase, and a key with none to have, is refused the same; so
-/// is a weak password typed for a seed that has a passphrase, since only the
-/// empty one is the choice of none. The steps hold the same rule and seal
+/// **A seed's words may be sealed under no password, and nothing else
+/// may.** With a passphrase or with none, the file is sealed all the same,
+/// its words not readable in it, and opens under the empty password and no
+/// other. A key with no words is refused; so is a weak password typed for a
+/// seed, since only the empty one is the choice of none. Only a seed with a
+/// passphrase is still guarded by it. The steps hold the same rule and seal
 /// the same file.
 #[test]
-fn a_seed_goes_without_a_password_only_behind_its_passphrase() {
-    use kassigner_crypto::backup::{passphrase_guards, seal_slot_with_key, sealing_steps};
+fn a_seed_may_go_without_a_password_and_nothing_else_may() {
+    use kassigner_crypto::backup::{
+        passphrase_guards, password_optional, seal_slot_with_key, sealing_steps,
+    };
     use kassigner_crypto::container::PBKDF2_ITERATIONS;
 
     let (salt, nonce) = ([7u8; 16], [9u8; 12]);
@@ -907,6 +974,17 @@ fn a_seed_goes_without_a_password_only_behind_its_passphrase() {
     assert!(!passphrase_guards(&bare));
     assert!(!passphrase_guards(&raw));
     assert!(!passphrase_guards(&Slot::Empty));
+    let account = Slot::Xprv(
+        ExtendedPrivateKey::from_seed(&[5; 32])
+            .unwrap()
+            .derive_path(&SINGLE_ACCOUNT)
+            .unwrap(),
+    );
+    assert!(password_optional(&guarded));
+    assert!(password_optional(&bare));
+    assert!(!password_optional(&account));
+    assert!(!password_optional(&raw));
+    assert!(!password_optional(&Slot::Empty));
 
     let none_typed = Some(BackupError::WeakPassword(Weakness::TooShort {
         have: 0,
@@ -916,30 +994,59 @@ fn a_seed_goes_without_a_password_only_behind_its_passphrase() {
         seal_slot(slot, password, &salt, &nonce, SealKdf::Pbkdf2Sha256, file)
     };
 
-    // No passphrase: no password is refused, before anything is written.
+    // No words: no password is refused, before anything is written.
     let mut file = [0u8; SEED_FILE_MAX];
-    assert_eq!(seal(&bare, b"", &mut file).err(), none_typed);
+    assert_eq!(seal(&account, b"", &mut file).err(), none_typed);
     assert_eq!(seal(&raw, b"", &mut file).err(), none_typed);
     assert!(file.iter().all(|&b| b == 0), "nothing written");
-    assert_eq!(sealing_steps(&bare, b"", &salt).err(), none_typed);
+    assert_eq!(sealing_steps(&account, b"", &salt).err(), none_typed);
     assert_eq!(
         sealing_steps(&raw, b"", &salt).err(),
         Some(BackupError::NotBackedUp)
     );
 
-    // A passphrase, and a password typed all the same: held to the policy.
-    assert!(matches!(
-        seal(&guarded, b"short", &mut file),
-        Err(BackupError::WeakPassword(Weakness::TooShort {
-            have: 5,
-            ..
-        }))
-    ));
-    assert!(matches!(
-        sealing_steps(&guarded, b"short", &salt),
-        Err(BackupError::WeakPassword(_))
-    ));
+    // A seed, and a password typed all the same: held to the policy.
+    for seed in [&guarded, &bare] {
+        assert!(matches!(
+            seal(seed, b"short", &mut file),
+            Err(BackupError::WeakPassword(Weakness::TooShort {
+                have: 5,
+                ..
+            }))
+        ));
+        assert!(matches!(
+            sealing_steps(seed, b"short", &salt),
+            Err(BackupError::WeakPassword(Weakness::TooShort {
+                have: 5,
+                ..
+            }))
+        ));
+    }
     assert!(file.iter().all(|&b| b == 0), "nothing written");
+
+    // No passphrase and no password: sealed, the words not in the file, and
+    // opened under the empty password alone.
+    let n = seal(&bare, b"", &mut file).expect("no password, its owner's choice");
+    let mut plain = [0u8; SEED_PLAINTEXT_MAX];
+    let Slot::Mnemonic { mnemonic, .. } = &bare else {
+        unreachable!()
+    };
+    let words = seed_plaintext(mnemonic, &mut plain);
+    assert!(
+        !file[..n].windows(words).any(|w| w == &plain[..words]),
+        "sealed: the words are not readable in the file"
+    );
+    let back = open_slot(&file[..n], b"", b"", None).expect("opens under no password");
+    let mut slots: Slots<SLOTS> = Slots::new();
+    let a = slots.store(bare.clone()).unwrap();
+    let b = slots.store(back).unwrap();
+    assert_eq!(a, b, "the same words");
+    assert!(matches!(
+        open_slot(&file[..n], CARD_PASSWORD, b"", None),
+        Err(BackupError::Container(OpenError::Authentication))
+    ));
+    assert!(sealing_steps(&bare, b"", &salt).is_ok(), "the same rule");
+    file = [0u8; SEED_FILE_MAX];
 
     // A passphrase and no password: sealed, the words not in the file.
     let n = seal(&guarded, b"", &mut file).expect("no password, behind a passphrase");
@@ -960,7 +1067,7 @@ fn a_seed_goes_without_a_password_only_behind_its_passphrase() {
     assert_eq!(a, b, "the same words, once the passphrase is typed again");
     assert!(matches!(
         open_slot(&file[..n], CARD_PASSWORD, b"secret", None),
-        Err(BackupError::Container(_))
+        Err(BackupError::Container(OpenError::Authentication))
     ));
 
     // In steps: the same rule, the same file.

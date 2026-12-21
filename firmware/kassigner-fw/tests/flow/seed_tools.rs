@@ -331,7 +331,13 @@ fn a_dice_seed_is_made_shown_and_opened() {
         f.step(on_dice(Target::Face(1), i), &mut Live);
     }
     assert_eq!(f.state(), State::DiceRefused);
-    let out = f.step(Event::Tick { now_us: 10_000_000 }, &mut Live);
+    first_tick(&mut f);
+    let out = f.step(
+        Event::Tick {
+            now_us: HOME_US + 10_000_000,
+        },
+        &mut Live,
+    );
     assert_eq!(
         f.state(),
         State::Menu {
@@ -346,7 +352,12 @@ fn a_dice_seed_is_made_shown_and_opened() {
         tap_in(count_zone(SCALE, Count::Words(12)).unwrap()),
         &mut Live,
     );
-    let out = f.step(Event::Tick { now_us: 11_000_000 }, &mut Live);
+    let out = f.step(
+        Event::Tick {
+            now_us: HOME_US + 11_000_000,
+        },
+        &mut Live,
+    );
     assert_eq!(
         out.screen,
         Screen::Dice {

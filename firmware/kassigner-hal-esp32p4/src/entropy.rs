@@ -14,7 +14,7 @@
 // You should have received a copy of the GNU General Public License
 // along with this program. If not, see <https://www.gnu.org/licenses/>.
 
-//! Hardware entropy source: the SAR ADC folded into `LP_SYS.rng_data`.
+//! Hardware entropy source: the SAR ADC into `LP_SYS.rng_data`; v3's block.
 //!
 //! This module turns the source on and reads it raw; the generator draws it
 //! only through `crate::drbg`'s health tests. Outside the bring-up tests,
@@ -22,12 +22,12 @@
 //!
 //! Assessed under SP 800-90B (`ea_non_iid` on the `p4_entropy` capture, at
 //! [`settle::RNG_READ_GAP_US`]): 7.269 bits per byte with an earlier
-//! start-up, 7.31 with ESP-IDF's, below.
+//! start-up, 7.31 with ESP-IDF's, below. A v3 build: the end of this file.
 //!
 //! ## The situation on rev1.3 silicon
 //!
-//! `LP_SYS.rng_data` is the random-number register. On chip revisions >= 3.0
-//! a dedicated TRNG block feeds it; this silicon has none:
+//! `LP_SYS.rng_data` is the random-number register. Revisions >= 3.0 add a
+//! TRNG block with its own data register (end of this file); rev 1.3 has none:
 //!
 //! ```c
 //! // bootloader_random_esp32p4.c
@@ -79,7 +79,7 @@
 //! Every address and bit comes from the esp32p4 PAC or ESP-IDF headers;
 //! steps 5, 7 and 8 match ESP-IDF master `d35ea023` and v5.4. ESP-IDF's
 //! newest `bootloader_random_enable` also starts revision 3.0's RNG block,
-//! which this chip lacks.
+//! which rev 1.3 lacks: step 16, a v3 build's only (the end of this file).
 
 use crate::drbg::Entropy;
 use crate::soc::{clocks, regi2c, settle};
@@ -211,8 +211,8 @@ pub fn enable(delay: &Delay) -> Result<(), Error> {
             .set_bit()
     });
 
+    trng_enable(); // 16. a v3 build only: the chip's own block, at the end
     settle::us(delay, settle::ADC_WARMUP_US); // let a few conversions land
-
     let (running, cal, _, _) = verify().map_err(Error::RegI2c)?;
     if !running {
         return Err(Error::NotRunning);
@@ -230,8 +230,9 @@ pub fn enable(delay: &Delay) -> Result<(), Error> {
     Ok(())
 }
 
-/// Mirror of `bootloader_random_disable()`.
+/// Mirror of `bootloader_random_disable()`, v3's block first as there.
 pub fn disable() -> Result<(), regi2c::Error> {
+    trng_disable();
     block!(ADC).ctrl2().modify(|_, w| w.timer_en().clear_bit());
     let r = regi2c_calibrate(0).and(regi2c_sar_init(false));
     block!(LP_PERI)
@@ -244,8 +245,7 @@ pub fn disable() -> Result<(), regi2c::Error> {
 }
 
 /// `adc_ll_set_calibration_param` for ADC1: the code's high four bits and
-/// low eight, each into its own register, the high register's other bits
-/// kept.
+/// low eight, each into its own register, the high register's others kept.
 fn regi2c_calibrate(code: u32) -> Result<(), regi2c::Error> {
     let msb = ((code >> 8) & 0x0f) as u8;
     let lsb = (code & 0xff) as u8;
@@ -260,22 +260,22 @@ fn regi2c_sar_init(on: bool) -> Result<(), regi2c::Error> {
     regi2c::write_mask(I2C_SAR_ADC, SAR_VDD_GRP1, 4, 4, u8::from(on))
 }
 
-/// Address of `LP_SYS.rng_data`, as the `p4_entropy` example prints it.
+/// Address of the register [`read`] reads, as the `p4_entropy` example prints it.
 pub fn rng_data_addr() -> u32 {
-    block!(LP_SYS).rng_data().as_ptr() as u32
+    source_addr()
 }
 
 /// Read one raw, unpaced 32-bit word, meaningful only after `enable()`. For
 /// [`sanity`] and the `p4_entropy` example, which want the register as is;
-/// all else draws through [`HwSource`] and the DRBG.
+/// all else draws through [`HwSource`] and the DRBG. v3: the end of the file.
 pub fn read() -> u32 {
-    block!(LP_SYS).rng_data().read().rnd_data().bits()
+    word()
 }
 
 /// The noise source, as a [`crate::drbg::Entropy`], its reads paced by
 /// [`settle::RNG_READ_GAP_US`] as in the SP 800-90B capture. The health
 /// tests are [`crate::drbg::Guarded`]'s; this checks only that the
-/// converter still runs.
+/// converter still runs, and on a v3 build its block too.
 pub struct HwSource {
     delay: Delay,
 }
@@ -307,9 +307,8 @@ impl Entropy for HwSource {
 }
 
 /// Whether the converter is feeding `rng_data`: powered with its clock on,
-/// ADC1 under the digital controller and its trigger running, as [`enable`]
-/// left it. Three register reads, no side effects; [`verify`] calls it at
-/// bring-up, [`HwSource`] before every sample.
+/// ADC1 under the digital controller and its trigger running, and on v3 its
+/// block, all as [`enable`] left them; [`verify`] calls it, [`HwSource`] too.
 pub fn sampling() -> bool {
     let ctrl = block!(ADC).ctrl().read();
     let ctrl2 = block!(ADC).ctrl2().read();
@@ -318,6 +317,7 @@ pub fn sampling() -> bool {
         && ctrl2.timer_en().bit_is_set()
         && ctrl2.timer_sel().bit_is_set()
         && mux.sar1_dig_force().bit_is_set()
+        && trng_running()
 }
 
 /// Whether `enable()` took: the REGI2C calibration writes go through the
@@ -363,4 +363,154 @@ pub fn sanity(n: u32, delay: &Delay) -> (u32, u32, u32) {
         prev = v;
     }
     (distinct, ones, n * 32)
+}
+
+// ── v3: the chip's own block ─────────────────────────────────────────────
+//
+// Revision 3.0 adds a TRNG block, `LP_TRNG` in ESP-IDF, with a data register
+// of its own: `rng_ll_read_data()` reads it on a v3 build, `LP_SYS.rng_data`
+// only below. Its headers call the sampling "enable rng RO" (a ring
+// oscillator, read plainly) and XOR in an asynchronous timer, and say no
+// more. `bootloader_random_enable()` keeps every SAR ADC step above on v3 and
+// ends with `rng_ll_enable()` (`trng_ll_enable()` in v6.1, the release
+// bootloader's, which leaves the divider at its default, also 255); [`enable`]
+// does the same, as step 16. The bootloader turns it off again before the app.
+//
+// The esp32p4 PAC 0.3.0 has no such block, so its four registers are reached
+// by address, every one from ESP-IDF's `hw_ver3` headers: `reg_base.h`
+// (`DR_REG_LP_TRNG_BASE`, LP peripherals + 0x6000), `trng_reg.h` and
+// `trng_struct.h`. `rng_ll.h` gives the order and the values.
+//
+// A rev 1.3 build reaches none of it: each function below returns first
+// under `esp_hal::KASSIGNER_ECO2`, and the rev 1.3 image stays as it was.
+// Nothing here adds a public name to this crate: every function is private,
+// and `trng_state`, for the example, is `#[inline]`, so it is built only
+// where it is used. LLVM names a crate's unnamed constants after a hash of
+// its public function and global names (`NameAnonGlobals`), so one new
+// public function changes the rev 1.3 program file's fingerprint in the
+// image even where its code stays the same.
+//
+// Measured on the v3.2 board on 2026-12-13, through `p4_entropy` at
+// `settle::RNG_READ_GAP_US` (59.8 µs a read as it ran): `ea_non_iid` gave
+// this block 7.29 bits per byte, and `LP_SYS.rng_data`, read with the block
+// off, 7.35, where a mebibyte from a host's own generator gives 7.35 on
+// the same tool; after five cold boots each, any two sets of first words
+// differed in 55 to 78 of their 128 bits. The health cutoffs stay 4 and 16
+// at either figure (`crate::drbg::health`).
+
+/// `DR_REG_LP_TRNG_BASE`.
+const TRNG_BASE: usize = 0x5012_6000;
+/// `RNG_CFG_REG`: `sample_enable` b0 ("enable rng RO"), `timer_pscale`
+/// [8:1], `timer_en` b9 ("enable rng xor async rng timer"), `sample_cnt`
+/// [31:24], read-only.
+const TRNG_CFG: usize = TRNG_BASE;
+/// `RNG_DATA_REG`: the 32-bit result.
+const TRNG_DATA: usize = TRNG_BASE + 0x4;
+/// `RNG_RSTN_REG`: `rstn` b0, 0 holding the block in reset.
+const TRNG_RSTN: usize = TRNG_BASE + 0x8;
+/// `RNG_DATE_REG`: `clk_en` b31, the block's clock.
+const TRNG_DATE: usize = TRNG_BASE + 0xc;
+
+const TRNG_SAMPLE_ENABLE: u32 = 1 << 0;
+const TRNG_PSCALE_SHIFT: u32 = 1;
+const TRNG_PSCALE_MASK: u32 = 0xff << TRNG_PSCALE_SHIFT;
+const TRNG_TIMER_EN: u32 = 1 << 9;
+const TRNG_RSTN_BIT: u32 = 1 << 0;
+const TRNG_CLK_EN: u32 = 1 << 31;
+/// `RNG_LL_CFG_PSCALE`, the timer clock divider `rng_ll_enable()` sets.
+const TRNG_PSCALE: u32 = 255;
+
+/// One of the block's registers, read.
+fn trng_read(addr: usize) -> u32 {
+    // SAFETY: one of the four 32-bit registers of the v3 block, at the
+    // addresses ESP-IDF's `hw_ver3` headers give, always mapped on v3; only
+    // a v3 build calls this, and nothing else touches the block.
+    unsafe { core::ptr::read_volatile(addr as *const u32) }
+}
+
+/// One of the block's registers, read, `clear` cleared, `set` set, written
+/// back: the read-modify-write ESP-IDF's bit fields do.
+fn trng_modify(addr: usize, clear: u32, set: u32) {
+    let v = (trng_read(addr) & !clear) | set;
+    // SAFETY: as in `trng_read`, the same register written back.
+    unsafe { core::ptr::write_volatile(addr as *mut u32, v) };
+}
+
+/// `rng_ll_enable()` on v3: its clock on, a reset pulse, the timer divider,
+/// the timer XOR on, then the ring oscillator's sampling.
+fn trng_enable() {
+    if esp_hal::KASSIGNER_ECO2 {
+        return;
+    }
+    trng_modify(TRNG_DATE, 0, TRNG_CLK_EN); // rng_ll_enable_clock(true)
+    trng_modify(TRNG_RSTN, TRNG_RSTN_BIT, 0); // rng_ll_reset(): 0,
+    trng_modify(TRNG_RSTN, 0, TRNG_RSTN_BIT); // then 1
+    trng_modify(TRNG_CFG, TRNG_PSCALE_MASK, TRNG_PSCALE << TRNG_PSCALE_SHIFT);
+    trng_modify(TRNG_CFG, 0, TRNG_TIMER_EN); // rng_ll_enable_timer(true)
+    trng_modify(TRNG_CFG, 0, TRNG_SAMPLE_ENABLE); // rng_ll_enable_sample(true)
+}
+
+/// `rng_ll_disable()` on v3: sampling, the timer XOR and the clock off.
+fn trng_disable() {
+    if esp_hal::KASSIGNER_ECO2 {
+        return;
+    }
+    trng_modify(TRNG_CFG, TRNG_SAMPLE_ENABLE, 0);
+    trng_modify(TRNG_CFG, TRNG_TIMER_EN, 0);
+    trng_modify(TRNG_DATE, TRNG_CLK_EN, 0);
+}
+
+/// Whether the block is as [`enable`] set it: clock on, out of reset, the
+/// divider at 255, the timer XOR and the sampling on. Always true on a
+/// rev 1.3 build, which has no block.
+fn trng_running() -> bool {
+    if esp_hal::KASSIGNER_ECO2 {
+        return true;
+    }
+    let cfg = trng_read(TRNG_CFG);
+    trng_read(TRNG_DATE) & TRNG_CLK_EN != 0
+        && trng_read(TRNG_RSTN) & TRNG_RSTN_BIT != 0
+        && (cfg & TRNG_PSCALE_MASK) >> TRNG_PSCALE_SHIFT == TRNG_PSCALE
+        && cfg & TRNG_TIMER_EN != 0
+        && cfg & TRNG_SAMPLE_ENABLE != 0
+}
+
+/// One word from the block's data register.
+fn trng_word() -> u32 {
+    trng_read(TRNG_DATA)
+}
+
+/// [`read`]'s word: `LP_SYS.rng_data` on rev 1.3; on a v3 build the
+/// block's data register, where ESP-IDF's `rng_ll_read_data()` reads it.
+fn word() -> u32 {
+    if esp_hal::KASSIGNER_ECO2 {
+        return block!(LP_SYS).rng_data().read().rnd_data().bits();
+    }
+    trng_word()
+}
+
+/// [`rng_data_addr`]'s address: the register [`word`] reads.
+fn source_addr() -> u32 {
+    if esp_hal::KASSIGNER_ECO2 {
+        return block!(LP_SYS).rng_data().as_ptr() as u32;
+    }
+    TRNG_DATA as u32
+}
+
+/// The block's configuration and clock registers, `(RNG_CFG, RNG_DATE)`,
+/// for the `p4_entropy` example to print; `None` on a rev 1.3 build.
+/// `#[inline]` keeps it out of this crate's public names (see above); it
+/// reads the two registers itself, as a private function it called would be
+/// made public for the crates it is built in.
+#[inline]
+pub fn trng_state() -> Option<(u32, u32)> {
+    if esp_hal::KASSIGNER_ECO2 {
+        return None;
+    }
+    // SAFETY: as in `trng_read`: two of the v3 block's 32-bit registers,
+    // always mapped on v3, read only; only a v3 build gets here.
+    let cfg = unsafe { core::ptr::read_volatile(TRNG_CFG as *const u32) };
+    // SAFETY: as the line above.
+    let date = unsafe { core::ptr::read_volatile(TRNG_DATE as *const u32) };
+    Some((cfg, date))
 }

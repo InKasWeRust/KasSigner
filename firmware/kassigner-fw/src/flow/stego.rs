@@ -761,6 +761,8 @@ impl<'b, const N: usize> Flow<'b, N> {
                 self.listing = Listing::Photos;
                 self.backup_name = self.photo_name;
                 self.card_exit = State::StegoKey { page: 0 };
+                // No delete, whatever the last file picked was for.
+                self.deleting = false;
                 self.state = State::CardBusy(Job::Read);
                 return Some(Command::Card(Job::Read));
             }

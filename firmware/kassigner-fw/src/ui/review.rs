@@ -30,13 +30,15 @@
 //! - LOCK TIME, when there is one: "Valid only after" (a block takes the
 //!   transaction once its DAA score or time is past the lock time, not at
 //!   it), or "Ignored" when every input is final.
+//! - COVENANT, or NEW COVENANT: a page for each covenant the transaction
+//!   touches, its id under the coins it spends and the outputs that
+//!   continue or start it.
 //! - CONFIRM SEND?, past the last page: the totals again, CANCEL red (here
 //!   alone among the dialogs, as this is where funds move) and CONFIRM
 //!   green, whose tap signs.
 //!
-//! Only the side arrows turn a page. Covenant bindings, a payload and a
-//! relative lock have no page yet: such a request is refused as it arrives
-//! ([`crate::flow`]).
+//! Only the side arrows turn a page. A payload and a relative lock have no
+//! page yet: such a request is refused as it arrives ([`crate::flow`]).
 
 use super::band::Band;
 use super::camera::Part;

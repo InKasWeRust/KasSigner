@@ -41,10 +41,16 @@ pub const SIGNING_MESSAGE: (&str, &str) = ("SIGNING", "Signing the message...");
 /// A BIP85 child being derived.
 pub const DERIVING: (&str, &str) = ("DERIVING", "The child seed");
 
-/// kprv Master's key being derived.
+/// Master key being derived.
 pub const MASTER: (&str, &str) = ("DERIVING", "The master key");
 
-/// Private Key's key being derived, for the chain and index shown.
+/// Kaspa key being derived.
+pub const KASPA: (&str, &str) = ("DERIVING", "The Kaspa key");
+
+/// Account key being derived.
+pub const ACCOUNT: (&str, &str) = ("DERIVING", "The account key");
+
+/// Address key's key being derived, for the chain and index shown.
 pub const PRIVATE_KEY: (&str, &str) = ("DERIVING", "The private key");
 
 /// Multisig Address opening a group the first time: every cosigner's key

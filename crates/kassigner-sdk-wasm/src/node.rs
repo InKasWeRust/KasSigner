@@ -235,7 +235,7 @@ impl ServerInfo {
         self.inner.rpc_api_revision
     }
 
-    /// The node's version, `2.1.0` and the like.
+    /// The node's version, `2.3.0` and the like.
     #[wasm_bindgen(getter, js_name = serverVersion)]
     pub fn server_version(&self) -> String {
         self.inner.server_version.clone()

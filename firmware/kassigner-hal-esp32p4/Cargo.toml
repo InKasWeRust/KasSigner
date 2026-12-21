@@ -8,7 +8,7 @@ version.workspace = true
 edition = "2021"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/InKasWeRust/KasSigner"
-description = "KasSigner HAL implementations for the ESP32-P4 (Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5, rev1.3 / ROM ECO2)"
+description = "KasSigner HAL implementations for the ESP32-P4 (Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5, rev1.3 / ROM ECO2 or v3.2 / ROM ECO7)"
 rust-version.workspace = true
 publish = false
 
@@ -40,6 +40,9 @@ unstable = []
 # when the probe asks, and `stack` gains the probe's readers. For
 # `kassigner-signer`'s `panic_probe` example; never on in a shipped build.
 panic-probe = []
+# The wipe probe (`kassigner-signer`'s `wipeprobe` builds): `stack` lets it
+# search the scan buffers. Nothing that ships turns it on.
+wipe-probe = []
 
 [[example]]
 name = "p4_hwtest"

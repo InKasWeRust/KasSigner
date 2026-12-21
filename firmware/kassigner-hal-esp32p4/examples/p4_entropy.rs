@@ -30,8 +30,11 @@
 //!
 //! ## How to run it
 //!
-//! 1. Flash (`cargo p4-entropy` in this crate) and note the four RESTART
-//!    words printed at the very top.
+//! 1. Flash (`cargo p4-entropy` in this crate, `cargo p4v3-entropy` on v3)
+//!    and note the four RESTART words. Rev 1.3 prints them at the very top,
+//!    the register as the boot left it. v3 prints them right after
+//!    `enable()`, the first words its block gives once on: the bootloader
+//!    turns the block off before the app, and only `enable()` starts it.
 //! 2. Power-cycle the board: a full power removal, not CTRL+R, so the
 //!    analog state resets too. Note the words again.
 //! 3. Repeat four or five times.
@@ -105,24 +108,8 @@ mod app {
         }
     }
 
-    esp_bootloader_esp_idf::esp_app_desc!();
-
-    const READS: u32 = 256;
-
-    #[main]
-    fn main() -> ! {
-        watchdog::disable_lp();
-        // The fork's maximum, 360 MHz, as the signer runs; the noise source
-        // does not care, but the draw is faster than at the 100 MHz default.
-        let _p = esp_hal::init(
-            esp_hal::Config::default().with_cpu_clock(esp_hal::clock::CpuClock::max()),
-        );
-        // The board crate links the decoder, which allocates; this example
-        // never does, but a binary must have an allocator to link.
-        esp_alloc::heap_allocator!(size: 8 * 1024);
-        let delay = Delay::new();
-
-        // ---- RESTART TEST: first, before anything perturbs the state --------
+    /// The four words the RESTART test compares across cold boots.
+    fn restart_words() {
         puts("\r\n=========================================\r\n");
         puts(" RESTART WORDS (compare across cold boots)\r\n");
         puts("   ");
@@ -134,17 +121,69 @@ mod app {
         puts(" Power-cycle the board and compare. Identical\r\n");
         puts(" or near-identical words = DETERMINISTIC.\r\n");
         puts("=========================================\r\n");
+    }
 
-        puts("\r\nrng_data @ ");
+    /// A v3 build's block, its two registers and their fields; nothing on
+    /// rev 1.3, which has no block.
+    fn show_block(state: Option<(u32, u32)>) {
+        let Some((cfg, date)) = state else {
+            return;
+        };
+        puts("  v3 block cfg ");
+        puthex(cfg);
+        puts("  date ");
+        puthex(date);
+        puts("\r\n  clock ");
+        puts(if date & (1 << 31) != 0 { "on" } else { "off" });
+        puts("   sampling ");
+        puts(if cfg & 1 != 0 { "on" } else { "off" });
+        puts("   timer xor ");
+        puts(if cfg & (1 << 9) != 0 { "on" } else { "off" });
+        puts("   divider ");
+        putdec((cfg >> 1) & 0xff);
+        puts("   samples ");
+        putdec(cfg >> 24);
+        puts("\r\n");
+    }
+
+    esp_bootloader_esp_idf::esp_app_desc!();
+
+    const READS: u32 = 256;
+
+    #[main]
+    fn main() -> ! {
+        watchdog::disable_lp();
+        // `max()`, as the signer runs: 360 MHz on rev 1.3, 400 on v3. The noise
+        // source does not care, but the draw is faster than at the 100 MHz default.
+        let _p = esp_hal::init(
+            esp_hal::Config::default().with_cpu_clock(esp_hal::clock::CpuClock::max()),
+        );
+        // The board crate links the decoder, which allocates; this example
+        // never does, but a binary must have an allocator to link.
+        esp_alloc::heap_allocator!(size: 8 * 1024);
+        let delay = Delay::new();
+
+        // ---- RESTART TEST: first, before anything perturbs the state --------
+        // On v3 the block is off until `enable()`, so its words come after.
+        if esp_hal::KASSIGNER_ECO2 {
+            restart_words();
+        }
+
+        puts("\r\nsource register @ ");
         puthex(entropy::rng_data_addr());
         puts("\r\n");
 
         // ---- did enable() actually land? ------------------------------------
         show_verify("\r\n--- before enable ---\r\n", entropy::verify());
+        show_block(entropy::trng_state());
 
         let en = entropy::enable(&delay);
+        if !esp_hal::KASSIGNER_ECO2 {
+            restart_words();
+        }
 
         show_verify("\r\n--- after enable ---\r\n", entropy::verify());
+        show_block(entropy::trng_state());
         puts("  want calibration ");
         putdec(entropy::EXPECTED_CALIBRATION as u32);
         puts("\r\n");
@@ -158,7 +197,7 @@ mod app {
             puts(">> enable() DID NOT take: ");
             puts(match en {
                 Err(entropy::Error::RegI2c(_)) => "REGI2C write failed or timed out.\r\n     The analog master writes are not landing. That is the\r\n     step most likely to be broken.",
-                Err(entropy::Error::NotRunning) => "the ADC trigger is not running.\r\n     Check the clock and reset steps.",
+                Err(entropy::Error::NotRunning) => "the ADC trigger, or a v3 build's block, is not running.\r\n     Check the clock and reset steps.",
                 Err(entropy::Error::CalibrationMismatch(_)) => "calibration read back a different value.",
                 Err(entropy::Error::SarInitMismatch(_)) => "the SAR's enable register read back a different value.",
                 Ok(()) => "",
@@ -238,10 +277,11 @@ mod app {
         for done in 1..=CHUNKS {
             let start = now_us();
             for bytes in chunk.chunks_exact_mut(4) {
-                // The source checks the converter before each read, as the
-                // generator draws it; a stopped one ends the capture.
+                // The source checks the converter (and a v3 build's block)
+                // before each read, as the generator draws it; a stopped one
+                // ends the capture.
                 let Ok(word) = source.sample() else {
-                    say("\ncapture: the converter stopped; capture abandoned\n");
+                    say("\ncapture: the source stopped; capture abandoned\n");
                     return;
                 };
                 bytes.copy_from_slice(&word.to_le_bytes());

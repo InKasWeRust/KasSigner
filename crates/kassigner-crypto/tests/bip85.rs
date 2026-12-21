@@ -14,9 +14,9 @@
 // You should have received a copy of the GNU General Public License
 // along with this program. If not, see <https://www.gnu.org/licenses/>.
 
-//! BIP85 against the specification's vector. It starts from an `xprv`,
-//! whose version bytes this crate's text form (`kprv`, `ktrv`) refuses, so
-//! its key and chain code are given as bytes, decoded from
+//! BIP85 against the specification's vector. It starts from an `xprv`; its
+//! key and chain code are given as bytes, as they were when this crate's
+//! text form read only `kprv` and `ktrv`, decoded from
 //! `xprv9s21ZrQH143K2LBWUUQRFXhucrQqBpKdRRxNVq2zBqsx8HVqFk2uYo8kmbaLLHRdqtQpUm98uKfu3vca1LqdGhUtyoFnCNkfmXRyPXLjbKb`
 //! with base58check, its checksum checked.
 

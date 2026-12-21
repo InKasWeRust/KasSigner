@@ -94,6 +94,14 @@ impl<'b, const N: usize> Flow<'b, N> {
         if outcome == Outcome::Absent {
             self.card = card::Status::Absent;
         }
+        // A read that failed may have filled part of the buffer it was
+        // given, block by block, before it stopped, and says no length:
+        // that buffer is wiped whole, as [`Self::card_request`] lends it (a
+        // photo, a caption, a message, a transaction, or the file a save
+        // would write over). Before `replacing` is taken, which picks it.
+        if job == Job::Read && !matches!(outcome, Outcome::Read(_)) {
+            wipe::wipe(self.card_request().file);
+        }
         // The file a save would write over, read to be checked.
         if job == Job::Read && core::mem::take(&mut self.replacing) {
             return match outcome {
@@ -122,7 +130,7 @@ impl<'b, const N: usize> Flow<'b, N> {
             // [`Self::list_exit`], not to the list a delete emptied.
             (Job::ListText, Outcome::Listed { count: 0, .. }) => {
                 self.card_exit = self.list_exit();
-                self.since_us = self.now_us;
+                self.start_timed();
                 self.state = State::CardDone { job, outcome };
             }
             (Job::ListText, Outcome::Listed { count, extra }) => {
@@ -135,7 +143,7 @@ impl<'b, const N: usize> Flow<'b, N> {
                 Outcome::Listed { count: 0, .. },
             ) => {
                 self.card_exit = self.list_exit();
-                self.since_us = self.now_us;
+                self.start_timed();
                 self.state = State::CardDone { job, outcome };
             }
             (
@@ -214,7 +222,7 @@ impl<'b, const N: usize> Flow<'b, N> {
                 } else {
                     job
                 };
-                self.since_us = self.now_us;
+                self.start_timed();
                 self.state = State::CardDone { job, outcome };
             }
         }

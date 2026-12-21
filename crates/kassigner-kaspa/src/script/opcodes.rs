@@ -5,8 +5,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// The opcode table of rusty-kaspa 01b532e8b553523216471682649693af92f0fd16
-// (v2.1.0), crypto/txscript/src/opcodes/mod.rs: names and encoded sizes, no
+// The opcode table of rusty-kaspa 2607c4629fe3eddad4e957247c6955358fc96e04
+// (v2.3.0), crypto/txscript/src/opcodes/mod.rs: names and encoded sizes, no
 // semantics, so the device can show what it signs.
 //
 // Checked in tests/upstream.rs: `opcode_table_matches_upstream` samples the

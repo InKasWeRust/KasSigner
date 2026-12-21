@@ -59,3 +59,73 @@ impl Words for Volatile<'_> {
         unsafe { core::ptr::read_volatile(word) }
     }
 }
+
+/// A place for one value that can be cleared to its last byte.
+///
+/// For what must leave nothing behind when it goes: the flow, after a wipe.
+/// Dropping a value runs its fields' `Drop`s and no more; the bytes behind
+/// an emptied `Option`'s tag, a struct's padding and every field with no
+/// `Drop` of its own stay as they were, and those are what a unit's memory
+/// showed after WIPED (20 December 2026): public keys, a fingerprint, the
+/// working of a wallet's opening. Here the value is dropped where it
+/// stands and then every byte of the place is written to zero, volatile,
+/// so the write is not removed as dead.
+///
+/// The contract and firmware crates forbid `unsafe`, so this lives here,
+/// as [`Volatile`] does, with its twin in the other chip crate.
+///
+/// `repr(C)`: the value's place comes first, so a test can read exactly its
+/// bytes.
+#[repr(C)]
+pub struct Slot<T> {
+    cell: core::mem::MaybeUninit<T>,
+    full: bool,
+}
+
+impl<T> Slot<T> {
+    /// An empty place.
+    pub const fn empty() -> Self {
+        Self {
+            cell: core::mem::MaybeUninit::uninit(),
+            full: false,
+        }
+    }
+
+    /// Put what `make` returns in the place, clearing what was there
+    /// first, and lend it. A function and not a value, so the value can be
+    /// made where it will stand instead of in the caller's frame first: the
+    /// flow is 19 KB.
+    #[inline(always)]
+    pub fn fill(&mut self, make: impl FnOnce() -> T) -> &mut T {
+        self.clear();
+        self.cell.write(make());
+        // Full only once the value is written: if `make` unwound, a place
+        // marked full would have zeros dropped as a value.
+        self.full = true;
+        // SAFETY: written on the line above, and not dropped since.
+        unsafe { self.cell.assume_init_mut() }
+    }
+
+    /// Drop what the place holds, where it stands, and zero every byte of
+    /// the place, held or not.
+    pub fn clear(&mut self) {
+        if core::mem::replace(&mut self.full, false) {
+            // SAFETY: `full` says `fill` wrote a value that has not been
+            // dropped; it is cleared first, so the value drops once.
+            unsafe { self.cell.assume_init_drop() };
+        }
+        let at = self.cell.as_mut_ptr().cast::<u8>();
+        for i in 0..core::mem::size_of::<T>() {
+            // SAFETY: `at` is this place, `size_of::<T>()` bytes long and
+            // owned here; a `MaybeUninit` may hold any bytes, zeros too.
+            unsafe { at.add(i).write_volatile(0) };
+        }
+        core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl<T> Drop for Slot<T> {
+    fn drop(&mut self) {
+        self.clear();
+    }
+}

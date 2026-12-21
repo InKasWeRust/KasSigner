@@ -25,7 +25,9 @@ pub(super) const PLAIN_MAX: usize = 24 * 8 + 23;
 impl<'b, const N: usize> Flow<'b, N> {
     /// The kpub of the wallet in use's `key` account, as text and in v1.0.7's
     /// raw form. None for a raw key; no cosigner key without a `45'` node (an
-    /// xprv imported at the account).
+    /// xprv imported at the account). Either lacks the master key the kpub
+    /// comes from, and is refused as that: a master kprv has no words and
+    /// exports both.
     pub(super) fn make_kpub(&mut self, key: KpubKey) -> Result<(), Refusal> {
         let wallet = self.keys.as_ref().ok_or(Refusal::NoWallet)?.wallet();
         let account = match (wallet, key) {
@@ -36,7 +38,7 @@ impl<'b, const N: usize> Flow<'b, N> {
                 },
                 KpubKey::Cosigner,
             ) => m,
-            _ => return Err(Refusal::NoPhrase),
+            _ => return Err(Refusal::NoMaster),
         };
         wipe::begin_depth(self.stack);
         let public = public_of(account);
@@ -194,9 +196,9 @@ impl<'b, const N: usize> Flow<'b, N> {
     }
 
     /// ENCRYPT FILE?: Yes asks a password; No writes the file plain; Home
-    /// lets go a card held for its save. A seed's backup, asked only of a
-    /// seed with a passphrase, is never written plain: its No is warned of
-    /// first ([`State::BackupNoPassword`]) and then sealed under no password.
+    /// lets go a card held for its save. A seed's backup is never written
+    /// plain: its No is warned of first ([`State::BackupNoPassword`]) and
+    /// then sealed under no password.
     pub(super) fn on_kpub_encrypt(
         &mut self,
         event: Event<'_>,

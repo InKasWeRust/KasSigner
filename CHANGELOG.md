@@ -25,6 +25,60 @@ Every notable change to KasSigner is recorded here. The format follows
 The history of v1.0.0 to v1.0.7 is on the
 [`v1.0.x` branch](https://github.com/InKasWeRust/KasSigner/blob/v1.0.x/CHANGELOG.md).
 
+## [1.1.3]: 2026-12-21
+
+### Added
+
+- **The P4's newer chip, revision 3.2.** A second P4 firmware, `p4v3`, with
+  its own image and bootloader; `p4` stays for revision 1.3, and each
+  refuses to start on the other. Revisions 3.0 and 3.1 are not supported
+  ([INSTALL.md](docs/INSTALL.md), [ENTROPY.md](docs/ENTROPY.md)).
+- **Locking a revision 3.2 unit** ([LOCKING.md](docs/LOCKING.md)): a fuse
+  burned first keeps the locked unit updatable. Revision 3.1 must not be
+  locked: a locked 3.1 can never be written again.
+- **Signing Keys shows four keys**: Master key (`m`), Kaspa key
+  (`m/44'/111111'`), Account key by its number, and Address key; the first
+  three as `kprv` or `xprv`. Each row says what its key controls and shows
+  nothing until SHOW. Keys are only shown, never stored.
+
+Also: after the verification screen every unit shows STATELESS BY DESIGN, on
+using only trusted SD cards ([SECURITY.md](SECURITY.md)), and a wipe probe
+lets a unit search its own memory after a wipe
+([CONTRIBUTING.md](CONTRIBUTING.md)).
+
+### Changed
+
+- **Follows rusty-kaspa 2.3.0**, from 2.1.0, and is tested against its own
+  crates and a 2.3.0 node's answers. No rule a unit follows changes.
+- **The SDK prices a fee on the mass a node relays by**, as 2.3.0's wallet
+  does, and also counts a multisig spend's redeem script. A plain payment
+  pays what it paid before.
+- **Every seed backup to the card asks ENCRYPT FILE?** Yes asks the
+  password. No warns first: with no passphrase on the seed, anyone with the
+  card has the words. Before, only a seed with a passphrase had the choice.
+
+Also: the SDK's browser package needs `wasm-bindgen-cli` 0.2.126
+([CONTRIBUTING.md](CONTRIBUTING.md)). The covenant programs compile with
+SilverScript 1.0.3, to the same bytes. A Signing Keys row that needs the
+master key, on a seed that has none, says "Needs a master key".
+
+### Fixed
+
+- **A wipe and a delete leave nothing in memory.** On v1.1.2 a wipe left
+  the seed's words and account keys in memory until power-off, readable
+  over USB on an unlocked unit. Reported by @umqualquer85, from a YouTube
+  comment. **On v1.1.2, power the unit off after use.**
+- **CHANGE only on the group's own branches.** A request could send change
+  to the held group's address on a branch wallets do not look at, and have
+  it shown as CHANGE. It is now shown as a payment.
+- **A seed is never a message, inside a signed one too.** A signed message
+  whose text is seed words or a SeedQR was shown as a message. It is now
+  refused before any copy.
+
+Also: a screen the panel refuses goes dark. A scan left part-read falls to
+the idle wipe. A save over a file on the card keeps the old file if the new
+one does not read back. The dependency lock is off three withdrawn releases.
+
 ## [1.1.2]: 2026-12-02
 
 ### Changed
@@ -165,6 +219,7 @@ wallet can use.
   which ended in v1.0.5, are not recognised: move their funds with an earlier
   release first.
 
+[1.1.3]: https://github.com/InKasWeRust/KasSigner/releases/tag/v1.1.3
 [1.1.2]: https://github.com/InKasWeRust/KasSigner/releases/tag/v1.1.2
 [1.1.1]: https://github.com/InKasWeRust/KasSigner/releases/tag/v1.1.1
 [1.1.0]: https://github.com/InKasWeRust/KasSigner/releases/tag/v1.1.0

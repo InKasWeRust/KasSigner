@@ -47,9 +47,9 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ================================================================================
-rusty-kaspa 2.1.0 (ISC), whose rules and test vectors the Kaspa code follows
+rusty-kaspa 2.3.0 (ISC), whose rules and test vectors the Kaspa code follows
 
-<https://github.com/kaspanet/rusty-kaspa>, commit 01b532e8b553523216471682649693af92f0fd16
+<https://github.com/kaspanet/rusty-kaspa>, commit 2607c4629fe3eddad4e957247c6955358fc96e04
 
 ISC License
 
@@ -1846,7 +1846,7 @@ DEALINGS IN THE SOFTWARE.
 MIT License (MIT)
 
 Used by:
-  - ecdsa 0.17.0 <https://github.com/RustCrypto/signatures>
+  - ecdsa 0.17.1 <https://github.com/RustCrypto/signatures>
   - signature 3.0.0 <https://github.com/RustCrypto/traits>
 
 Copyright (c) 2018-2026 RustCrypto Developers
@@ -2242,7 +2242,7 @@ DEALINGS IN THE SOFTWARE.
 MIT License (MIT)
 
 Used by:
-  - elliptic-curve 0.14.1 <https://github.com/RustCrypto/traits>
+  - elliptic-curve 0.14.3 <https://github.com/RustCrypto/traits>
 
 Copyright (c) 2020-2026 RustCrypto Developers
 
@@ -3247,7 +3247,7 @@ Used by:
   - group 0.14.0 <https://github.com/zkcrypto/group>
   - indoc 2.0.7 <https://github.com/dtolnay/indoc>
   - paste 1.0.15 <https://github.com/dtolnay/paste>
-  - pin-project-lite 0.2.17 <https://github.com/taiki-e/pin-project-lite>
+  - pin-project-lite 0.2.19 <https://github.com/taiki-e/pin-project-lite>
   - portable-atomic 1.13.1 <https://github.com/taiki-e/portable-atomic>
   - proc-macro-crate 3.5.0 <https://github.com/bkchr/proc-macro-crate>
   - proc-macro2 1.0.106 <https://github.com/dtolnay/proc-macro2>

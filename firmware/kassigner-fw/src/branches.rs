@@ -34,6 +34,8 @@
 use kassigner_kaspa::bip32_public::{Bip32Error, ChildNumber, ExtendedPublicKey};
 use kassigner_protocol::group::Group;
 
+use zeroize::Zeroize;
+
 use crate::limits::MAX_MULTISIG_KEYS as MAX;
 
 /// What a slot holds before it is worked out: never read.
@@ -74,8 +76,13 @@ impl Branches {
         }
     }
 
-    /// Forget what is kept: the group changed, or went.
+    /// Forget what is kept: the group changed, or went. Every key is
+    /// cleared, not only the counts: a smaller group after a larger one
+    /// never writes over the larger one's last keys.
     pub fn clear(&mut self) {
+        for key in self.at.iter_mut().flatten().flatten() {
+            key.zeroize();
+        }
         self.total = 0;
         self.done = 0;
     }

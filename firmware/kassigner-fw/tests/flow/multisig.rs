@@ -142,10 +142,11 @@ fn a_groups_keys_are_scanned() {
         assert_eq!(out.command, Some(Command::CameraOn));
         assert_eq!(f.state(), State::Scanning);
     };
-    let mut now = VERIFIED_US;
+    let mut now = HOME_US;
     let mut refused = |f: &mut Flow<'_, 6>, why: Refusal, back: Screen| {
         assert_eq!(f.state(), State::Refused(why));
         now += REFUSED_US;
+        first_tick(f);
         let out = f.step(Event::Tick { now_us: now }, &mut Live);
         assert_eq!(out.screen, back, "back after {why:?}");
     };
@@ -466,7 +467,7 @@ fn a_group_is_held_with_the_seed_in_uses_place() {
 
     f.step(
         Event::Tick {
-            now_us: VERIFIED_US + IDLE_WIPE_US,
+            now_us: HOME_US + IDLE_WIPE_US,
         },
         &mut Live,
     );
@@ -486,6 +487,7 @@ fn loaded_seeds_join_a_group() {
     let row = |r| tap_in(seeds::pick_zone(SCALE, 2, 0, seeds::Pick::Row(r)).unwrap());
     let refused = |f: &mut Flow<'_, 6>, why: Refusal, back: Screen| {
         assert_eq!(f.state(), State::Refused(why));
+        first_tick(f);
         let now_us = f.now_us() + REFUSED_US;
         assert_eq!(f.step(Event::Tick { now_us }, &mut Live).screen, back);
     };
@@ -608,6 +610,7 @@ fn a_raw_key_is_refused_as_a_cosigner() {
     );
     settled(&mut f, out);
     assert_eq!(f.state(), State::Refused(Refusal::NoCosignerKey));
+    first_tick(&mut f);
     let now_us = f.now_us() + REFUSED_US;
     let out = f.step(Event::Tick { now_us }, &mut Live);
     assert_eq!(out.screen, Screen::AddKey { key: 1, of: 1 });
@@ -715,6 +718,7 @@ fn a_groups_key_is_loaded_from_the_card() {
         }
     };
     let later = |f: &mut Flow<'_, 6>| {
+        first_tick(f);
         let now_us = f.now_us() + 1_000_000_000;
         f.step(Event::Tick { now_us }, &mut Live).screen
     };
@@ -1011,6 +1015,7 @@ fn the_group_address_is_shown_and_saved() {
     assert_eq!(&out[..n], shown.as_bytes());
 
     // Back from the address: MULTISIG.
+    first_tick(&mut f);
     let now_us = f.now_us() + 10_000_000;
     f.step(Event::Tick { now_us }, &mut Live);
     assert_eq!(f.state(), State::AddressDone);
@@ -1261,6 +1266,7 @@ fn the_descriptor_is_saved_plain_or_sealed() {
     // Saved: DESCRIPTOR again, then its Back, MULTISIG.
     let saved = |f: &mut Flow<'_, 6>, t: &mut u64| {
         *t += 10_000_000;
+        first_tick(f);
         f.step(Event::Tick { now_us: *t }, &mut Live);
         assert_eq!(f.state(), State::Descriptor, "DESCRIPTOR again");
         f.step(back_button(), &mut Live);
@@ -1451,6 +1457,7 @@ fn a_descriptor_is_loaded_from_the_card() {
             }
         );
         assert_eq!(f.card_said().failed, "Descriptor Load Failed");
+        first_tick(f);
         let now_us = f.now_us() + 10_000_000;
         f.step(Event::Tick { now_us }, &mut Live);
         assert_eq!(f.state(), State::RestoreList { page: 0 });
@@ -1620,6 +1627,7 @@ fn a_descriptor_is_loaded_from_the_card() {
     let mut empty = card_with(&[]);
     list(&mut f, &mut empty);
     assert_eq!(f.card_said().empty, ("No descriptors found", ""));
+    first_tick(&mut f);
     let now_us = f.now_us() + 10_000_000;
     f.step(Event::Tick { now_us }, &mut Live);
     assert_eq!(
@@ -1726,6 +1734,7 @@ fn a_multisig_address_is_read_from_the_card() {
             }
         );
         assert_eq!(f.card_said().failed, "Address Load Failed");
+        first_tick(f);
         let now_us = f.now_us() + 10_000_000;
         f.step(Event::Tick { now_us }, &mut Live);
         assert_eq!(f.state(), State::RestoreList { page: 0 });
@@ -1837,6 +1846,7 @@ fn a_multisig_address_is_read_from_the_card() {
     let mut empty = card_with(&[]);
     list(&mut f, &mut empty);
     assert_eq!(f.card_said().empty, ("No addresses found", ""));
+    first_tick(&mut f);
     let now_us = f.now_us() + 10_000_000;
     f.step(Event::Tick { now_us }, &mut Live);
     assert_eq!(
@@ -1933,6 +1943,7 @@ fn a_descriptor_is_loaded_from_the_scanner() {
         Screen::Refused(Refusal::NotADescriptor)
     );
     assert_eq!(f.group(), Some(&group_of(&three)));
+    first_tick(&mut f);
     let now_us = f.now_us() + REFUSED_US + 1;
     f.step(Event::Tick { now_us }, &mut Live);
     assert_eq!(f.state(), State::Home);
@@ -2003,6 +2014,7 @@ fn a_group_spend_shows_its_group_and_its_change() {
         assert_eq!((counted.inputs, counted.outputs), counts);
         // Home on CONFIRM SEND? declines it; home once that is said.
         f.touch(home_button());
+        first_tick(f);
         let now_us = f.now_us() + REFUSED_US + 1;
         f.step(Event::Tick { now_us }, &mut Live);
         assert_eq!(f.state(), State::Home);
@@ -2080,6 +2092,7 @@ fn a_group_spend_shows_its_group_and_its_change() {
         f.step(scan(), &mut Live);
         deliver(f, req);
         assert_eq!(f.state(), State::Refused(Refusal::NotTheGroups));
+        first_tick(f);
         let now_us = f.now_us() + REFUSED_US + 1;
         f.step(Event::Tick { now_us }, &mut Live);
         assert_eq!(f.state(), State::Home);
@@ -2184,6 +2197,7 @@ fn inputs_of_two_shapes_are_still_said_unchecked() {
     let (_, counted) = f.summary().expect("CONFIRM SEND?'s window");
     assert_eq!((counted.group, counted.unchecked), (None, true));
     f.touch(home_button());
+    first_tick(&mut f);
     let now_us = f.now_us() + REFUSED_US + 1;
     f.step(Event::Tick { now_us }, &mut Live);
     assert_eq!(f.state(), State::Home);
@@ -2264,6 +2278,7 @@ fn a_group_of_one_key_spends_as_its_key() {
         }
         assert_eq!(f.state(), State::Confirming);
         f.touch(home_button());
+        first_tick(f);
         let now_us = f.now_us() + REFUSED_US + 1;
         f.step(Event::Tick { now_us }, &mut Live);
         assert_eq!(f.state(), State::Home);
@@ -2316,8 +2331,176 @@ fn a_group_of_one_key_spends_as_its_key() {
         f.step(scan(), &mut Live);
         deliver(&mut f, req);
         assert_eq!(f.state(), State::Refused(Refusal::NotTheGroups));
+        first_tick(&mut f);
         let now_us = f.now_us() + REFUSED_US + 1;
         f.step(Event::Tick { now_us }, &mut Live);
         assert_eq!(f.state(), State::Home);
+    }
+}
+
+/// **Change at a branch past the group's keys is not change.** A group of
+/// `n` keys has the branches 0 to `n - 1`: the signer signs no multisig
+/// input of the group's past them, and no wallet looks there. A request
+/// sending its change to the held group's own address at branch `n` said
+/// CHANGE while Multisig Address had not yet worked out the branch keys, and
+/// not after. It is no change either way, for a 2-of-3 and for a group of
+/// one key, as a KSPT and as a bundle; the group's last branch still is.
+#[test]
+fn change_past_the_groups_branches_is_not_change() {
+    use kassigner_fw::ui::review::Shown;
+    use kassigner_sdk_host::request::{Coin, RequestBuilder};
+    use kassigner_sdk_host::watch::Group as HostGroup;
+    use kassigner_sdk_host::{Profile as HostProfile, Rates};
+
+    /// Each output page's CHANGE.
+    fn change_of(f: &mut Flow<'_, 6>, req: &[u8]) -> Vec<review::Change> {
+        f.step(scan(), &mut Live);
+        deliver(f, req);
+        assert_eq!(f.state(), State::Reviewing);
+        let mut change = Vec::new();
+        loop {
+            arrow(f, RIGHT);
+            if f.state() != State::Reviewing {
+                break;
+            }
+            change.push(
+                f.review(|s| match *s {
+                    Shown::Output { change, .. } => change,
+                    _ => panic!("an output"),
+                })
+                .unwrap(),
+            );
+        }
+        assert_eq!(f.state(), State::Confirming);
+        f.touch(home_button());
+        first_tick(f);
+        let now_us = f.now_us() + REFUSED_US + 1;
+        f.step(Event::Tick { now_us }, &mut Live);
+        assert_eq!(f.state(), State::Home);
+        change
+    }
+    const NO: review::Change = review::Change::No;
+    const AT_0: review::Change = review::Change::At(0);
+    let pay_to = HostGroup::from_descriptor(&format!("multi_hd45(1,{ZOO12_KPUB45})"))
+        .unwrap()
+        .address(0, 0, 7)
+        .unwrap();
+    let coin = Coin::with_entry(&"05".repeat(32), 5, 4 * KAS, 90_000_000, false).unwrap();
+    // A spend of the group's coin, its change at `branch`, chain 1, index 0:
+    // as a KSPT and as a bundle.
+    let requests = |group: &HostGroup, branch: u32| {
+        let mut b = RequestBuilder::new();
+        b.spend_group(group, 0, 0, 2, &coin);
+        b.pay(&pay_to, KAS).unwrap();
+        b.change_to_group(group, branch, 1, 0);
+        let (rates, p) = (Rates::mainnet(), HostProfile::esp32s3());
+        [
+            b.build(100, &rates, &p).unwrap().bytes,
+            b.build_bundle(100, &rates, &p).unwrap().bytes,
+        ]
+    };
+    let three = [ZOO12_KPUB45, ABANDON24_KPUB45, ABANDON12_KPUB45];
+    let groups: [(u8, &[&str]); 2] = [(2, &three), (1, &[ABANDON12_KPUB45])];
+    for (m, keys) in groups {
+        let mut mem = Memory::new();
+        let mut f: Flow<'_, 6> = booted(&mut mem, &[]);
+        load(&mut f, corpus!("seedqr/abandon12.standard"));
+        f.step(home_button(), &mut Live);
+        create_group(&mut f, m, keys.len() as u8);
+        for kpub in keys {
+            scan_cosigner(&mut f, kpub.as_bytes());
+        }
+        f.step(home_button(), &mut Live);
+        let text = format!("multi_hd45({m},{})", keys.join(","));
+        let group = HostGroup::from_descriptor(&text).unwrap();
+        let last = keys.len() as u32 - 1;
+        let past = keys.len() as u32;
+
+        // Branch keys not yet worked out.
+        for req in requests(&group, last) {
+            assert_eq!(change_of(&mut f, &req), vec![NO, AT_0], "{text} at {last}");
+        }
+        for req in requests(&group, past) {
+            assert_eq!(change_of(&mut f, &req), vec![NO, NO], "{text} at {past}");
+        }
+        // Worked out by Multisig Address: the same.
+        f.step(card(2), &mut Live);
+        f.step(item(&menu::TOOLS, 3), &mut Live);
+        open_group_address(&mut f);
+        group_derived(&mut f);
+        f.step(home_button(), &mut Live);
+        for req in requests(&group, last) {
+            assert_eq!(change_of(&mut f, &req), vec![NO, AT_0], "{text} at {last}");
+        }
+        for req in requests(&group, past) {
+            assert_eq!(change_of(&mut f, &req), vec![NO, NO], "{text} at {past}");
+        }
+    }
+}
+
+/// **A coin on a branch past the group's keys is not the held group's.** A
+/// group of one key pays its key, and the signer signs that key at any
+/// branch the request names; the held group's spend is refused at a branch
+/// past its one, before Multisig Address works out the branch keys and
+/// after, as at another group's coin.
+#[test]
+fn a_coin_past_the_groups_branches_is_not_the_groups() {
+    use kassigner_sdk_host::request::{Coin, RequestBuilder};
+    use kassigner_sdk_host::watch::Group as HostGroup;
+    use kassigner_sdk_host::{Profile as HostProfile, Rates};
+
+    let one = HostGroup::from_descriptor(&format!("multi_hd45(1,{ABANDON12_KPUB45})")).unwrap();
+    let coin = Coin::with_entry(&"05".repeat(32), 5, 4 * KAS, 90_000_000, false).unwrap();
+    let pay_to = one.address(0, 0, 7).unwrap();
+    let requests = |branch: u32| {
+        let mut b = RequestBuilder::new();
+        b.spend_group(&one, branch, 0, 2, &coin);
+        b.pay(&pay_to, KAS).unwrap();
+        b.change_to_group(&one, 0, 1, 1);
+        let (rates, p) = (Rates::mainnet(), HostProfile::esp32s3());
+        [
+            b.build(100, &rates, &p).unwrap().bytes,
+            b.build_bundle(100, &rates, &p).unwrap().bytes,
+        ]
+    };
+    let answered = |f: &mut Flow<'_, 6>, req: &[u8]| {
+        f.step(scan(), &mut Live);
+        deliver(f, req);
+        let state = f.state();
+        if state == State::Reviewing {
+            f.touch(home_button());
+        }
+        first_tick(f);
+        let now_us = f.now_us() + REFUSED_US + 1;
+        f.step(Event::Tick { now_us }, &mut Live);
+        assert_eq!(f.state(), State::Home);
+        state
+    };
+
+    let mut m = Memory::new();
+    let mut f: Flow<'_, 6> = booted(&mut m, &[]);
+    load(&mut f, corpus!("seedqr/abandon12.standard"));
+    f.step(home_button(), &mut Live);
+    create_group(&mut f, 1, 1);
+    scan_cosigner(&mut f, ABANDON12_KPUB45.as_bytes());
+    f.step(home_button(), &mut Live);
+    for warm in [false, true] {
+        if warm {
+            f.step(card(2), &mut Live);
+            f.step(item(&menu::TOOLS, 3), &mut Live);
+            open_group_address(&mut f);
+            group_derived(&mut f);
+            f.step(home_button(), &mut Live);
+        }
+        for req in requests(0) {
+            assert_eq!(answered(&mut f, &req), State::Reviewing, "its branch");
+        }
+        for req in requests(1) {
+            assert_eq!(
+                answered(&mut f, &req),
+                State::Refused(Refusal::NotTheGroups),
+                "past its branch, branch keys worked out: {warm}"
+            );
+        }
     }
 }

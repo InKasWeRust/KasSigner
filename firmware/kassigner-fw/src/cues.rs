@@ -167,7 +167,7 @@ pub fn for_step(before: &Screen, after: &Screen, tapped: bool, commanded: bool) 
         }
         (Screen::Opening { .. }, Screen::Opening { .. }) => None,
         (Screen::Opening { .. }, _) => Some(Cue::Success),
-        (Screen::Verified(_), Screen::Home) => Some(Cue::Boot),
+        (Screen::Stateless, Screen::Home) => Some(Cue::Boot),
         (Screen::CardDone { .. }, Screen::CardDone { .. }) => None,
         // An empty card is said, not sounded.
         (

@@ -39,7 +39,7 @@ check(receive0.startsWith("kaspa:q"), receive0);
 check(sdk.addressOfScript(a.script(0, 0)) === receive0, "the address of a script");
 check(same(sdk.scriptOfAddress(receive0), a.script(0, 0)), "the script of an address");
 
-// A vault of one key pays its key, as rusty-kaspa 2.1.0's own wallet makes the
+// A vault of one key pays its key, as rusty-kaspa 2.3.0's own wallet makes the
 // address (spec/vectors/v110/multisig); its old 1-of-1 address, the one
 // v1.0.6 to v1.1.1 gave, is still made.
 const groups = JSON.parse(readFileSync(join(vectors, "multisig", "groups.json"), "utf8"));

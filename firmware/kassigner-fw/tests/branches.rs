@@ -126,3 +126,19 @@ fn a_step_takes_the_groups_count() {
     b.step(&g).unwrap();
     assert_eq!(b.progress(), (1, 9));
 }
+
+/// **Cleared, no key is kept.** The counts alone once went back to nothing,
+/// and every key worked out stayed: a group of three after one of five never
+/// wrote over the larger one's last keys.
+#[test]
+fn clearing_keeps_no_key() {
+    let g = HeldGroup::new(MULTISIG_45.required, &go_keys()).unwrap();
+    let mut b = Branches::new();
+    b.start(g.total());
+    while !b.ready() {
+        b.step(&g).unwrap();
+    }
+    assert_ne!(format!("{b:?}"), format!("{:?}", Branches::new()));
+    b.clear();
+    assert_eq!(format!("{b:?}"), format!("{:?}", Branches::new()));
+}

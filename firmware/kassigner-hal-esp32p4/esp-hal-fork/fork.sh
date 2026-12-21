@@ -3,13 +3,22 @@
 # Copyright (C) 2025-2026 KasSigner Project (kassigner@proton.me)
 # License: GPL-3.0-or-later
 #
-# Makes the esp-hal fork for the ESP32-P4 units (rev1.3 silicon, ROM ECO2),
-# which upstream esp-hal refuses (`min-chip-revision` 300) and mis-serves in
-# five places. Fetches the six crates the root `[patch.crates-io]` names,
-# refuses any whose SHA-256 differs from the crates.io index's, unpacks them
-# here, applies `eco2-fix.patch` and two I2S `sed` edits, and checks every
-# fix. The checksums make the gitignored folders the same on every machine,
-# as the lock file does for other crates.
+# Makes the esp-hal fork for the ESP32-P4 units. Upstream esp-hal serves
+# chip revision v3.x; rev1.3 silicon (ROM ECO2) it refuses
+# (`min-chip-revision` 300) and mis-serves in five places. Fetches the six
+# crates the root `[patch.crates-io]` names, refuses any whose SHA-256
+# differs from the crates.io index's, unpacks them here, applies
+# `eco2-fix.patch` and two I2S `sed` edits, and checks every fix. The
+# checksums make the gitignored folders the same on every machine, as the
+# lock file does for other crates.
+#
+# The fixes are on only in a build whose minimum chip revision,
+# `ESP_HAL_CONFIG_MIN_CHIP_REVISION`, is below v3.0: the `p4` lines set 0,
+# for rev1.3. The patched build scripts of esp-hal, esp-sync and esp-rom-sys
+# read it and set `kassigner_eco2` (`KASSIGNER_ECO2` in the linker scripts);
+# esp-hal exports it as `esp_hal::KASSIGNER_ECO2`, for the board crate's
+# checks. The `p4v3` lines set 301, v3.1, and get esp-hal as published; the
+# 360 MHz preset is there, unused.
 #
 # Run it once after a clone, before any cargo command (the Docker build
 # does): the patch table covers the whole workspace, so nothing resolves
@@ -17,21 +26,25 @@
 #
 #   sh firmware/kassigner-hal-esp32p4/esp-hal-fork/fork.sh
 #
-# The five fixes:
+# The five fixes, each on only below v3.0:
 #   esp-sync/src/raw.rs                   `csrrw 0x347` (mintthresh) traps on
 #                                         ECO2: skipped, and its restore too
-#   esp-rom-sys/ld/esp32p4/rom-functions.x  the ECO5 ROM tables are wrong on
+#   esp-rom-sys/ld/esp32p4-eco2/rom-functions.x
+#                                         the ECO5 ROM tables are wrong on
 #                                         ECO2: the jump table is swapped for
 #                                         esp32p4.rom.ld, and libgcc/rvfp
 #                                         dropped for software (u64/u64
-#                                         returned `sum - count`)
+#                                         returned `sum - count`); a copy of
+#                                         the published file, which
+#                                         esp-rom-sys's build.rs links in
+#                                         its place
 #   esp-hal/ld/esp32p4/memory.x           the top 128 KB of L2MEM is unbacked
 #                                         on ECO2: ceiling 0x4FFA0000, and
 #                                         `dram2_seg`, wholly inside it, given
 #                                         no length
 #   esp-hal/src/i2s/hp_sys_clkrst.rs      I2S clock source XTAL, as ESP-IDF
-#                                         below rev 3.0; the default is a pin
-#                                         nobody wired (first `sed`)
+#                                         below rev 3.0; the default, 3, is
+#                                         PLL_F160M on v3 only (first `sed`)
 #   esp-hal/src/soc/esp32p4/mod.rs        I2S dividers from XTAL's 40 MHz,
 #                                         not PLL_F160M's (second `sed`)
 #   esp-hal/src/soc/esp32p4/clocks.rs     a 360 MHz preset (CPLL 360, APB 90)
@@ -79,19 +92,30 @@ echo "$CRATES" | while read -r name version want; do
     echo "  $name $version: checksum matches crates.io, unpacked"
 done
 
+# esp-rom-sys's rev1.3 ROM table starts as a copy of the published one,
+# which v3 builds keep; the patch edits the copy.
+mkdir -p "$HERE/esp-rom-sys/ld/esp32p4-eco2"
+cp "$HERE/esp-rom-sys/ld/esp32p4/rom-functions.x" \
+   "$HERE/esp-rom-sys/ld/esp32p4-eco2/rom-functions.x"
+
 # The hunks are written against the published crates: `a/esp-hal/...`.
 patch -s -p1 -d "$HERE" < "$PATCH"
-rm -f "$HERE/esp-sync/src/raw.rs.orig" \
-      "$HERE/esp-rom-sys/ld/esp32p4/rom-functions.x.orig" \
+rm -f "$HERE/esp-sync/build.rs.orig" \
+      "$HERE/esp-sync/src/raw.rs.orig" \
+      "$HERE/esp-rom-sys/build.rs.orig" \
+      "$HERE/esp-rom-sys/ld/esp32p4-eco2/rom-functions.x.orig" \
+      "$HERE/esp-hal/build.rs.orig" \
+      "$HERE/esp-hal/src/lib.rs.orig" \
       "$HERE/esp-hal/ld/esp32p4/memory.x.orig" \
       "$HERE/esp-hal/src/soc/esp32p4/clocks.rs.orig" \
       "$HERE/esp-hal/src/clock/mod.rs.orig"
 
 # A `sed`, not a hunk, so it is identical on every host and its count can be
-# checked: two lines, TX and RX.
+# checked: two lines, TX and RX. Each stays one line, so no line below it
+# moves in a rev1.3 build.
 I2S_FILE="esp-hal/src/i2s/hp_sys_clkrst.rs"
 I2S_FROM='let clock_source = property!("i2s.default_clock_source");'
-I2S_TO='let clock_source = 0u8; // KASSIGNER ECO2: XTAL. esp-hal picks 2 (EXTERNAL); PLL_160M is rev3+ only.'
+I2S_TO='let clock_source = cfg_select! { kassigner_eco2 => 0u8, _ => property!("i2s.default_clock_source"), }; // KASSIGNER ECO2: XTAL below v3.0, as ESP-IDF; 3 (PLL_F160M) is v3 only.'
 sed -i.bak "s|$I2S_FROM|$I2S_TO|" "$HERE/$I2S_FILE"
 rm -f "$HERE/$I2S_FILE.bak"
 
@@ -100,7 +124,7 @@ rm -f "$HERE/$I2S_FILE.bak"
 # 12 kHz).
 SCLK_FILE="esp-hal/src/soc/esp32p4/mod.rs"
 SCLK_FROM='    clocks::pll_f160m_frequency()'
-SCLK_TO='    40_000_000 // KASSIGNER ECO2: I2S runs on XTAL, see i2s/hp_sys_clkrst.rs'
+SCLK_TO='    cfg_select! { kassigner_eco2 => 40_000_000, _ => clocks::pll_f160m_frequency(), } // KASSIGNER ECO2: I2S runs on XTAL below v3.0, see i2s/hp_sys_clkrst.rs'
 sed -i.bak "s|$SCLK_FROM|$SCLK_TO|" "$HERE/$SCLK_FILE"
 rm -f "$HERE/$SCLK_FILE.bak"
 
@@ -111,19 +135,29 @@ check() {
         exit 1
     fi
 }
+ECO2_ROM=esp-rom-sys/ld/esp32p4-eco2/rom-functions.x
 check esp-sync/src/raw.rs                    skip_mintthresh             3
-check esp-rom-sys/ld/esp32p4/rom-functions.x "KASSIGNER ECO2 FIX"        2
+check esp-sync/src/raw.rs                    "kassigner_eco2 =>"         1
+check esp-sync/build.rs                      "rustc-cfg=kassigner_eco2"  1
+check "$ECO2_ROM"                            "KASSIGNER ECO2 FIX"        2
 # The table by name: the check above passes with the note in place and the
 # wrong table still linked.
-check esp-rom-sys/ld/esp32p4/rom-functions.x 'INCLUDE "rom/esp32p4.rom.ld"'  1
+check "$ECO2_ROM"                            'INCLUDE "rom/esp32p4.rom.ld"'  1
+# v3's table, left as published.
+check esp-rom-sys/ld/esp32p4/rom-functions.x 'INCLUDE "rom/esp32p4.rom.eco5.ld"'  1
+check esp-rom-sys/build.rs                   "esp32p4-eco2/rom-functions.x"  2
+check esp-hal/build.rs                       "rustc-cfg=kassigner_eco2"  1
+check esp-hal/build.rs                       '"KASSIGNER_ECO2"'          1
+check esp-hal/src/lib.rs                     "pub const KASSIGNER_ECO2"  1
 check esp-hal/ld/esp32p4/memory.x            "KASSIGNER ECO2 FIX"        2
+check esp-hal/ld/esp32p4/memory.x            "#IF KASSIGNER_ECO2"        2
 check "$I2S_FILE"                            "KASSIGNER ECO2: XTAL"      2
 check "$SCLK_FILE"                           "I2S runs on XTAL"          1
 check esp-hal/src/soc/esp32p4/clocks.rs      "KASSIGNER ECO2"            2
-check esp-hal/src/clock/mod.rs               "KASSIGNER ECO2"            1
+check esp-hal/src/clock/mod.rs               "all(esp32p4, kassigner_eco2)"  1
 if find "$HERE" -name '*.rej' | grep -q .; then
     echo "fork.sh: a hunk was rejected" >&2
     exit 1
 fi
 
-echo "fork ready in $HERE: six crates from crates.io, five fixes in place"
+echo "fork ready in $HERE: six crates from crates.io, five fixes in place, on below chip revision v3.0"

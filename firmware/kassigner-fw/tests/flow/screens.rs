@@ -59,8 +59,15 @@ fn secret_screens_say_so() {
             frame: 0,
             frames: 3,
         },
-        Screen::Kprv { master: true },
-        Screen::KprvQr { master: false },
+        Screen::Kprv {
+            level: KeyLevel::Kaspa,
+            form: KeyForm::Xprv,
+            account: 0,
+        },
+        Screen::KprvQr {
+            level: KeyLevel::Account,
+            form: KeyForm::Kprv,
+        },
         Screen::PrivateKey {
             change: false,
             index: 0,
@@ -77,6 +84,29 @@ fn secret_screens_say_so() {
         keyboard(Typing::DeletePassword),
         keyboard(Typing::OverwritePassword),
         keyboard(Typing::RawKey),
+        // A BIP85 child's index, typed and shown.
+        Screen::Bip85Index {
+            typed: Hidden(*b"3\0\0\0\0"),
+            len: 1,
+        },
+        Screen::Bip85 {
+            words: 12,
+            index: Hidden(3),
+        },
+        // An address's index and an account's number, as typed.
+        Screen::AddressIndex {
+            typed: Hidden(*b"3\0\0\0\0"),
+            len: 1,
+        },
+        Screen::AccountNumber {
+            typed: Hidden(*b"3\0\0\0\0"),
+            len: 1,
+        },
+        // And Account key's question, which shows that number in its path.
+        Screen::KeyWarn {
+            key: Warned::Account,
+            account: Hidden(3),
+        },
     ];
     for s in secret {
         assert!(s.shows_secret(), "{s:?}");
@@ -106,6 +136,25 @@ fn secret_screens_say_so() {
         },
         Screen::PlainFormat,
         Screen::PlainMode,
+        Screen::KprvDeriving {
+            level: KeyLevel::Master,
+        },
+        Screen::KeyWarn {
+            key: Warned::Master,
+            account: Hidden(0),
+        },
+        Screen::KeyWarn {
+            key: Warned::Kaspa,
+            account: Hidden(0),
+        },
+        Screen::KeyWarn {
+            key: Warned::Address,
+            account: Hidden(0),
+        },
+        Screen::KeyWarn {
+            key: Warned::RawKey,
+            account: Hidden(0),
+        },
         Screen::Loading { words: 12 },
         Screen::Dice {
             rolled: 3,
@@ -127,13 +176,14 @@ fn secret_screens_say_so() {
 #[test]
 fn a_lost_camera_ends_every_screen_using_it() {
     // A clock that only moves forward, past each refusal's time.
-    let clock = std::cell::Cell::new(VERIFIED_US);
+    let clock = std::cell::Cell::new(HOME_US);
     let lost = |f: &mut Flow<'_, 6>, off: Command| {
         let out = f.step(Event::CameraLost, &mut Live);
         assert_eq!(out.command, Some(off), "{:?}", f.state());
         assert_eq!(f.state(), State::Refused(Refusal::NoCamera));
         assert_eq!(out.screen, Screen::Refused(Refusal::NoCamera));
         clock.set(clock.get() + 2 * REFUSED_US);
+        first_tick(f);
         f.step(
             Event::Tick {
                 now_us: clock.get(),
@@ -193,7 +243,8 @@ fn a_lost_camera_ends_every_screen_using_it() {
 
 /// A screen written to the console leaves out the index: a bench unit's
 /// console prints every screen, and must not print the address and BIP85
-/// keypads' digits or the BIP85 child's index.
+/// keypads' digits, the BIP85 child's index, or the account's number in
+/// Account key's question.
 #[test]
 fn a_screen_printed_leaves_out_the_index() {
     let screens = [
@@ -208,6 +259,10 @@ fn a_screen_printed_leaves_out_the_index() {
         Screen::Bip85 {
             words: 24,
             index: Hidden(73_915),
+        },
+        Screen::KeyWarn {
+            key: Warned::Account,
+            account: Hidden(73_915),
         },
     ];
     for screen in screens {

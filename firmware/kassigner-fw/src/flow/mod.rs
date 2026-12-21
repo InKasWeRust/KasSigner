@@ -86,8 +86,8 @@ use core::mem::{discriminant, Discriminant};
 
 use crate::kpub::{RAW_LEN as KPUB_RAW_LEN, RAW_MARK as KPUB_RAW_MARK};
 use kassigner_crypto::backup::{
-    backup_kdf, open_slot, open_slot_with_key, passphrase_guards, seal_slot, seal_slot_with_key,
-    sealing_steps, BackupError, BackupKdf, FILE_MAX,
+    backup_kdf, open_slot, open_slot_with_key, passphrase_guards, password_optional, seal_slot,
+    seal_slot_with_key, sealing_steps, BackupError, BackupKdf, FILE_MAX,
 };
 use kassigner_crypto::bip39::Mnemonic;
 use kassigner_crypto::container::OpenError;
@@ -103,7 +103,7 @@ use kassigner_hal::provisioning::Verdict;
 use kassigner_hal::tune::{Knob, MAX_KNOBS};
 use kassigner_kaspa::bip32_public::{ChildNumber, ExtendedPublicKey};
 use kassigner_kaspa::bip32_public::{Prefix as KeyPrefix, TEXT_MAX as KPUB_MAX};
-use kassigner_kaspa::derivation::Path;
+use kassigner_kaspa::derivation::{single_account, Path, ACCOUNT_LEVELS, SINGLE_ACCOUNT};
 use kassigner_kaspa::pskb::signature::{Derivation, PartialSig};
 use kassigner_kaspa::pskb::transaction as pskb_tx;
 use kassigner_kaspa::pskb::{self, Splice};
@@ -167,7 +167,7 @@ pub use command::{Command, Output};
 pub use event::Event;
 pub use refusals::{CardLock, Halt, Refusal, Unshown};
 pub use screen::{Screen, RESTORE_MAX};
-pub use state::{Check, MenuId, State};
+pub use state::{Check, KeyForm, KeyLevel, MenuId, State, Warned};
 pub use typing::{CountFor, Typing, WordsFor, INDEX_DIGITS, NAME_MAX, RAW_KEY_HEX};
 
 use event::tapped;
@@ -445,6 +445,22 @@ pub struct Forming {
     from: [Option<[u8; 4]>; limits::MAX_MULTISIG_KEYS],
 }
 
+/// The keys added and the fingerprints beside them, where they stand.
+impl Zeroize for Forming {
+    fn zeroize(&mut self) {
+        self.required = 0;
+        self.total = 0;
+        self.added = 0;
+        for key in &mut self.keys {
+            key.zeroize();
+        }
+        for from in self.from.iter_mut().flatten() {
+            from.zeroize();
+        }
+        self.from = [None; limits::MAX_MULTISIG_KEYS];
+    }
+}
+
 impl Forming {
     const fn new(required: u8, total: u8) -> Self {
         const NONE: ExtendedPublicKey = ExtendedPublicKey {
@@ -496,6 +512,11 @@ impl Forming {
         let at = usize::from(self.added);
         if let (Some(slot), Some(seed)) = (self.keys.get_mut(at), self.from.get_mut(at)) {
             *slot = key;
+            // A fingerprint left here by a key since removed is cleared
+            // first: `None` written over it would leave its bytes.
+            if let Some(old) = seed.as_mut() {
+                old.zeroize();
+            }
             *seed = from;
             self.added += 1;
         }
@@ -510,9 +531,18 @@ impl Forming {
         self.from.get(i).copied().flatten()
     }
 
-    /// Remove the last key added.
+    /// Remove the last key added, cleared where it stood with the
+    /// fingerprint beside it, not only left out of the count.
     fn drop_last(&mut self) {
         self.added = self.added.saturating_sub(1);
+        let at = usize::from(self.added);
+        if let (Some(key), Some(seed)) = (self.keys.get_mut(at), self.from.get_mut(at)) {
+            key.zeroize();
+            if let Some(old) = seed.as_mut() {
+                old.zeroize();
+            }
+            *seed = None;
+        }
     }
 }
 
@@ -565,6 +595,9 @@ pub struct Buffers<'b> {
 
 /// How long the verification screen stays when nothing on it is red.
 pub const VERIFIED_US: u64 = 3_000_000;
+
+/// How long the stateless screen stays after it.
+pub const STATELESS_US: u64 = 3_000_000;
 
 /// How long a finger holds Home's logo, nothing shown, for the duress wipe
 /// of everything a seed left: six seconds, as long as a board's reset
@@ -706,6 +739,21 @@ pub struct Config<'c> {
     pub tune_auto: bool,
 }
 
+/// What a flow that has just wiped hands to the one that takes its place
+/// ([`Flow::wiped`], [`Flow::after_wipe`]): what boot found, the settings
+/// as last set, the clock, and whether WIPED is on the screen. Nothing of
+/// a seed, a wallet or a session.
+#[derive(Clone, Copy, Debug)]
+pub struct Carried {
+    check: brand::Check,
+    backlight: u8,
+    volume: u8,
+    tune: [u8; MAX_KNOBS],
+    auto: bool,
+    now_us: u64,
+    shown: bool,
+}
+
 /// The device, between events. `N` is how many seed slots it holds.
 pub struct Flow<'b, const N: usize> {
     state: State,
@@ -757,9 +805,12 @@ pub struct Flow<'b, const N: usize> {
     seed_or_frame: Option<(u64, u64)>,
     /// Whether the scanning screen says how else to load a seed.
     seed_hint: bool,
-    /// When a timed screen was entered, and the last clock reported.
+    /// When a timed screen's time began, and the last clock reported.
     since_us: u64,
     now_us: u64,
+    /// A timed screen was set and its time has not begun: it begins at the
+    /// next tick. See [`Flow::start_timed`].
+    timed_unset: bool,
     collector: Option<Collector>,
     /// A SeedQR read and not yet loaded.
     pending: Option<Mnemonic>,
@@ -801,13 +852,16 @@ pub struct Flow<'b, const N: usize> {
     pad: [u8; INDEX_DIGITS],
     pad_len: usize,
     /// The Address tool shows the address's private key (Signing Keys'
-    /// Private Key), not the address.
+    /// Address key), not the address.
     addr_key: bool,
-    /// Signing Keys' key as text, a kprv or a private key in hex: held only
+    /// Signing Keys' key as text, a kprv, an xprv or a private key in hex:
+    /// held only
     /// while one of its screens is up, wiped as the last is left
     /// (`Flow::keep_key`).
     key_text: [u8; XPRV_TEXT_MAX],
     key_len: usize,
+    /// Account key's account number, from its keypad.
+    key_account: u32,
     /// Import Raw Key's key, between OK and the answer to its address.
     raw_key: Option<RawKey>,
     /// The Address screen chooses the address that signs a message.
@@ -1012,6 +1066,10 @@ pub struct Flow<'b, const N: usize> {
     logo_since: Option<u64>,
     /// How many of the pump's keys are derived, for the seed in use.
     pumped: usize,
+    /// A full wipe has just run, and whether WIPED is on the screen for it:
+    /// the unit takes this once ([`Flow::wiped`]) and starts a new flow in
+    /// this one's place.
+    wiped: Option<bool>,
     /// The backlight's level and the volume, as last set.
     backlight: u8,
     volume: u8,
@@ -1040,10 +1098,17 @@ struct Opening {
     done: usize,
 }
 
-/// For `Option::zeroize`: the banks' keys cleared. The wallet clears itself
-/// as the holder drops it, and every byte the holder had is cleared after.
+/// Everything the seed gave, where it stands: the wallet, the chains'
+/// public keys and both banks.
 impl Zeroize for Opening {
     fn zeroize(&mut self) {
+        self.wallet.zeroize();
+        for chains in [self.chains.as_mut(), self.kcc3_chains.as_mut()]
+            .into_iter()
+            .flatten()
+        {
+            chains.iter_mut().for_each(Zeroize::zeroize);
+        }
         for (_, key) in self.bank.iter_mut() {
             key.zeroize();
         }
@@ -1191,6 +1256,7 @@ impl<'b, const N: usize> Flow<'b, N> {
             seed_or_frame: None,
             seed_hint: false,
             since_us: 0,
+            timed_unset: false,
             now_us: 0,
             collector: None,
             pending: None,
@@ -1215,6 +1281,7 @@ impl<'b, const N: usize> Flow<'b, N> {
             addr_key: false,
             key_text: [0; XPRV_TEXT_MAX],
             key_len: 0,
+            key_account: 0,
             raw_key: None,
             addr_sign: false,
             addr_group: false,
@@ -1307,6 +1374,7 @@ impl<'b, const N: usize> Flow<'b, N> {
             touched_us: 0,
             logo_since: None,
             pumped: 0,
+            wiped: None,
             backlight: config.backlight,
             volume: config.volume,
             knobs: &config.knobs[..config
@@ -1343,6 +1411,208 @@ impl<'b, const N: usize> Flow<'b, N> {
         self.keys.as_ref().map(|k| k.wallet().fingerprint())
     }
 
+    /// Whether a full wipe has just run, and what the next flow takes over;
+    /// `Some` once after each wipe.
+    ///
+    /// A wipe clears every field it knows of, where it stands. That is not
+    /// every byte: public keys, a fingerprint, the working of a wallet's
+    /// opening, a card's file names and the last touch were all read from a
+    /// unit's memory after WIPED (20 December 2026), in fields a wipe had
+    /// emptied, behind their tags or beside them. So after a wipe the unit
+    /// does not go on with this flow: it clears all of its memory, byte by
+    /// byte, and starts a new one, which takes over with
+    /// [`Flow::after_wipe`].
+    pub fn wiped(&mut self) -> Option<Carried> {
+        let shown = self.wiped.take()?;
+        Some(Carried {
+            check: self.check,
+            backlight: self.backlight,
+            volume: self.volume,
+            tune: self.tune,
+            auto: self.auto,
+            now_us: self.now_us,
+            shown,
+        })
+    }
+
+    /// Take over from a flow that has wiped: for a flow fresh from
+    /// [`Flow::new`], in the old one's place. It takes what `carried`
+    /// holds, and is on WIPED for its time if that was up, else home.
+    ///
+    /// A method on the new flow and not a second constructor: made by
+    /// `new` alone, the flow can be built where it will stand; built by
+    /// either of two, the unit's main frame kept a 19 KB copy of it.
+    pub fn after_wipe(&mut self, carried: Carried) {
+        self.check = carried.check;
+        self.backlight = carried.backlight;
+        self.volume = carried.volume;
+        self.tune = carried.tune;
+        self.auto = carried.auto;
+        self.now_us = carried.now_us;
+        self.shown_us = carried.now_us;
+        self.touched_us = carried.now_us;
+        if carried.shown {
+            self.start_timed();
+            self.state = State::Wiped;
+        } else {
+            self.state = State::Home;
+        }
+        self.last_screen = self.screen();
+    }
+
+    /// How many times `needle` lies in the byte buffers lent to the flow and
+    /// in the pump's keys, for the wipe probe: a unit searching its own
+    /// memory for a test seed's values. Not the Argon2id work area.
+    #[cfg(feature = "wipe-probe")]
+    pub fn probe_buffers(&self, needle: &[u8]) -> usize {
+        fn count(hay: &[u8], needle: &[u8]) -> usize {
+            let Some(&head) = needle.first() else {
+                return 0;
+            };
+            hay.windows(needle.len())
+                .filter(|at| at[0] == head && *at == needle)
+                .count()
+        }
+        let b = &self.buffers;
+        [
+            &*b.request,
+            &*b.reply,
+            &*b.document,
+            &*b.scripts,
+            &*b.redeem,
+            &*b.text,
+            &*b.edited,
+            &*b.photo,
+            &*b.photo_out,
+            &*b.window_bits,
+            &*b.app1,
+            b.pump.as_flattened(),
+        ]
+        .iter()
+        .map(|hay| count(hay, needle))
+        .sum()
+    }
+
+    /// Clear every signature held and each one's redeem place, where they
+    /// stand, as [`InputSignature::clear`] says.
+    pub(super) fn drop_signatures(&mut self) {
+        for held in self.buffers.signatures.iter_mut() {
+            held.clear();
+        }
+    }
+
+    /// A savings card is let go once the unit is home, however it got
+    /// there: a save that failed refuses and goes home without passing
+    /// [`Flow::leave_card`].
+    fn keep_card(&mut self) {
+        if self.state == State::Home && self.savings.is_some() {
+            self.drop_savings();
+        }
+    }
+
+    /// Let a group being made go, its keys cleared where they stand: set
+    /// to `None` alone, they stay behind the tag.
+    pub(super) fn drop_forming(&mut self) {
+        if let Some(forming) = self.forming.as_mut() {
+            forming.zeroize();
+        }
+        self.forming = None;
+    }
+
+    /// The same for a group read from a card and not yet accepted.
+    pub(super) fn drop_loading(&mut self) {
+        if let Some(group) = self.loading.as_mut() {
+            group.zeroize();
+        }
+        self.loading = None;
+    }
+
+    /// The same for the savings card on show.
+    pub(super) fn drop_savings(&mut self) {
+        if let Some(held) = self.savings.as_mut() {
+            held.zeroize();
+        }
+        self.savings = None;
+    }
+
+    /// Let the wallet in use go, with everything only it left: its keyring
+    /// and a half-opened one, cleared where they stand; the pump's keys,
+    /// all of them, since those of a seed used before lie past the count;
+    /// and an address, a key or a kpub last put on show.
+    ///
+    /// `self.keys = None` alone clears the private keys, as they drop, and
+    /// leaves the public ones behind the tag: after a seed was deleted, a
+    /// read of the unit found its address keys, its chains' public keys and
+    /// its fingerprint there.
+    pub(super) fn drop_keys(&mut self) {
+        if let Some(keys) = self.keys.as_mut() {
+            keys.forget();
+        }
+        self.keys = None;
+        if let Some(opening) = self.opening.as_mut() {
+            opening.zeroize();
+        }
+        self.opening = None;
+        for key in self.buffers.pump.iter_mut() {
+            wipe::wipe(key);
+        }
+        self.pumped = 0;
+        wipe::wipe(&mut self.key_text);
+        self.key_len = 0;
+        wipe::wipe(&mut self.addr_text);
+        self.addr_len = 0;
+        wipe::wipe(&mut self.kpub);
+        wipe::wipe(&mut self.kpub_raw);
+        self.kpub_len = 0;
+        wipe::wipe(&mut self.file_addr);
+        self.file_addr_len = 0;
+    }
+
+    /// The seed that waited, and nothing of it left where it waited.
+    ///
+    /// `Option::take` alone moves the mnemonic out and writes the empty tag:
+    /// the words stay in the place behind it, in no field any wipe looks
+    /// at, for as long as the unit is powered (read from a v1.1.2 unit's
+    /// memory after WIPED, 20 December 2026). So the mnemonic is taken with
+    /// its own [`Mnemonic::take`], which clears where it was, and only then
+    /// is the place marked empty.
+    ///
+    /// What a `None` carries behind its tag is the compiler's to choose,
+    /// here as in `Option::zeroize`, which also ends by writing one: on an
+    /// optimised host build, a field that never held a value had bytes that
+    /// changed with the seed after `Option::zeroize`. So neither is a
+    /// promise about every byte of the place; the promise kept here is that
+    /// the secret itself is cleared where it stood before anything is
+    /// written over it. Clearing all a session used, known or not, is the
+    /// stack scrub's.
+    pub(super) fn take_pending(&mut self) -> Option<Mnemonic> {
+        let taken = self.pending.as_mut().map(Mnemonic::take);
+        self.pending = None;
+        taken
+    }
+
+    /// The raw key that waited for its answer, as [`Flow::take_pending`]: a
+    /// copy handed on, the one that waited cleared where it stands.
+    pub(super) fn take_raw_key(&mut self) -> Option<RawKey> {
+        let taken = self.raw_key.clone();
+        if let Some(key) = self.raw_key.as_mut() {
+            key.zeroize();
+        }
+        self.raw_key = None;
+        taken
+    }
+
+    /// The collector, to be finished into a seed, as [`Flow::take_pending`]:
+    /// its pool's running state is the seed in the making. An empty one is
+    /// written over where it stood before the place is marked empty: the
+    /// pool's state and the counts are overwritten; the last touch's two
+    /// coordinates may stay behind the empty one's own empty tag.
+    pub(super) fn take_collector(&mut self) -> Option<Collector> {
+        let taken = self.collector.replace(Collector::new(&[]));
+        self.collector = None;
+        taken
+    }
+
     /// Answer an event. `rng` is drawn from only to sign or make a seed.
     pub fn step<E: Entropy + ?Sized>(&mut self, event: Event<'_>, rng: &mut E) -> Output {
         let out = self.answer(event, rng);
@@ -1354,9 +1624,23 @@ impl<'b, const N: usize> Flow<'b, N> {
     fn answer<E: Entropy + ?Sized>(&mut self, event: Event<'_>, rng: &mut E) -> Output {
         if let Event::Tick { now_us } = event {
             self.now_us = now_us;
+            if self.timed_unset {
+                self.timed_unset = false;
+                self.since_us = now_us;
+            }
         }
         if let Event::Press { .. } | Event::Drag { .. } | Event::Tap { .. } = event {
             self.touched_us = self.now_us;
+        }
+        // With nothing else held, a transmission's first frame starts the
+        // idle time: frames read in part are held ([`Flow::holds_secret`]),
+        // and a scanner left up longer than that time and then used is not
+        // to be wiped at its first frame. With a seed or anything else
+        // held, the time runs from the last touch alone, as it did.
+        if let Event::Progress { have, .. } = event {
+            if self.progress.0 == 0 && have > 0 && !self.holds_secret() {
+                self.touched_us = self.now_us;
+            }
         }
         let kind = discriminant(&self.state);
         // Untouched for IDLE_WIPE_US while a seed, or anything secret typed
@@ -1380,6 +1664,7 @@ impl<'b, const N: usize> Flow<'b, N> {
                 self.wipe_everything();
                 self.state = State::Home;
                 self.shown_us = now_us;
+                self.wiped = Some(false);
                 return Output {
                     screen: self.screen(),
                     command,
@@ -1391,7 +1676,14 @@ impl<'b, const N: usize> Flow<'b, N> {
         // until its branches are derived.
         if let Some(work) = self.deferred.filter(|&w| self.can_settle(w)) {
             self.deferred = None;
+            let before = discriminant(&self.state);
             let command = self.settle(work);
+            // The work can put a question up (IMPORT KEY?): the time before
+            // it takes an answer begins here, not when the screen under it
+            // went up.
+            if discriminant(&self.state) != before {
+                self.shown_us = self.now_us;
+            }
             if command.is_some() || matches!(event, Event::Tick { .. }) {
                 return Output {
                     screen: self.screen(),
@@ -1432,17 +1724,23 @@ impl<'b, const N: usize> Flow<'b, N> {
             State::Verified(check) => {
                 // Red waits for a tap; anything else passes on its own.
                 let done = if check.red() {
-                    let tapped = matches!(event, Event::Tap { .. });
-                    if tapped {
-                        self.state = self.home();
-                    }
-                    tapped
+                    matches!(event, Event::Tap { .. })
                 } else {
-                    self.on_timed(event, VERIFIED_US)
+                    matches!(event, Event::Tick { now_us }
+                        if now_us.saturating_sub(self.since_us) >= VERIFIED_US)
                 };
+                // Then the stateless screen, at every start.
+                if done {
+                    self.start_timed();
+                    self.state = State::Stateless;
+                }
                 // A provisioned unit closes its port on the way out, holes or
                 // not; a blank one, as its owner chose, keeps it.
                 (done && check.verdict.is_provisioned()).then_some(Command::CloseConsole)
+            }
+            State::Stateless => {
+                self.on_timed(event, STATELESS_US);
+                None
             }
             State::Home => self.on_home(event),
             State::Wiped => {
@@ -1554,15 +1852,17 @@ impl<'b, const N: usize> Flow<'b, N> {
                 None
             }
             State::AddressIndex => self.on_address_index(event),
-            State::Kprv { master } => self.on_kprv(event, master),
+            State::Kprv { level, form } => self.on_kprv(event, level, form),
             // The code: a tap back to the text.
-            State::KprvQr { master } => {
+            State::KprvQr { level, form } => {
                 if let Event::Tap { .. } = event {
-                    self.state = State::Kprv { master };
+                    self.state = State::Kprv { level, form };
                 }
                 None
             }
-            State::KprvDeriving => self.on_kprv_deriving(event),
+            State::KprvDeriving { level, form } => self.on_kprv_deriving(event, level, form),
+            State::KeyWarn(key) => self.on_key_warn(event, pressed_at, key),
+            State::AccountNumber => self.on_account_number(event),
             State::KeyDeriving => self.on_key_deriving(event),
             State::GroupDeriving => self.on_group_deriving(event),
             State::RawKey => self.on_raw_key(event),
@@ -1685,6 +1985,7 @@ impl<'b, const N: usize> Flow<'b, N> {
         self.keep_reply();
         self.keep_message();
         self.keep_forming();
+        self.keep_card();
         if discriminant(&self.state) != kind {
             self.shown_us = self.now_us;
         }
@@ -1782,13 +2083,25 @@ impl<'b, const N: usize> Flow<'b, N> {
         Some((frame + 1) % frames)
     }
 
+    /// Start a timed screen's time: at the next tick, not now.
+    ///
+    /// The last clock reported is from before this step's work, and that
+    /// work can be longer than the screen's time: the P4's key step for a
+    /// backup is tens of seconds, and a card job runs in the same pass of
+    /// the unit's loop. Counted from that clock the screen would close at
+    /// its first tick, unread. The next tick comes once the screen is
+    /// drawn, so its time is the time it is shown.
+    pub(super) fn start_timed(&mut self) {
+        self.timed_unset = true;
+    }
+
     fn refuse(&mut self, why: Refusal) {
         // A failed save of a signed transaction keeps it: its request, which
         // says the reply's format, goes when the reply does.
         if self.reply_len == 0 {
             self.drop_request();
         }
-        self.since_us = self.now_us;
+        self.start_timed();
         self.state = State::Refused(why);
     }
 }
@@ -1841,7 +2154,17 @@ const fn message_codes(len: usize, wallet: bool) -> usize {
 /// twelve or more words of the list. A compact SeedQR's 16 or 32 bytes, as
 /// text, cannot be told from a message of that length, so they are taken as
 /// a message.
+///
+/// A signed message's record is held to the same for the text it carries:
+/// its markers, address and signature are not words of the list, so read
+/// whole it would never look like a seed.
 fn holds_seed(text: &[u8]) -> bool {
+    seed_as_text(text)
+        || crate::message::read(text).is_some_and(|parts| seed_as_text(&text[parts.text]))
+}
+
+/// [`holds_seed`], of the bytes as they are.
+fn seed_as_text(text: &[u8]) -> bool {
     let standard = match seed::read_qr(text) {
         Ok((_, seed::Encoding::Standard)) | Err(seed::ReadError::Slot(_)) => true,
         Ok((_, seed::Encoding::Compact)) | Err(seed::ReadError::NotSeedQr) => false,

@@ -18,11 +18,11 @@
 //! the S3 units are: the drivers behind `kassigner-hal`'s traits as
 //! `impl Trait`, and [`Checks`], what the bring-up found.
 //!
-//! Two ECO2 rules set the order after the radio and the ROM check: PSRAM
-//! before any LDO is set, since esp-hal's PSRAM driver clobbers every PMU
-//! LDO, the MIPI D-PHY supply included; and the D-PHY LDO on
-//! (`camera::mipi_ldo`) before the pipeline, since it is off by default on
-//! this silicon. The decoder's plane is a static in L2MEM; the camera's
+//! Two rules, in both builds, set the order after the radio and the ROM
+//! check: PSRAM before any LDO is set, since esp-hal's PSRAM driver clobbers
+//! every PMU LDO, the MIPI D-PHY supply included; and the D-PHY LDO on
+//! (`camera::mipi_ldo`) before the pipeline, since it is off by default
+//! (found on rev 1.3). The decoder's plane is a static in L2MEM; the camera's
 //! frame is in PSRAM (see `cam`).
 
 use core::cell::RefCell;
@@ -73,9 +73,9 @@ pub enum Error {
     Psram,
     /// The peripheral whose driver refused its set-up in `board::init`.
     Peripheral(&'static str),
-    /// The chip's ROM is not the one this build was made for: the build
-    /// links ECO2's ROM table, keeps esp-hal's CLIC workaround off and
-    /// lowers the RAM ceiling for ECO2.
+    /// The chip's ROM is not the one this build was made for
+    /// (`soc::rom::ROM_ECO_VERSION`): each build carries its ROM's table,
+    /// CLIC workaround and RAM ceiling, rev 1.3's or v3.2's.
     Silicon {
         /// The version word the ROM reports.
         rom_eco: u32,
@@ -95,8 +95,8 @@ pub struct Checks {
     pub touch: Option<Controller>,
     /// Whether the generator seeded and passed its start-up health tests.
     pub rng: bool,
-    /// Whether three calls through ROM routines that moved in the ECO2
-    /// table came back right: the linked table is this ROM's.
+    /// Whether three calls through ROM routines that sit apart in the ECO2
+    /// and ECO5 tables came back right: the linked table is this ROM's.
     pub rom_table: bool,
     /// Whether the pin that holds the ESP32-C6 (the radio) powered down
     /// reads back low: what the P4 drives, not what the C6 does.
@@ -202,7 +202,7 @@ pub fn probe_quiesced(mut each: impl FnMut(&'static str, usize)) {
 }
 
 /// Bring the unit up: the radio down, then the ROM checked, before anything
-/// else (`esp_hal::init` already ran on the build's ECO2 assumptions; this
+/// else (`esp_hal::init` already ran on the build's ROM assumptions; this
 /// is the earliest check there can be).
 ///
 /// `heap` makes the external RAM the allocator and returns the bytes it
@@ -232,7 +232,7 @@ pub fn bring_up(
     // The backlight dark next: the panel may still hold the last screen.
     board::backlight_dark();
 
-    // The ROM next: every call below leans on the ECO2 table.
+    // The ROM next: every call below leans on the build's ROM table.
     if !rom::is_verified_silicon() {
         return Err(Error::Silicon {
             rom_eco: rom::rom_eco_version(),

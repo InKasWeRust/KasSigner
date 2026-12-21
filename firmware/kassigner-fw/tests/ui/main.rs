@@ -154,7 +154,7 @@ fn unbacked_seeds() -> [Seed; 5] {
 
 /// What the ERROR screen can say: each refusal's words, and the review's
 /// and the reply's with each reason.
-const REFUSALS: [(&str, refusal::Words); 78] = [
+const REFUSALS: [(&str, refusal::Words); 79] = [
     (
         "refused_card_early",
         (refusal::CARD_LOCKED, refusal::CARD_EARLY),
@@ -346,6 +346,7 @@ const REFUSALS: [(&str, refusal::Words); 78] = [
     ("refused_seed_not_message", refusal::SEED_NOT_MESSAGE),
     ("refused_plain_text", refusal::PLAIN_TEXT),
     ("refused_no_phrase", refusal::NO_PHRASE),
+    ("refused_no_master", refusal::NO_MASTER),
     ("refused_no_wallet", refusal::NO_WALLET),
     ("refused_not_backed_up", refusal::NOT_BACKED_UP),
     ("check_wrong_word", refusal::WRONG_WORD),
@@ -447,6 +448,10 @@ fn screens(size: Size) -> Vec<(&'static str, Painter)> {
             Box::new(move |b: &mut Band<'_>| {
                 brand::logo(b, scale, kit, "v1.1.0", "M5Stack CoreS3")
             }),
+        ),
+        (
+            "stateless",
+            Box::new(move |b: &mut Band<'_>| brand::stateless(b, scale, kit)),
         ),
         (
             "verification_blank",
@@ -1116,13 +1121,20 @@ fn screens(size: Size) -> Vec<(&'static str, Painter)> {
     out.push((
         "backup_no_password",
         Box::new(move |b: &mut Band<'_>| {
-            dialog::draw(b, scale, kit, &dialog::no_password(None), None)
+            dialog::draw(b, scale, kit, &dialog::no_password(None, true), None)
+        }),
+    ));
+    // The same for a seed with no passphrase: nothing protects the file.
+    out.push((
+        "backup_no_password_bare",
+        Box::new(move |b: &mut Band<'_>| {
+            dialog::draw(b, scale, kit, &dialog::no_password(None, false), None)
         }),
     ));
     out.push((
         "backup_no_password_held",
         Box::new(move |b: &mut Band<'_>| {
-            dialog::draw(b, scale, kit, &dialog::no_password(Some(50)), None)
+            dialog::draw(b, scale, kit, &dialog::no_password(Some(50), true), None)
         }),
     ));
     out.push((
@@ -1369,15 +1381,26 @@ fn screens(size: Size) -> Vec<(&'static str, Painter)> {
             kassigner_fw::ui::address::draw_key(b, scale, kit, k, false, 0, true)
         }),
     ));
+    // The "abandon" test seed's keys.
     for (name, title, text) in [
         (
             "kprv_master",
-            kassigner_fw::ui::address::KPRV_MASTER,
+            "KPRV MASTER",
             "kprv5y2qurMHCsXYqi1QoHPHz5JDcJ1FBjYgerR5Dehe7q5Co3TDm7n9q2T4dPDBwYwNYDvMR9XNAkaghw94L49vqPzvWxipwqSxRzD9jWrgb29",
         ),
         (
+            "kprv_kaspa",
+            "KPRV KASPA",
+            "kprv63oPgsEUSTMTvzGofBUwoM5yhrqVWTPP2JoZAihN5vXoeLtRFSYWbvkaZ3DGtViVajUtBFquqtFd9q9HJE78YQjdLDyN4fKGxRgsTYvMaGW",
+        ),
+        (
+            "xprv_kaspa",
+            "XPRV KASPA",
+            "xprv9wnZLsHUEdsE8YaDfUvSJQE1mUarouHN1f4CZTRze14NHYfAHLXG4geEoWiJsPZYUQtZAxzdMpWDmGW3vb5J7EvqkJLT5b98D8Sc8XNirUQ",
+        ),
+        (
             "kprv_account",
-            kassigner_fw::ui::address::KPRV_ACCOUNT,
+            "KPRV ACCOUNT 0",
             "kprv65YUEJDB9cdBQreWqeparu9zQnQJGCVqtp69WS23QZPiwP5XdmB94bydJsK37ehzbYWXYroSZupcW5zKAjyJbeqojEKVTBXJdJN5tdBtM6k",
         ),
     ] {
@@ -2048,7 +2071,32 @@ fn screens(size: Size) -> Vec<(&'static str, Painter)> {
             )
         }),
     ));
-    let menus: [(&'static str, &'static Menu); 12] = [
+    for (name, question) in [
+        ("master_key_warn", dialog::master_key()),
+        ("kaspa_key_warn", dialog::kaspa_key()),
+        ("account_key_warn", dialog::account_key("m/44'/111111'/3'")),
+        ("address_key_warn", dialog::address_key()),
+        ("raw_key_warn", dialog::raw_address_key()),
+    ] {
+        out.push((
+            name,
+            Box::new(move |b: &mut Band<'_>| dialog::draw(b, scale, kit, &question, None)),
+        ));
+    }
+    out.push((
+        "account_number",
+        Box::new(move |b: &mut Band<'_>| {
+            kassigner_fw::ui::keypad::draw(
+                b,
+                scale,
+                kit,
+                kassigner_fw::ui::keypad::ACCOUNT_TITLE,
+                "0",
+                kassigner_fw::ui::keypad::ACCOUNT_HINT,
+            )
+        }),
+    ));
+    let menus: [(&'static str, &'static Menu); 15] = [
         ("tools", &menu::TOOLS),
         ("seed_tools", &menu::SEED_TOOLS),
         ("import", &menu::IMPORT),
@@ -2058,6 +2106,9 @@ fn screens(size: Size) -> Vec<(&'static str, Painter)> {
         ("qr_export", &menu::QR_EXPORT),
         ("watch_only", &menu::WATCH_ONLY),
         ("signing_keys", &menu::SIGNING_KEYS),
+        ("master_key", &menu::MASTER_KEY),
+        ("kaspa_key", &menu::KASPA_KEY),
+        ("account_key", &menu::ACCOUNT_KEY),
         ("sign_message", &menu::SIGN_MESSAGE),
         ("settings", &menu::SETTINGS),
         ("settings_no_audio", &menu::SETTINGS_NO_AUDIO),
