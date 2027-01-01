@@ -346,6 +346,11 @@ fn alpha_tuple(
         Err(DeQRError::DataUnderflow)
     } else {
         let mut tuple = ds.take_bits(nbits);
+        // KASSIGNER: a value no letters make; upstream drops the excess and
+        // reads others.
+        if tuple >= 45usize.pow(digits as u32) {
+            return Err(DeQRError::DataEcc);
+        }
         for i in (0..digits).rev() {
             const ALPHA_MAP: &[u8; 46] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:\x00";
             buf[i] = ALPHA_MAP[tuple % 45];
@@ -400,6 +405,10 @@ fn numeric_tuple(
         Err(DeQRError::DataUnderflow)
     } else {
         let mut tuple = ds.take_bits(nbits);
+        // KASSIGNER: a value no digits make, as in `alpha_tuple`.
+        if tuple >= 10usize.pow(digits as u32) {
+            return Err(DeQRError::DataEcc);
+        }
         for i in (0..digits).rev() {
             buf[i] = (tuple % 10) as u8 + b'0';
             tuple /= 10;
@@ -440,13 +449,20 @@ fn codestream_ecc<'a>(
         let dst = &mut out.data[dst_offset..(dst_offset + ecc.bs)];
         let num_ec = ecc.bs - ecc.dw;
         #[allow(clippy::needless_range_loop)]
-        for j in 0..ecc.dw {
+        for j in 0..sb_ecc.dw {
             dst[j] = ds.data[j * bc + i];
+        }
+        // KASSIGNER: a long block's last data codeword. They follow all the
+        // rounds above, one for each long block and none for a short one.
+        // Upstream reads on as if every block had one, takes another
+        // codeword, and spends a repair on it.
+        if i >= sb_ecc.ns {
+            dst[sb_ecc.dw] = ds.data[sb_ecc.dw * bc + i - sb_ecc.ns];
         }
         for j in 0..num_ec {
             dst[ecc.dw + j] = ds.data[ecc_offset + j * bc + i];
         }
-        correct_block(dst, ecc)?;
+        correct_block(dst, ecc, repair_limit(meta, num_ec))?;
 
         dst_offset += ecc.dw;
     }
@@ -455,7 +471,24 @@ fn codestream_ecc<'a>(
     Ok(out)
 }
 
-fn correct_block(block: &mut [u8], ecc: &RSParameters) -> DeQRResult<()> {
+/// KASSIGNER: how many codewords of a block may be repaired: `r` of
+/// ISO/IEC 18004:2015, Table 9. It is `(d - p) / 2` for a block of `d`
+/// correction codewords, where the smallest codes keep `p` of them (7.5.1) to
+/// notice a wrong repair. Upstream repairs whatever comes out a valid block,
+/// so it could give other bytes for a badly damaged code.
+fn repair_limit(meta: &MetaData, d: usize) -> usize {
+    // The level as the format bits have it: 1 is L, 0 M, 3 Q and 2 H.
+    let p = match (meta.version.0, meta.ecc_level) {
+        (1, 1) => 3,
+        (1, 0) | (2, 1) => 2,
+        (1, _) | (3, 1) => 1,
+        _ => 0,
+    };
+    (d - p) / 2
+}
+
+/// KASSIGNER: refuses a repair of more than `most` codewords.
+fn correct_block(block: &mut [u8], ecc: &RSParameters, most: usize) -> DeQRResult<()> {
     assert!(ecc.bs > ecc.dw);
 
     let npar = ecc.bs - ecc.dw;
@@ -477,6 +510,7 @@ fn correct_block(block: &mut [u8], ecc: &RSParameters) -> DeQRResult<()> {
     let omega = eloc_poly(&s, &sigma, npar - 1);
 
     /* Find error locations and magnitudes */
+    let mut changed = 0;
     for i in 0..ecc.bs {
         let xinv = GF256::GENERATOR.pow(255 - i);
         if poly_eval(&sigma, xinv) == GF256::ZERO {
@@ -486,6 +520,10 @@ fn correct_block(block: &mut [u8], ecc: &RSParameters) -> DeQRResult<()> {
                 return Err(DeQRError::DataEcc);
             }
             let error = omega_x / sd_x;
+            changed += usize::from(error != GF256::ZERO);
+            if changed > most {
+                return Err(DeQRError::DataEcc);
+            }
             block[ecc.bs - i - 1] = (GF256(block[ecc.bs - i - 1]) + error).0;
         }
     }
@@ -745,6 +783,9 @@ fn reserved_cell(version: Version, i: usize, j: usize) -> bool {
     }
 }
 
+/// KASSIGNER: refuses a repair of more than 3 bits, the most ISO/IEC
+/// 18004:2015, C.3, allows; upstream takes 576 values further from any valid
+/// one than that.
 fn correct_format(mut word: u16) -> DeQRResult<u16> {
     /* Evaluate U (received codeword) at each of alpha_1 .. alpha_6
      * to get S_1 .. S_6 (but we index them from 0).
@@ -753,10 +794,14 @@ fn correct_format(mut word: u16) -> DeQRResult<u16> {
         let sigma = berlekamp_massey(&s, 6);
 
         /* Now, find the roots of the polynomial */
+        let received = word;
         for i in 0..15 {
             if poly_eval(&sigma, GF16::GENERATOR.pow(15 - i)) == GF16::ZERO {
                 word ^= 1 << i;
             }
+        }
+        if (word ^ received).count_ones() > 3 {
+            return Err(DeQRError::FormatEcc);
         }
 
         // Double CHECK syndromes
@@ -825,5 +870,37 @@ fn format_syndromes(u: u16) -> Result<[GF16; 64], [GF16; 64]> {
         Err(result)
     } else {
         Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec::Vec;
+
+    /// Every value the 15 format bits can take: repaired to the one of the 32
+    /// valid sequences within 3 bits, and refused when none is (ISO/IEC
+    /// 18004:2015, C.3). The sequences are made here, by the division in C.2.
+    #[test]
+    fn format_bits_are_repaired_up_to_three_and_no_further() {
+        let valid: Vec<u16> = (0..32u16)
+            .map(|data| {
+                let mut rest = data << 10;
+                for bit in (10..15).rev() {
+                    if (rest >> bit) & 1 != 0 {
+                        rest ^= 0x537 << (bit - 10);
+                    }
+                }
+                (data << 10) | rest
+            })
+            .collect();
+        let mut refused = 0;
+        for word in 0..1u16 << 15 {
+            let near = valid.iter().find(|&&v| (v ^ word).count_ones() <= 3);
+            refused += usize::from(near.is_none());
+            assert_eq!(correct_format(word).ok(), near.copied(), "{word:#06x}");
+        }
+        // 32 spheres of 1 + 15 + 105 + 455 values are read.
+        assert_eq!(refused, 32_768 - 32 * 576);
     }
 }

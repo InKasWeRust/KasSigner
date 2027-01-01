@@ -36,7 +36,7 @@ use kassigner_fw::scan::{Scan, Step};
 use kassigner_fw::seed::Source;
 use kassigner_fw::selftest;
 use kassigner_fw::sizes::Sizes;
-use kassigner_fw::touch::{Action, Tracker};
+use kassigner_fw::touch::{in_sight, Action, Filter, Held, Tracker};
 use kassigner_fw::ui::band::{cover, render, render_with, Band, Painted, Stretched};
 use kassigner_fw::ui::brand::Gauge;
 use kassigner_fw::ui::color::BACKGROUND;
@@ -45,7 +45,7 @@ use kassigner_fw::ui::scale::{Kit, Scale};
 use kassigner_fw::ui::{
     address, backup, bip85, brand, camera, camtune, chrome, dialog, dice, keyboard, keypad, kpub,
     loading, menu, multisig, refusal, review, savings, sd_card, seedqr, seeds, settings, stego,
-    words,
+    touch_filter, words,
 };
 use kassigner_fw::wipe;
 use kassigner_hal::camera::Camera;
@@ -90,8 +90,8 @@ const TOUCH_POLL_US: u64 = 2_000;
 /// Seconds the loop may go without a pass before the watchdog resets
 /// the chip: above the longest job that cannot say it is alive, the P4's
 /// Argon2id at about 26 s. A card job says so on every transfer
-/// (`card::Alive`): formatting a 32 GB card takes 35.6 s on the M5, a
-/// larger one longer than this.
+/// (`card::Alive`): formatting a 32 GB card takes 70 s on the M5, longer
+/// than this.
 const WATCHDOG_S: u64 = 60;
 
 /// Missed frames in a row, a second's wait each, before the flow is told
@@ -122,12 +122,32 @@ static KIT: &Kit = &kassigner_fw::ui::scale::LARGE;
 #[cfg(not(feature = "p4"))]
 static KIT: &Kit = &kassigner_fw::ui::scale::SMALL;
 
-/// This unit's settings: all but Audio on the Waveshare, which has no
-/// speaker.
+/// This unit's settings: on the Waveshare no Audio, as it has no speaker, and
+/// the touch filter's switch.
 #[cfg(any(feature = "m5stack", feature = "p4"))]
 static SETTINGS: &Menu = &menu::SETTINGS;
 #[cfg(feature = "waveshare")]
 static SETTINGS: &Menu = &menu::SETTINGS_NO_AUDIO;
+
+/// The filter for touches nobody made: the Waveshare's panel alone has one.
+#[cfg(feature = "waveshare")]
+const TOUCH_FILTER: Option<Filter> = {
+    use kassigner_hal_esp32s3::waveshare::touch_filter as values;
+    Some(Filter {
+        top: values::TOP,
+        bottom: values::BOTTOM,
+        still_px: values::STILL_PX,
+        shortest_us: values::SHORTEST_US,
+    })
+};
+#[cfg(not(feature = "waveshare"))]
+const TOUCH_FILTER: Option<Filter> = None;
+
+/// Whether it is on at the start.
+#[cfg(feature = "waveshare")]
+const TOUCH_FILTER_ON: bool = kassigner_hal_esp32s3::waveshare::touch_filter::ON_AT_START;
+#[cfg(not(feature = "waveshare"))]
+const TOUCH_FILTER_ON: bool = false;
 
 /// How often Home's battery is read again while Home stays up.
 const GAUGE_EVERY_US: u64 = 2_000_000;
@@ -148,9 +168,9 @@ const VOLUME: u8 = 0;
 #[cfg(feature = "p4")]
 const STRETCHED_PIXELS: usize = 96_000;
 
-/// A camera sample for the seed: a band of the frame, one byte in every
-/// few, as deltas against the last band, as its entropy credit was
-/// measured.
+/// A camera sample for the seed: bytes spread over the whole frame, one in
+/// every few hundred, as deltas against the last sample, as its entropy
+/// credit was measured.
 const SEED_SAMPLE: usize = 512;
 
 /// One IMU chunk for the seed, three axes interleaved.
@@ -245,27 +265,29 @@ struct Io<'s> {
     sight_ticked: bool,
     /// The panel's reports of the touch under way.
     touch_seen: Seen,
-    /// The P4's pictures, stretched to its panel once and kept (stretching
-    /// on every redraw was half of Home's drawing time). None on the S3s.
-    kept: Option<Stretched>,
+    /// What drawing keeps from one screen to the next.
+    kept: Kept,
     /// The backlight's level as last set, for lighting the panel again.
     backlight: u8,
     /// The backlight was put out, or was to be, over a screen the panel
     /// would not take (`cover`); the next one it takes whole lights it
     /// again. So from the start, until the first screen is on it.
     dark: bool,
+    /// It went dark since the tracker was last told ([`before_reading`]).
+    went_dark: bool,
     /// When that screen was last tried.
     dark_tried: u64,
     /// A touch may have started unseen, while dark: nothing of it counts,
-    /// its lift after the light returns included (`input::in_sight`).
+    /// its lift after the light returns included (`in_sight`).
     blind: bool,
     /// Whether the Waveshare's sensor is out of standby and streaming.
     #[cfg(feature = "waveshare")]
     camera_awake: bool,
     /// Whether the P4's reset button cuts the power: off from boot, on
-    /// while the flow holds a secret ([`reset_cut`]).
+    /// while the flow holds a secret ([`reset_cut`]). `None` after a try to
+    /// change it that failed: the PMU may have taken it or not.
     #[cfg(feature = "p4")]
-    reset_cut: bool,
+    reset_cut: Option<bool>,
     now_us: u64,
     /// When the screen being timed for the bench opened.
     search_from: u64,
@@ -358,7 +380,7 @@ fn run() -> ! {
     };
     // The speaker at the level the flow starts with.
     unit.speaker.set_volume(VOLUME);
-    // The fuses, read once: the verdict, then every fuse that matters,
+    // The fuses, read until two readings agree: the verdict, then every fuse that matters,
     // each digest slot and key block, printed before the self-test so a
     // unit that halts there has said them first.
     let fuses = efuse::Fuses.read();
@@ -492,7 +514,7 @@ fn run() -> ! {
     let mut pump = alloc::vec![[0u8; 32]; kassigner_fw::keyring::SWEEP];
     // Steganography's photo and its copy with the sealed backup in it,
     // 2 MB each, and the Picture carrier's window: no secret, so PSRAM.
-    let mut photo = alloc::vec![0u8; kassigner_fw::limits::PHOTO_MAX];
+    let mut photo = alloc::vec![0u8; kassigner_fw::limits::PHOTO_READ];
     let mut photo_out = alloc::vec![0u8; kassigner_fw::limits::PHOTO_OUT];
     let mut window = alloc::vec![0i16; kassigner_fw::limits::WINDOW_RANKS];
     let mut window_bits = alloc::vec![0u8; kassigner_fw::limits::WINDOW_BITS];
@@ -586,24 +608,28 @@ fn run() -> ! {
         sighting: camera::Sighting::new(),
         sight_ticked: false,
         touch_seen: Seen::default(),
-        #[cfg(feature = "p4")]
-        kept: Some(Stretched::new(alloc::boxed::Box::leak(
-            alloc::vec![0u16; STRETCHED_PIXELS].into_boxed_slice(),
-        ))),
-        #[cfg(not(feature = "p4"))]
-        kept: None,
+        kept: Kept {
+            #[cfg(feature = "p4")]
+            pictures: Some(Stretched::new(alloc::boxed::Box::leak(
+                alloc::vec![0u16; STRETCHED_PIXELS].into_boxed_slice(),
+            ))),
+            #[cfg(not(feature = "p4"))]
+            pictures: None,
+            keyboard: None,
+        },
         backlight: BACKLIGHT,
         // Until the first screen is on the panel whole: a start-up whose
         // panel clear was refused comes up unlit.
         dark: true,
+        went_dark: false,
         dark_tried: 0,
         blind: true,
         // The sensor streams from its set-up; the first step stops it.
         #[cfg(feature = "waveshare")]
         camera_awake: true,
-        // `unit::bring_up` turned it off.
+        // `unit::bring_up` tried to turn it off, and does not say if it did.
         #[cfg(feature = "p4")]
-        reset_cut: false,
+        reset_cut: None,
         search_from: 0,
         gauge: None,
         gauge_read: 0,
@@ -635,7 +661,8 @@ fn run() -> ! {
     // event). An unconfirmed touch taps nothing: the Waveshare and the P4
     // report phantoms. The M5's controller has shown none, and its quick
     // tap can arrive as one `PressDown` read, so its first report is
-    // trusted.
+    // trusted. The Waveshare's is also given a filter ([`before_reading`]): a
+    // tap it judges is where the finger landed.
     let mut tracker = if cfg!(feature = "m5stack") {
         Tracker::trusting_first_report()
     } else {
@@ -683,7 +710,7 @@ fn run() -> ! {
     // clock (`Carried`).
     #[cfg(feature = "wipeprobe")]
     let mut probe = {
-        out!("wipeprobe: load only the test seed; the console stays open");
+        out!("wipeprobe: load only the two test seeds; the console stays open");
         wipeprobe::Probe::new()
     };
     let mut carried: Option<Carried> = None;
@@ -716,6 +743,7 @@ fn run() -> ! {
             settings: SETTINGS,
             backlight: BACKLIGHT,
             volume: VOLUME,
+            touch_filter: TOUCH_FILTER_ON,
             knobs,
             tune_auto,
         };
@@ -779,6 +807,9 @@ fn run() -> ! {
             }
             io.held = holds;
             let scan_ended = core::mem::take(&mut io.scan_ended);
+            // Whether this pass's scrub, if any, reached memory.
+            #[cfg(feature = "p4")]
+            let mut written = true;
             if core::mem::take(&mut io.scrub_due) || scan_ended {
                 let start = unit.timer.now_us();
                 let frames = wipe::scrub_flow();
@@ -787,10 +818,17 @@ fn run() -> ! {
                     frames,
                     unit.timer.since(start)
                 );
+                #[cfg(feature = "p4")]
+                {
+                    written = write_back(&unit.timer, &mut io);
+                }
             }
-            // After the scrub, not before: see [`reset_plain`].
+            // After the scrub, not before: see [`reset_plain`]. With the last
+            // seed's bands still to be zeroed, below, at the next pass.
             #[cfg(feature = "p4")]
-            reset_plain(&unit, flow, &mut io);
+            if written && !io.samples_ended {
+                reset_plain(&unit, flow, &mut io);
+            }
             #[cfg(feature = "wipeprobe")]
             probe.pass(flow, io.camera_on, &mut || unit.timer.now_us(), &mut || {
                 dog.feed()
@@ -801,6 +839,11 @@ fn run() -> ! {
                 wipe::wipe(&mut prev);
                 wipe::wipe(&mut cur);
                 have_prev = false;
+                // Their zeros in memory too, before the next [`reset_plain`].
+                #[cfg(feature = "p4")]
+                {
+                    io.scrub_due = true;
+                }
             }
             io.now_us = unit.timer.now_us();
             #[cfg(any(feature = "m5stack", feature = "waveshare"))]
@@ -872,7 +915,11 @@ fn run() -> ! {
             if !io.samples_on {
                 touchcap.reset();
             }
-            if let Ok(state) = unit.touch.read() {
+            before_reading(&mut tracker, flow, &mut io);
+            // When it is read, as in `watch`, where a filter needs it.
+            let read_us = TOUCH_FILTER.map_or(io.now_us, |_| unit.timer.now_us());
+            let read = unit.touch.read();
+            if let Ok(state) = read {
                 if let (Some(p), true) = (state.first(), io.samples_on) {
                     let since = unit.timer.since(last_touch_us).min(u64::from(u32::MAX)) as u32;
                     last_touch_us = io.now_us;
@@ -898,8 +945,19 @@ fn run() -> ! {
                 if state.first().is_some() {
                     io.touch_seen.report(io.now_us);
                 }
-                let touched = tracker.read(state, io.now_us).and_then(event_of);
-                if let Some(event) = touched.filter(|e| in_sight(e, &mut io)) {
+            }
+            // A failed read too: a panel that stops answering under a finger
+            // ends its touch, or a hold would finish by the time alone. How
+            // long it has failed is counted from the reads, as in `watch`, not
+            // from when each pass began. So is how long a touch lasts that the
+            // filter judges: a pass can draw or derive keys before it reads.
+            let action = match read {
+                Ok(state) if tracker.judges(state) => tracker.read(state, read_us),
+                Ok(state) => tracker.read(state, io.now_us),
+                Err(_) => tracker.failed(unit.timer.now_us()),
+            };
+            for event in action.into_iter().flat_map(Action::events) {
+                if in_sight(&event, io.dark, &mut io.blind) {
                     let now_us = unit.timer.now_us();
                     io.tapped = tap_at(&event, &mut io, now_us);
                     let out = flow.step(event, &mut unit.rng);
@@ -958,6 +1016,7 @@ fn run() -> ! {
             // viewfinder: the two take up to about 110 ms on the P4, and a tap
             // read once in that time is a lone report, taken for a phantom.
             // What is read waits in `held` until the frame is let go.
+            before_reading(&mut tracker, flow, &mut io);
             let pass_start = unit.timer.now_us();
             let mut polled = pass_start;
             let mut read_touch = || {
@@ -1130,6 +1189,12 @@ fn run() -> ! {
         );
         io.held = false;
         io.scrub_due = false;
+        // A finger still down, the logo's most of all, went down on the flow
+        // that ended: the next hears nothing of it. `held` is empty here, let
+        // go at the end of every pass.
+        tracker.wiped();
+        #[cfg(feature = "p4")]
+        write_back(&unit.timer, &mut io);
         #[cfg(feature = "wipeprobe")]
         probe.wiped();
     }

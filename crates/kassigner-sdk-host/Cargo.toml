@@ -17,7 +17,7 @@ edition = "2021"
 license = "MPL-2.0"
 repository = "https://github.com/InKasWeRust/KasSigner"
 description = "KasSigner's companion SDK over owned buffers: the layer its bindings wrap, and what a Rust app links."
-keywords = ["kaspa", "kassigner", "hardware-wallet", "air-gap"]
+keywords = ["kaspa", "kassigner", "air-gap"]
 categories = ["cryptography::cryptocurrencies"]
 rust-version.workspace = true
 

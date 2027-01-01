@@ -16,7 +16,10 @@
 
 //! Where a touch lands, and which touches count.
 
-use kassigner_fw::touch::{Action, Tracker, Zone, CONFIRM_US, RELEASE_US};
+use kassigner_fw::flow;
+use kassigner_fw::touch::{
+    in_sight, Action, Filter, Held, Tracker, Zone, CONFIRM_US, OFF_PANEL, RELEASE_US,
+};
 use kassigner_hal::input::{Edges, Event, Point, State};
 
 /// A point, as a controller reports one.
@@ -279,4 +282,747 @@ fn a_p4_empty_read_mid_hold_is_not_a_lift() {
             Action::Up { x: 200, y: 200 }
         ]
     );
+}
+
+// ── A panel that cannot be read ─────────────────────────────────────────────
+
+/// Both trackers: the M5's, which trusts a first report, and the others'.
+fn trackers() -> [Tracker; 2] {
+    [Tracker::new(), Tracker::trusting_first_report()]
+}
+
+/// Failed reads every five milliseconds over `from..to`, in milliseconds,
+/// and what each said, with when.
+fn fail(t: &mut Tracker, from: u64, to: u64) -> Vec<(u64, Action)> {
+    (from..to)
+        .step_by(5)
+        .filter_map(|ms| t.failed(ms * 1_000).map(|a| (ms, a)))
+        .collect()
+}
+
+/// The panel read empty over `from..to`, the same way.
+fn empty(t: &mut Tracker, from: u64, to: u64) -> Vec<(u64, Action)> {
+    (from..to)
+        .step_by(5)
+        .filter_map(|ms| t.read(State::Idle, ms * 1_000).map(|a| (ms, a)))
+        .collect()
+}
+
+/// A finger as a controller holds one down.
+fn finger(x: u16, y: u16) -> State {
+    State::One(p(x, y, Event::Contact))
+}
+
+const GONE: Action = Action::Moved {
+    x: OFF_PANEL.0,
+    y: OFF_PANEL.1,
+};
+
+/// **A touch the panel can no longer read is over**: said once to have moved
+/// off the panel when the reads have failed for the release time, then
+/// nothing, not even its lift. The touch after it is a touch like any other.
+#[test]
+fn a_touch_whose_reads_fail_goes_off_the_panel_once() {
+    for mut t in trackers() {
+        assert_eq!(
+            t.read(finger(10, 10), 0),
+            Some(Action::Down { x: 10, y: 10 })
+        );
+        assert_eq!(fail(&mut t, 5, 200), [(35, GONE)], "30 ms after the first");
+        assert_eq!(empty(&mut t, 200, 400), [], "its lift taps nothing");
+        assert_eq!(
+            t.read(finger(50, 60), 400_000),
+            Some(Action::Down { x: 50, y: 60 })
+        );
+        assert_eq!(
+            empty(&mut t, 405, 500),
+            [(435, Action::Up { x: 50, y: 60 })]
+        );
+    }
+}
+
+/// **A finger still down when the panel answers again is not a new touch**,
+/// nor is a move of it one, until the panel has read empty as for any lift.
+#[test]
+fn a_finger_down_when_the_panel_recovers_counts_for_nothing() {
+    for mut t in trackers() {
+        t.read(finger(10, 10), 0);
+        assert_eq!(fail(&mut t, 5, 100), [(35, GONE)]);
+        for (ms, x) in [(100, 10), (105, 10), (120, 11), (200, 90)] {
+            assert_eq!(t.read(finger(x, 10), ms * 1_000), None, "{ms} ms");
+        }
+        // An empty read or two is still no lift, and failing again says
+        // nothing again.
+        assert_eq!(empty(&mut t, 205, 230), []);
+        assert_eq!(t.read(finger(90, 10), 230_000), None, "the same finger");
+        assert_eq!(fail(&mut t, 235, 300), []);
+        assert_eq!(t.read(finger(90, 10), 300_000), None);
+        assert_eq!(empty(&mut t, 305, 340), [], "and its lift taps nothing");
+        assert_eq!(
+            t.read(finger(20, 20), 340_000),
+            Some(Action::Down { x: 20, y: 20 })
+        );
+    }
+}
+
+/// **A failed read is not a lift, nor is any run of them shorter than the
+/// release time**: the finger goes on, and lifts where it is.
+#[test]
+fn reads_that_fail_for_less_end_nothing() {
+    for mut t in trackers() {
+        t.read(finger(10, 10), 0);
+        assert_eq!(t.failed(5_000), None, "one");
+        assert_eq!(t.read(finger(10, 10), 10_000), None);
+        assert_eq!(t.failed(20_000), None);
+        assert_eq!(t.failed(20_000 + RELEASE_US - 1), None, "just short");
+        assert_eq!(t.read(finger(10, 10), 50_000), None);
+        assert_eq!(t.failed(55_000), None, "counted from its own first");
+        assert_eq!(
+            t.read(finger(12, 10), 60_000),
+            Some(Action::Moved { x: 12, y: 10 })
+        );
+        assert_eq!(empty(&mut t, 65, 200), [(95, Action::Up { x: 12, y: 10 })]);
+    }
+}
+
+/// **An unconfirmed touch is dropped with nothing said**, and what is left
+/// of it is not a finger when the panel answers again.
+#[test]
+fn an_unconfirmed_touch_whose_reads_fail_is_dropped() {
+    let mut t = Tracker::new();
+    let phantom = State::One(p(300, 120, Event::PressDown));
+    assert_eq!(t.read(phantom, 0), None);
+    assert_eq!(fail(&mut t, 5, 100), []);
+    assert_eq!(t.read(finger(300, 120), 100_000), None, "the same touch");
+    assert_eq!(t.read(finger(301, 120), 150_000), None);
+    assert_eq!(empty(&mut t, 155, 190), [], "not even as ignored");
+    assert_eq!(
+        t.read(finger(20, 20), 190_000),
+        Some(Action::Down { x: 20, y: 20 })
+    );
+}
+
+/// **Failed and empty reads mixed.** Failures too short to end a touch do
+/// not hold up its lift. Empty reads on the two sides of a longer one do not
+/// add up to a lift: a finger may have been down between them.
+#[test]
+fn failed_and_empty_reads_mix() {
+    for mut t in trackers() {
+        t.read(finger(10, 10), 0);
+        let mut said = Vec::new();
+        for ms in (5..60).step_by(5) {
+            let now = ms * 1_000;
+            let a = if ms % 10 == 0 {
+                t.failed(now)
+            } else {
+                t.read(State::Idle, now)
+            };
+            said.extend(a.map(|a| (ms, a)));
+        }
+        assert_eq!(said, [(35, Action::Up { x: 10, y: 10 })], "a lift");
+
+        t.read(finger(10, 10), 100_000);
+        assert_eq!(t.read(State::Idle, 105_000), None);
+        assert_eq!(fail(&mut t, 110, 145), [(140, GONE)]);
+        assert_eq!(t.read(State::Idle, 145_000), None);
+        assert_eq!(t.read(finger(10, 10), 150_000), None, "not lifted yet");
+        assert_eq!(t.read(State::Idle, 155_000), None);
+        assert_eq!(fail(&mut t, 160, 200), []);
+        assert_eq!(t.read(State::Idle, 200_000), None);
+        assert_eq!(t.read(finger(10, 10), 205_000), None, "nor now");
+        assert_eq!(empty(&mut t, 210, 245), []);
+        assert_eq!(
+            t.read(finger(10, 10), 245_000),
+            Some(Action::Down { x: 10, y: 10 })
+        );
+    }
+}
+
+/// With no finger down a failing panel says nothing, and a finger there when
+/// it answers again is a touch, as one first seen late is.
+#[test]
+fn a_panel_failing_with_no_finger_says_nothing() {
+    for mut t in trackers() {
+        assert_eq!(fail(&mut t, 0, 100), []);
+        assert_eq!(
+            t.read(finger(10, 10), 100_000),
+            Some(Action::Down { x: 10, y: 10 })
+        );
+    }
+}
+
+/// Off the panel is in no zone, so on no target.
+#[test]
+fn off_the_panel_is_in_no_zone() {
+    let (x, y) = OFF_PANEL;
+    assert!(!Zone::new(0, 0, u16::MAX, u16::MAX).contains(x, y));
+    assert!(!Zone::new(u16::MAX, u16::MAX, 0, 0).contains(x, y));
+}
+
+/// The P4's reads go through [`Edges`], which a failed one does not reach: a
+/// finger lifted while its panel failed is reported as a lift at the last
+/// point once the panel answers, and taps nothing.
+#[test]
+fn a_p4_lift_the_panel_lost_is_not_a_tap() {
+    let mut edges = Edges::new();
+    let mut t = Tracker::new();
+    let mut said = Vec::new();
+    for ms in 0..20 {
+        said.extend(t.read(edges.read(Some((100, 200))), ms * 1_000));
+    }
+    assert_eq!(said, [Action::Down { x: 100, y: 200 }]);
+    assert_eq!(fail(&mut t, 20, 100), [(50, GONE)]);
+    for ms in 100..200 {
+        assert_eq!(t.read(edges.read(None), ms * 1_000), None, "{ms} ms");
+    }
+    let next = t.read(edges.read(Some((10, 20))), 200_000);
+    assert_eq!(next, None, "a press not confirmed yet");
+    let next = t.read(edges.read(Some((10, 20))), 201_000);
+    assert_eq!(next, Some(Action::Down { x: 10, y: 20 }), "then a finger");
+}
+
+// ── Touches nobody could see the answer to ──────────────────────────────────
+
+const PRESS: flow::Event<'static> = flow::Event::Press { x: 1, y: 2 };
+const DRAG: flow::Event<'static> = flow::Event::Drag { x: 3, y: 4 };
+const TAP: flow::Event<'static> = flow::Event::Tap { x: 3, y: 4 };
+
+/// Which of `events` count, each with whether the unit is dark, from a unit
+/// where no touch began unseen.
+fn seen(events: &[(flow::Event<'_>, bool)]) -> Vec<bool> {
+    let mut blind = false;
+    events
+        .iter()
+        .map(|(e, dark)| in_sight(e, *dark, &mut blind))
+        .collect()
+}
+
+/// **A touch that begins in the dark counts for nothing, its lift in the
+/// light included.** The next one counts whole.
+#[test]
+fn a_touch_begun_in_the_dark_counts_for_nothing() {
+    assert_eq!(
+        seen(&[
+            (PRESS, true),
+            (DRAG, true),
+            (DRAG, false),
+            (TAP, false),
+            (PRESS, false),
+            (DRAG, false),
+            (TAP, false),
+        ]),
+        [false, false, false, false, true, true, true]
+    );
+}
+
+/// In the light every touch counts, and in the dark none does, a whole one
+/// included; one that began in the light counts no more once it goes dark.
+#[test]
+fn touches_count_only_in_the_light() {
+    assert_eq!(
+        seen(&[(PRESS, false), (DRAG, false), (TAP, false)]),
+        [true; 3]
+    );
+    assert_eq!(
+        seen(&[(PRESS, true), (DRAG, true), (TAP, true)]),
+        [false; 3]
+    );
+    assert_eq!(
+        seen(&[(PRESS, false), (DRAG, true), (DRAG, false), (TAP, false)]),
+        [true, false, false, false]
+    );
+    // A lift in the dark, or one never seen: the next press counts at once.
+    assert_eq!(
+        seen(&[(PRESS, true), (TAP, true), (PRESS, false), (TAP, false)]),
+        [false, false, true, true]
+    );
+}
+
+/// As at start-up, a touch may have begun before the first screen: a lift
+/// before any press is not a tap.
+#[test]
+fn a_lift_with_its_press_unseen_is_not_a_tap() {
+    let mut blind = true;
+    assert!(!in_sight(&TAP, false, &mut blind));
+    assert!(in_sight(&PRESS, false, &mut blind));
+    assert!(in_sight(&TAP, false, &mut blind));
+}
+
+// ── Touches read while a frame is on its way ────────────────────────────────
+
+const DOWN: Action = Action::Down { x: 1, y: 1 };
+const UP: Action = Action::Up { x: 9, y: 9 };
+
+fn moved(x: u16) -> Action {
+    Action::Moved { x, y: 0 }
+}
+
+/// What comes out of a [`Held`] that took `actions`; empty after.
+fn held(actions: &[Action]) -> Vec<Action> {
+    let mut h = Held::default();
+    for &a in actions {
+        h.push(a);
+    }
+    let out: Vec<Action> = h.take().collect();
+    assert_eq!(h.take().count(), 0, "nothing left");
+    for &a in actions {
+        h.push(a);
+    }
+    let again: Vec<Action> = h.take().collect();
+    assert_eq!(again, out, "emptied, it holds as before");
+    out
+}
+
+/// **A press and its lift arrive, in order, however many moves came
+/// between**: only the last move is kept.
+#[test]
+fn a_press_and_its_lift_arrive_however_many_moves() {
+    let mut actions = vec![DOWN];
+    actions.extend((0..100).map(moved));
+    actions.push(UP);
+    assert_eq!(held(&actions), [DOWN, moved(99), UP]);
+    assert_eq!(held(&[DOWN, UP]), [DOWN, UP]);
+    assert_eq!(held(&[]), []);
+}
+
+/// When full, a press, a lift or a last move lands over a move held before
+/// it, the rest in order; with no move to give way, it is dropped.
+#[test]
+fn a_full_hold_gives_up_a_move() {
+    assert_eq!(
+        held(&[DOWN, moved(1), UP, DOWN, moved(2), UP]),
+        [DOWN, UP, DOWN, UP],
+        "two taps, both whole"
+    );
+    assert_eq!(
+        held(&[moved(1), UP, DOWN, moved(2), UP]),
+        [moved(1), UP, DOWN, UP],
+        "the last move gives way first"
+    );
+    assert_eq!(held(&[DOWN, UP, DOWN, UP, DOWN]), [DOWN, UP, DOWN, UP]);
+}
+
+/// **A touch the panel lost is never left standing for want of room**: when
+/// what says it is over cannot be held, or gives way, its press goes too, as
+/// nothing would ever end it. Kept, a press on Home's logo would run on to
+/// the wipe with no finger there.
+#[test]
+fn a_lost_touch_with_no_room_takes_its_press_with_it() {
+    assert_eq!(held(&[UP, DOWN, UP, DOWN, GONE]), [UP, DOWN, UP]);
+    assert_eq!(
+        held(&[DOWN, UP, DOWN, UP, DOWN, GONE]),
+        [DOWN, UP, DOWN, UP],
+        "its press found no room either"
+    );
+    assert_eq!(
+        held(&[DOWN, moved(1), UP, DOWN, GONE]),
+        [DOWN, UP, DOWN, GONE],
+        "a move gives way first"
+    );
+    let next = Action::Down { x: 7, y: 7 };
+    assert_eq!(
+        held(&[DOWN, UP, DOWN, GONE, next, UP]),
+        [DOWN, UP, next, UP],
+        "both make room for the next tap"
+    );
+}
+
+/// **A lift that finds no room takes its press with it**: a quick tap is lost
+/// whole, never half, and what came before it arrives as it was.
+#[test]
+fn a_lift_with_no_room_takes_its_press_with_it() {
+    assert_eq!(held(&[UP, DOWN, UP, DOWN, UP]), [UP, DOWN, UP]);
+    let next = Action::Down { x: 7, y: 7 };
+    assert_eq!(
+        held(&[UP, DOWN, UP, DOWN, UP, next]),
+        [UP, DOWN, UP, next],
+        "and leaves room for the finger down after it"
+    );
+    assert_eq!(
+        held(&[DOWN, UP, DOWN, UP, DOWN, UP]),
+        [DOWN, UP, DOWN, UP],
+        "its press found no room either"
+    );
+}
+
+/// **A tap in the filter's rows is held whole or not at all**, being one
+/// action, and lands over a move as anything else does.
+#[test]
+fn a_filtered_tap_is_held_whole_or_not_at_all() {
+    let tap = Action::Tap { x: 7, y: 7 };
+    assert_eq!(held(&[DOWN, UP, tap]), [DOWN, UP, tap]);
+    assert_eq!(
+        held(&[DOWN, moved(1), UP, DOWN, tap]),
+        [DOWN, UP, DOWN, tap]
+    );
+    assert_eq!(held(&[DOWN, UP, DOWN, UP, tap]), [DOWN, UP, DOWN, UP]);
+}
+
+/// The same for every run of up to four touches, each lifted at once, moved
+/// and lifted, lost, or moved and lost, the first of them perhaps begun
+/// before: a press held is always followed by how its touch ended, if it
+/// has, and what is held is in the order it came.
+#[test]
+fn a_press_held_never_outlives_its_touch() {
+    for run in 0..2 * 4usize.pow(4) {
+        let (begun, mut kinds) = (run % 2 == 1, run / 2);
+        let mut actions = Vec::new();
+        let mut touches = Vec::new();
+        for i in 0..4u16 {
+            let down = Action::Down { x: i, y: 1 };
+            if i > 0 || !begun {
+                actions.push(down);
+            }
+            let kind = kinds % 4;
+            kinds /= 4;
+            if kind % 2 == 1 {
+                actions.push(moved(i));
+            }
+            let end = if kind < 2 {
+                Action::Up { x: i, y: 2 }
+            } else {
+                GONE
+            };
+            actions.push(end);
+            touches.push((down, end));
+        }
+        for n in 0..=actions.len() {
+            let came = &actions[..n];
+            let out = held(came);
+            let mut rest = came.iter();
+            assert!(
+                out.iter().all(|a| rest.any(|b| b == a)),
+                "{came:?} in another order: {out:?}"
+            );
+            for (down, end) in &touches {
+                let Some(i) = out.iter().position(|a| a == down) else {
+                    continue;
+                };
+                let ended = came.iter().skip_while(|b| *b != down).any(|b| b == end);
+                let after = out[i + 1..]
+                    .iter()
+                    .find(|a| **a == GONE || !matches!(a, Action::Moved { .. }));
+                if ended {
+                    assert_eq!(after, Some(end), "{came:?} as {out:?}");
+                }
+            }
+        }
+    }
+}
+
+// ── The filter: rows where a panel reports touches nobody made ──────────────
+
+/// A filter as a board's crate gives one, with the Waveshare's values.
+const FILTER: Filter = Filter {
+    top: 104,
+    bottom: 134,
+    still_px: 6,
+    shortest_us: 200_000,
+};
+
+const HOME: flow::State = flow::State::Home;
+
+/// The Waveshare's tracker with the filter on, Home on the screen.
+fn filtering() -> Tracker {
+    let mut t = Tracker::new();
+    t.set_filter(Some(FILTER));
+    t.shows(&HOME, false);
+    t
+}
+
+/// Reads every five milliseconds, from the first to the last, both in, at
+/// where `at` says the finger is; what each said.
+fn hold(t: &mut Tracker, from: u64, to: u64, at: impl Fn(u64) -> (u16, u16)) -> Vec<Action> {
+    (from..=to)
+        .step_by(5)
+        .filter_map(|ms| {
+            let (x, y) = at(ms);
+            t.read(finger(x, y), ms * 1_000)
+        })
+        .collect()
+}
+
+/// All that is said of one touch reported from 0 to `ms`, its lift included.
+fn touch(t: &mut Tracker, ms: u64, at: impl Fn(u64) -> (u16, u16)) -> Vec<Action> {
+    let mut said = hold(t, 0, ms, at);
+    said.extend(empty(t, ms + 5, ms + 100).into_iter().map(|(_, a)| a));
+    said
+}
+
+/// **In the filter's rows a still touch of 200 ms is a tap, one just under is
+/// nothing**, and there is no longest time. Nothing is said before it is over,
+/// then its press and its lift in one, where it landed.
+#[test]
+fn a_still_touch_in_the_rows_is_a_tap_once_long_enough() {
+    let tap = [Action::Tap { x: 90, y: 120 }];
+    for ms in [200, 205, 1_000, 60_000] {
+        let mut t = filtering();
+        assert_eq!(hold(&mut t, 0, ms, |_| (90, 120)), [], "{ms} ms, down");
+        let lifted = empty(&mut t, ms + 5, ms + 100);
+        assert_eq!(lifted, [(ms + 35, tap[0])], "{ms} ms, once it is over");
+    }
+    for ms in [0, 5, 195] {
+        assert_eq!(touch(&mut filtering(), ms, |_| (90, 120)), [], "{ms} ms");
+    }
+    // To the microsecond, from the first report to the last.
+    for (last, said) in [(199_999, None), (200_000, Some(tap[0]))] {
+        let mut t = filtering();
+        assert_eq!(t.read(finger(90, 120), 0), None);
+        assert_eq!(t.read(finger(90, 120), last), None);
+        // The time it reads empty is not part of it.
+        assert_eq!(t.read(State::Idle, last + 1), None);
+        assert_eq!(t.read(State::Idle, last + 1 + RELEASE_US), said, "{last}");
+    }
+}
+
+/// **Six pixels from where it landed is still, seven is not**, across and
+/// down, either way, and coming back does not mend it. Out of the rows but
+/// within six pixels is still.
+#[test]
+fn a_touch_in_the_rows_may_move_six_pixels() {
+    for (x, y, still) in [
+        (96, 120, true),
+        (84, 120, true),
+        (90, 126, true),
+        (90, 114, true),
+        (96, 126, true),
+        (97, 120, false),
+        (83, 120, false),
+        (90, 127, false),
+        (90, 113, false),
+    ] {
+        let mut t = filtering();
+        let said = touch(&mut t, 400, |ms| if ms == 200 { (x, y) } else { (90, 120) });
+        let want: &[Action] = if still {
+            &[Action::Tap { x: 90, y: 120 }]
+        } else {
+            &[]
+        };
+        assert_eq!(said, want, "to {x}, {y} and back");
+    }
+    // Measured from where it landed, not from the last place.
+    let creep = |ms: u64| (90 + (ms / 50) as u16, 120);
+    assert_eq!(touch(&mut filtering(), 400, creep), []);
+    let out = touch(&mut filtering(), 400, |ms| {
+        (90, if ms < 100 { 134 } else { 140 })
+    });
+    assert_eq!(out, [Action::Tap { x: 90, y: 134 }]);
+}
+
+/// **The rows are 104 to 134, both in**: a row either side, a quick tap is one
+/// as before.
+#[test]
+fn the_rows_are_both_in() {
+    for y in [104, 134] {
+        assert_eq!(touch(&mut filtering(), 100, |_| (90, y)), [], "row {y}");
+    }
+    for y in [103, 135] {
+        assert_eq!(
+            touch(&mut filtering(), 100, |_| (90, y)),
+            [Action::Down { x: 90, y }, Action::Up { x: 90, y }],
+            "row {y}"
+        );
+    }
+}
+
+/// An empty read or two is no lift there either: one touch, timed whole.
+#[test]
+fn an_empty_read_does_not_end_a_touch_in_the_rows() {
+    let mut t = filtering();
+    assert_eq!(hold(&mut t, 0, 100, |_| (90, 120)), []);
+    assert_eq!(empty(&mut t, 105, 130), []);
+    assert_eq!(hold(&mut t, 130, 200, |_| (90, 120)), []);
+    let lifted = empty(&mut t, 205, 300);
+    assert_eq!(lifted, [(235, Action::Tap { x: 90, y: 120 })]);
+}
+
+/// **The screen changed, or went dark, under a touch in the rows: it is no
+/// tap**, though it stays, and though the first screen or the light comes
+/// back. The next touch is one like any other. A screen of the same kind is no
+/// change, as the flow has it.
+#[test]
+fn a_screen_that_changes_under_a_touch_in_the_rows_ends_it() {
+    let other = flow::State::Scanning;
+    // The fourth is also how the loop says a unit that went dark and was lit
+    // again between two reads.
+    let changes: [&[(flow::State, bool)]; 5] = [
+        &[(other, false)],
+        &[(other, false), (HOME, false)],
+        &[(HOME, true)],
+        &[(HOME, true), (HOME, false)],
+        &[(other, true)],
+    ];
+    for change in changes {
+        let mut t = filtering();
+        assert_eq!(hold(&mut t, 0, 250, |_| (90, 120)), []);
+        for (state, dark) in change {
+            t.shows(state, *dark);
+        }
+        assert_eq!(hold(&mut t, 255, 800, |_| (90, 120)), []);
+        assert_eq!(empty(&mut t, 805, 900), [], "{change:?}");
+        // The light back, if it went.
+        t.shows(&HOME, false);
+        assert_eq!(hold(&mut t, 900, 1_100, |_| (90, 120)), []);
+        assert_eq!(
+            empty(&mut t, 1_105, 1_200),
+            [(1_135, Action::Tap { x: 90, y: 120 })],
+            "after {change:?}"
+        );
+    }
+    // One that began in the dark, the light back within the same pass.
+    let mut t = filtering();
+    t.shows(&HOME, true);
+    assert_eq!(hold(&mut t, 0, 5, |_| (90, 120)), []);
+    t.shows(&HOME, false);
+    assert_eq!(hold(&mut t, 10, 400, |_| (90, 120)), []);
+    assert_eq!(empty(&mut t, 405, 500), []);
+
+    let mut t = filtering();
+    let searching = |next| flow::State::Searching {
+        next,
+        stop: 200,
+        ask: false,
+        kcc3: false,
+    };
+    t.shows(&searching(1), false);
+    assert_eq!(hold(&mut t, 0, 200, |_| (90, 120)), []);
+    t.shows(&searching(2), false);
+    let lifted = empty(&mut t, 205, 300);
+    assert_eq!(lifted, [(235, Action::Tap { x: 90, y: 120 })]);
+}
+
+/// Whether a read is of a touch to be judged, for the time it is given: one
+/// that begins in the rows, until it is over, wherever it is read, and no
+/// other.
+#[test]
+fn only_touches_that_begin_in_the_rows_are_judged() {
+    let mut t = filtering();
+    assert!(!t.judges(State::Idle));
+    assert!(!t.judges(finger(90, 60)));
+    assert!(t.judges(finger(90, 120)));
+    t.read(finger(90, 120), 0);
+    t.set_filter(None);
+    assert!(t.judges(finger(90, 60)) && t.judges(State::Idle));
+    empty(&mut t, 5, 100);
+    assert!(!t.judges(finger(90, 120)), "over, and the filter off");
+    t.read(finger(90, 60), 100_000);
+    t.set_filter(Some(FILTER));
+    assert!(!t.judges(finger(90, 120)), "one that crosses them");
+}
+
+/// Elsewhere a screen that changes is the flow's to notice, as before.
+#[test]
+fn a_screen_that_changes_ends_no_touch_outside_the_rows() {
+    let mut t = filtering();
+    let mut said = hold(&mut t, 0, 100, |_| (90, 60));
+    t.shows(&flow::State::Scanning, false);
+    t.shows(&flow::State::Scanning, true);
+    said.extend(empty(&mut t, 105, 200).into_iter().map(|(_, a)| a));
+    assert_eq!(
+        said,
+        [Action::Down { x: 90, y: 60 }, Action::Up { x: 90, y: 60 }]
+    );
+}
+
+/// **The panel lost under a touch in the rows: it is no tap**, and nothing is
+/// said, no slide off the panel either, as no press was. Failures shorter than
+/// the release time end nothing.
+#[test]
+fn a_panel_lost_under_a_touch_in_the_rows_ends_it() {
+    let mut t = filtering();
+    assert_eq!(hold(&mut t, 0, 250, |_| (90, 120)), []);
+    assert_eq!(fail(&mut t, 255, 300), []);
+    assert_eq!(hold(&mut t, 300, 600, |_| (90, 120)), [], "still there");
+    assert_eq!(empty(&mut t, 605, 700), []);
+
+    // For good: it reads empty when the panel answers again.
+    assert_eq!(hold(&mut t, 700, 950, |_| (90, 120)), []);
+    assert_eq!(fail(&mut t, 955, 1_000), []);
+    assert_eq!(empty(&mut t, 1_000, 1_100), []);
+
+    let mut t = filtering();
+    assert_eq!(hold(&mut t, 0, 100, |_| (90, 120)), []);
+    assert_eq!(fail(&mut t, 105, 135), [], "under the release time");
+    assert_eq!(hold(&mut t, 135, 200, |_| (90, 120)), []);
+    let lifted = empty(&mut t, 205, 300);
+    assert_eq!(lifted, [(235, Action::Tap { x: 90, y: 120 })]);
+}
+
+/// Where a finger is, by the millisecond.
+type Path = fn(u64) -> (u16, u16);
+
+/// **A touch that begins outside the rows is what it was with no filter**: a
+/// quick tap, a hold, and a drag into the rows, across them and out again,
+/// read by read.
+#[test]
+fn a_touch_outside_the_rows_is_as_before() {
+    let paths: [(&str, u64, Path); 5] = [
+        ("a tap", 50, |_| (90, 60)),
+        ("a hold", 6_000, |_| (90, 20)),
+        ("a drag", 400, |ms| (20 + (ms / 5) as u16, 200)),
+        ("a drag across the rows", 400, |ms| {
+            (90, 60 + (ms / 4) as u16)
+        }),
+        ("a drag that stops in them", 900, |ms| {
+            (90, 60 + (ms.min(200) / 4) as u16 + 10)
+        }),
+    ];
+    for (what, ms, at) in paths {
+        let (mut on, mut off) = (filtering(), Tracker::new());
+        let said = touch(&mut off, ms, at);
+        assert!(said.len() >= 2, "{what}: {said:?}");
+        assert_eq!(touch(&mut on, ms, at), said, "{what}");
+    }
+}
+
+/// **With the filter off, the rows are as any other**, for both trackers: what
+/// every unit's gives, and the M5's and the P4's always.
+#[test]
+fn with_no_filter_the_rows_are_as_any_other() {
+    for mut t in trackers() {
+        assert_eq!(
+            touch(&mut t, 20, |_| (90, 120)),
+            [Action::Down { x: 90, y: 120 }, Action::Up { x: 90, y: 120 }]
+        );
+        let slid = touch(&mut t, 20, |ms| (90 + 10 * u16::from(ms > 10), 120));
+        assert_eq!(slid[1], Action::Moved { x: 100, y: 120 });
+    }
+}
+
+/// **The switch takes effect at the next touch, never in the middle of one.**
+#[test]
+fn the_switch_waits_for_the_touch_under_way() {
+    // Off under a finger: still judged. Then a quick tap counts.
+    let mut t = filtering();
+    assert_eq!(hold(&mut t, 0, 50, |_| (90, 120)), []);
+    t.set_filter(None);
+    assert_eq!(hold(&mut t, 55, 100, |_| (90, 120)), []);
+    assert_eq!(empty(&mut t, 105, 200), []);
+    assert_eq!(hold(&mut t, 200, 250, |_| (90, 120)).len(), 1);
+    // On under that one: still a touch as any other. Then a quick one is not.
+    t.set_filter(Some(FILTER));
+    let up = Action::Up { x: 90, y: 120 };
+    assert_eq!(empty(&mut t, 255, 350), [(285, up)]);
+    assert_eq!(hold(&mut t, 350, 400, |_| (90, 120)), []);
+    assert_eq!(empty(&mut t, 405, 500), []);
+}
+
+/// What each action means to the flow: a tap in the filter's rows is its press
+/// and its lift, at the same point.
+#[test]
+fn a_filtered_tap_is_a_press_and_a_lift() {
+    use flow::Event::{Drag, Press, Tap};
+    let (x, y) = (90, 120);
+    let events = |a: Action| a.events().collect::<Vec<_>>();
+    assert!(matches!(
+        events(Action::Tap { x, y })[..],
+        [Press { x: 90, y: 120 }, Tap { x: 90, y: 120 }]
+    ));
+    let down = events(Action::Down { x, y });
+    assert!(matches!(down[..], [Press { x: 90, y: 120 }]));
+    let up = events(Action::Up { x, y });
+    assert!(matches!(up[..], [Tap { x: 90, y: 120 }]));
+    let slid = events(Action::Moved { x, y });
+    assert!(matches!(slid[..], [Drag { x: 90, y: 120 }]));
+    assert!(events(Action::Ignored { x, y }).is_empty());
 }

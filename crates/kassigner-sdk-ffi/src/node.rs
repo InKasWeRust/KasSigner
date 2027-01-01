@@ -91,6 +91,50 @@ impl Node {
         Ok(self.inner.submit_transaction(id, &finalized.into())?)
     }
 
+    /// Request `id`, `getUtxosByCovenantIds`: a page of the coins bound to
+    /// `covenant_ids`, hex, from a node of 2.3.0 or later run with
+    /// `--utxoindex` and `--covenant-index`.
+    ///
+    /// Only coins locked by one of `scripts`, as `script_of_address` gives
+    /// them, unless it is empty, and accepted from `from_daa_score` to
+    /// `to_daa_score`, both included, if given. `cursor` is the last answer's
+    /// `next_cursor`, with everything else as it was in that request; none asks
+    /// for the first page. `budget` is how much work the node may do for the
+    /// page, 10 for each search and 1 for each coin: 1,000 if none, 5,000 at
+    /// most. A page can come back empty and still have a next one.
+    ///
+    /// # Errors
+    ///
+    /// An id that is not 32 bytes of hex; `Malformed { at }` for a `cursor`
+    /// that is not one; `TooLong` for a `budget` or a list over 5,000.
+    #[uniffi::method(default(
+        from_daa_score = None,
+        to_daa_score = None,
+        cursor = None,
+        budget = None
+    ))]
+    #[allow(clippy::too_many_arguments)] // The node's own parameters.
+    pub fn get_utxos_by_covenant_ids(
+        &self,
+        id: u32,
+        covenant_ids: Vec<String>,
+        scripts: Vec<Vec<u8>>,
+        from_daa_score: Option<u64>,
+        to_daa_score: Option<u64>,
+        cursor: Option<String>,
+        budget: Option<u32>,
+    ) -> Result<Vec<u8>, Fault> {
+        Ok(self.inner.get_utxos_by_covenant_ids(
+            id,
+            &covenant_ids,
+            &scripts,
+            from_daa_score,
+            to_daa_score,
+            cursor.as_deref(),
+            budget,
+        )?)
+    }
+
     /// Read a `message` from the node.
     ///
     /// # Errors
@@ -118,10 +162,23 @@ pub struct Answer {
     pub server_info: Option<ServerInfo>,
     /// On a `getFeeEstimate` reply.
     pub fee_estimate: Option<FeeEstimate>,
-    /// On a `getUtxosByAddresses` reply, every coin, in the node's order.
+    /// On a `getUtxosByAddresses` reply, every coin, in the node's order; on a
+    /// `getUtxosByCovenantIds` reply, the page's.
     pub utxos: Option<Vec<Utxo>>,
     /// On a `submitTransaction` reply, the accepted transaction's id, hex.
     pub transaction_id: Option<String>,
+    /// On a `getUtxosByCovenantIds` reply, where the next page starts, to hand
+    /// back as it is; none on the last page. Go by this and not by `utxos`: a
+    /// page can be empty with more after it.
+    #[uniffi(default = None)]
+    pub next_cursor: Option<String>,
+    /// On an error for want of an index, the one the node runs without:
+    /// `utxo` (`--utxoindex`) or `covenant` (`--covenant-index`, which needs
+    /// the other). So either one, to `getUtxosByCovenantIds`, is a node with no
+    /// covenant index. With the index and nothing to list, a node answers with
+    /// empty `utxos`.
+    #[uniffi(default = None)]
+    pub missing_index: Option<String>,
 }
 
 impl From<host::Answer> for Answer {
@@ -135,6 +192,8 @@ impl From<host::Answer> for Answer {
             fee_estimate: a.fee_estimate.map(Into::into),
             utxos: a.utxos.map(|u| u.into_iter().map(Into::into).collect()),
             transaction_id: a.transaction_id,
+            next_cursor: a.next_cursor,
+            missing_index: a.missing_index,
         }
     }
 }
@@ -151,7 +210,9 @@ pub struct ServerInfo {
     /// The network it follows: `mainnet`, `testnet-10`... KasSigner is
     /// mainnet only, so refuse any other.
     pub network: String,
-    /// Whether it keeps the UTXO index `getUtxosByAddresses` needs.
+    /// Whether it keeps the UTXO index `getUtxosByAddresses` needs. It says
+    /// nothing of the covenant index: only `getUtxosByCovenantIds` tells
+    /// ([`Answer::missing_index`]).
     pub has_utxo_index: bool,
     /// Whether it has caught up; until then the coins it lists may be
     /// stale.
@@ -212,11 +273,11 @@ impl From<host::FeeEstimate> for FeeEstimate {
     }
 }
 
-/// A coin an address holds; [`utxo_coin`] makes it the [`Coin`] a request
-/// spends.
+/// A coin an address holds, or one bound to a covenant; [`utxo_coin`] makes it
+/// the [`Coin`] a request spends.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct Utxo {
-    /// The address asked about that holds it; a node may leave it out.
+    /// The address that holds it; a node may leave it out.
     pub address: Option<String>,
     /// Its transaction's id, hex.
     pub transaction_id: String,
@@ -230,7 +291,9 @@ pub struct Utxo {
     pub block_daa_score: u64,
     /// Whether a coinbase made it; such a coin matures before it is spent.
     pub is_coinbase: bool,
-    /// The covenant it is bound to, hex; a request refuses such a coin.
+    /// The covenant it is bound to, hex. A request spends such a coin when an
+    /// output continues its covenant, or when it is told it may end one
+    /// (`RequestBuilder.end_covenants`).
     pub covenant_id: Option<String>,
 }
 

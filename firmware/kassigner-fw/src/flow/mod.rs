@@ -25,8 +25,7 @@
 //!
 //! The loop reports where a tap landed and whether a code carried a frame
 //! header, and reassembles frames; what a tap, a payload or a bare code
-//! means is decided here. A scan ignores bare codes and a seed read ignores
-//! payloads, so a SeedQR sheet in view does not cost a scan.
+//! means is decided here.
 //!
 //! # Rules
 //!
@@ -58,12 +57,19 @@
 //! # Taps
 //!
 //! A tap is a release: [`Event::Tap`] where a finger lifts, after the
-//! [`Event::Press`] where it went down, as [`Decision::Confirm`] asks, so a
-//! finger that lands wrong can slide away. On the review's pages, CONFIRM
-//! SEND? and every dialog, a tap counts only on the target it went down
-//! on, and a question held for [`HOLD_US`] starts its hold only on a press
-//! on its answer. Keyboards and menus take the key or row a finger lifts
-//! on: sliding fixes a near miss, and a row decides nothing.
+//! [`Event::Press`] where it went down, as [`Decision::Confirm`] asks, so
+//! outside a keyboard or the dice a finger that lands wrong can slide away.
+//! On the review's pages, CONFIRM SEND? and every dialog, a tap counts only
+//! on the target it went down on, and a question held for [`HOLD_US`] starts
+//! its hold only on a press on its answer. Menus take the row a finger lifts
+//! on: sliding fixes a near miss, and a row decides nothing. A touch the
+//! panel stops answering for has slid off everything and never lifts
+//! ([`crate::touch`]).
+//!
+//! Keyboards, number pads and Dice Seed ([`Screen::has_keys`]) take the
+//! target the finger landed on, wherever it lifts, their Back and Home
+//! included: a panel can report a tap as dragged before it lifts, and the
+//! wrong key would be typed, or the wrong roll.
 //!
 //! Where a tap lands is found by the function that lays out the screen:
 //! [`crate::ui::brand::target`], [`crate::ui::menu::target`],
@@ -145,7 +151,8 @@ use crate::ui::seeds::{Kind, Seed};
 use crate::ui::{
     address as address_screen, backup, bip85 as bip85_screen, brand, camera, camtune, dialog,
     dice as dice_screen, keyboard, keypad, kpub as kpub_screen, menu, multisig as multisig_screen,
-    sd_card, seedqr, seeds as seed_rows, settings, stego as stego_screen, words as word_screens,
+    sd_card, seedqr, seeds as seed_rows, settings, stego as stego_screen, touch_filter,
+    words as word_screens,
 };
 use crate::wipe;
 use crate::words::{lookup, PREFIX_MAX};
@@ -167,7 +174,7 @@ pub use command::{Command, Output};
 pub use event::Event;
 pub use refusals::{CardLock, Halt, Refusal, Unshown};
 pub use screen::{Screen, RESTORE_MAX};
-pub use state::{Check, KeyForm, KeyLevel, MenuId, State, Warned};
+pub use state::{Check, KeyForm, KeyLevel, MenuId, Pass, State, Warned};
 pub use typing::{CountFor, Typing, WordsFor, INDEX_DIGITS, NAME_MAX, RAW_KEY_HEX};
 
 use event::tapped;
@@ -186,6 +193,7 @@ mod holding;
 mod home;
 mod levels;
 mod messages;
+mod reopen;
 mod replying;
 mod reviewing;
 mod savings;
@@ -201,6 +209,7 @@ mod word_entry;
 use backup_check::WordChecks;
 pub use backup_check::{CHECKED_US, CHECK_ROUNDS};
 use holding::Hold;
+use reopen::Reopen;
 use reviewing::{build, build_pskb};
 use savings::HeldCard;
 
@@ -376,6 +385,9 @@ enum AfterWords {
     /// New Seed's: its passphrase, then stored, as a dice seed; Back from
     /// its words goes to Seed Tools, not to the dice.
     NewSeed,
+    /// Calc Last Word's: its passphrase, then stored, as a dice seed; Back
+    /// from its words goes to the page of Seed Tools the tool is on.
+    LastWord,
     /// Show Seed Words: the seed in use's words, read from its slot, then
     /// back to Seed Backup.
     SeedBackup,
@@ -574,7 +586,7 @@ pub struct Buffers<'b> {
     /// Argon2id's working memory on a board with room, the P4. `None` seals
     /// under PBKDF2, which every board opens.
     pub kdf: Option<&'b mut [Argon2Block]>,
-    /// A photo read from the card, [`limits::PHOTO_MAX`] bytes, and the
+    /// A photo read from the card, [`limits::PHOTO_READ`] bytes, and the
     /// photo with the backup in it, [`limits::PHOTO_OUT`]. PSRAM will do.
     pub photo: &'b mut [u8],
     pub photo_out: &'b mut [u8],
@@ -611,7 +623,9 @@ pub const IDLE_WIPE_US: u64 = 240_000_000;
 /// How long SIGN MESSAGE? and IMPORT KEY? are up before a touch counts.
 /// Each opens from a button over its answer (the message's SIGN, the hex
 /// keyboard's OK), so a double tap's second touch would answer it; half a
-/// second is enough to read the question.
+/// second is enough to read the question. "Check this backup?", "Overwrite?"
+/// and ENCRYPT FILE?, which the card's work puts up, and USE THIS PASSPHRASE?
+/// or PASSWORD? wait it too, from when they are drawn.
 pub const SETTLE_US: u64 = 500_000;
 
 /// How long WIPED is said.
@@ -731,6 +745,9 @@ pub struct Config<'c> {
     pub backlight: u8,
     /// The volume as the board brought it up, 0 to 255.
     pub volume: u8,
+    /// Whether the touch filter is on at the start, for a unit whose panel has
+    /// one.
+    pub touch_filter: bool,
     /// The camera settings the tuning screen moves: at most [`MAX_KNOBS`],
     /// one fewer with the switch, the rest left off. With none, Settings'
     /// Camera leads nowhere.
@@ -748,6 +765,7 @@ pub struct Carried {
     check: brand::Check,
     backlight: u8,
     volume: u8,
+    touch_filter: bool,
     tune: [u8; MAX_KNOBS],
     auto: bool,
     now_us: u64,
@@ -805,7 +823,8 @@ pub struct Flow<'b, const N: usize> {
     seed_or_frame: Option<(u64, u64)>,
     /// Whether the scanning screen says how else to load a seed.
     seed_hint: bool,
-    /// When a timed screen's time began, and the last clock reported.
+    /// When a timed screen's time began, or that of a question that waits from
+    /// when it was drawn, and the last clock reported.
     since_us: u64,
     now_us: u64,
     /// A timed screen was set and its time has not begun: it begins at the
@@ -833,6 +852,10 @@ pub struct Flow<'b, const N: usize> {
     /// The card is reading the file a save would overwrite, to open it under
     /// its own password first: set as the read is asked, taken as it answers.
     replacing: bool,
+    /// The person agreed to write over the file of the save's name, and it is
+    /// plain or opened under its password: goes with the save
+    /// ([`crate::card::Request::replace`]). Cleared as a name is given.
+    replace: bool,
     /// The words typed so far, by place: a seed, wiped when the tool is left
     /// or done.
     phrase: [u16; 24],
@@ -880,6 +903,10 @@ pub struct Flow<'b, const N: usize> {
     /// Bytes of [`Buffers::request`] the message came in, a signed record's
     /// whole, wiped with it.
     msg_held: usize,
+    /// The message's hash as it is signed, from when its first page went up:
+    /// what is signed, and what the text is held to around it. The text is
+    /// in memory outside the chip until then, for as long as it is read.
+    msg_hash: Option<[u8; 32]>,
     /// The message was read back with its signature: checked, not signed.
     msg_signed: bool,
     /// The furthest page of the message shown. SIGN does nothing until it is
@@ -972,6 +999,11 @@ pub struct Flow<'b, const N: usize> {
     /// The word check under way: its places and the words offered.
     checks: WordChecks,
     saving: Saving,
+    /// The seed's backup being saved is sealed under a password, not under
+    /// none.
+    under_password: bool,
+    /// The check of a backup just saved.
+    reopen: Reopen,
     listing: Listing,
     /// Steganography's carrier, chosen or where an import found the backup,
     /// and descriptor, the caption that is the password, wiped when the
@@ -994,7 +1026,7 @@ pub struct Flow<'b, const N: usize> {
     /// file read in between sets.
     photo_len: usize,
     /// Where a refusal goes back to while [`Flow::stego_live`] holds: the
-    /// carriers, the import's keyboard, or the photo list.
+    /// carriers, the export's or the import's keyboard, or the photo list.
     stego_rest: State,
     /// The recovery hint, a preset or typed, or none; wiped with the
     /// descriptor.
@@ -1054,7 +1086,8 @@ pub struct Flow<'b, const N: usize> {
     /// The screen the finger now down went down on.
     pressed_in: Option<Discriminant<State>>,
     /// Where it went down, for the screens whose taps count only on the
-    /// target pressed.
+    /// target pressed, and for those of [`Screen::has_keys`], whose taps
+    /// count there.
     pressed_at: Option<(u16, u16)>,
     /// When it went down, for the questions that wait [`SETTLE_US`].
     pressed_us: u64,
@@ -1073,6 +1106,8 @@ pub struct Flow<'b, const N: usize> {
     /// The backlight's level and the volume, as last set.
     backlight: u8,
     volume: u8,
+    /// Whether the touch filter is on, as last set.
+    touch_filter: bool,
     /// The camera's settings, as last read or set, and the exposure loop's
     /// switch.
     knobs: &'static [Knob],
@@ -1202,7 +1237,7 @@ impl<'b, const N: usize> Flow<'b, N> {
         assert!(buffers.text.len() >= sizes.edited_document, "bundle text");
         assert!(buffers.edited.len() >= sizes.edited_document, "bundle edit");
         assert!(buffers.pump.len() >= keyring::SWEEP, "pump");
-        assert!(buffers.photo.len() >= limits::PHOTO_MAX, "photo");
+        assert!(buffers.photo.len() >= limits::PHOTO_READ, "photo");
         assert!(buffers.photo_out.len() >= limits::PHOTO_OUT, "photo out");
         assert!(buffers.window.len() >= limits::WINDOW_RANKS, "window");
         assert!(
@@ -1268,6 +1303,7 @@ impl<'b, const N: usize> Flow<'b, N> {
             file_len: 0,
             deleting: false,
             replacing: false,
+            replace: false,
             phrase: [0; 24],
             word_count: 12,
             word_pos: 0,
@@ -1292,6 +1328,7 @@ impl<'b, const N: usize> Flow<'b, N> {
             msg_held: 0,
             msg_signed: false,
             msg_read: 0,
+            msg_hash: None,
             record_len: 0,
             msg_from: State::Home,
             shown_len: 0,
@@ -1330,6 +1367,8 @@ impl<'b, const N: usize> Flow<'b, N> {
             made_later: false,
             checks: WordChecks::EMPTY,
             saving: Saving::Backup,
+            under_password: false,
+            reopen: Reopen::Off,
             listing: Listing::Backups,
             carrier: Carrier::Descriptor,
             desc: Typed::new(),
@@ -1377,6 +1416,7 @@ impl<'b, const N: usize> Flow<'b, N> {
             wiped: None,
             backlight: config.backlight,
             volume: config.volume,
+            touch_filter: config.touch_filter,
             knobs: &config.knobs[..config
                 .knobs
                 .len()
@@ -1402,6 +1442,7 @@ impl<'b, const N: usize> Flow<'b, N> {
             State::RestoreOpening { done } | State::OverwriteOpening { done } => {
                 done == ARGON2_HELD
             }
+            State::ReopenOpening => true,
             _ => false,
         }
     }
@@ -1419,15 +1460,17 @@ impl<'b, const N: usize> Flow<'b, N> {
     /// opening, a card's file names and the last touch were all read from a
     /// unit's memory after WIPED (20 December 2026), in fields a wipe had
     /// emptied, behind their tags or beside them. So after a wipe the unit
-    /// does not go on with this flow: it clears all of its memory, byte by
-    /// byte, and starts a new one, which takes over with
-    /// [`Flow::after_wipe`].
+    /// does not go on with this flow: it clears the flow's memory, byte by
+    /// byte, and the stack below it, and starts a new one, which takes over
+    /// with [`Flow::after_wipe`]. The buffers lent to the flow are not in
+    /// that memory: the wipe alone clears them.
     pub fn wiped(&mut self) -> Option<Carried> {
         let shown = self.wiped.take()?;
         Some(Carried {
             check: self.check,
             backlight: self.backlight,
             volume: self.volume,
+            touch_filter: self.touch_filter,
             tune: self.tune,
             auto: self.auto,
             now_us: self.now_us,
@@ -1446,6 +1489,7 @@ impl<'b, const N: usize> Flow<'b, N> {
         self.check = carried.check;
         self.backlight = carried.backlight;
         self.volume = carried.volume;
+        self.touch_filter = carried.touch_filter;
         self.tune = carried.tune;
         self.auto = carried.auto;
         self.now_us = carried.now_us;
@@ -1462,7 +1506,8 @@ impl<'b, const N: usize> Flow<'b, N> {
 
     /// How many times `needle` lies in the byte buffers lent to the flow and
     /// in the pump's keys, for the wipe probe: a unit searching its own
-    /// memory for a test seed's values. Not the Argon2id work area.
+    /// memory for a test seed's values. Not the Argon2id work area, the
+    /// signatures, or the window and tables for a photo's picture.
     #[cfg(feature = "wipe-probe")]
     pub fn probe_buffers(&self, needle: &[u8]) -> usize {
         fn count(hay: &[u8], needle: &[u8]) -> usize {
@@ -1507,6 +1552,23 @@ impl<'b, const N: usize> Flow<'b, N> {
     fn keep_card(&mut self) {
         if self.state == State::Home && self.savings.is_some() {
             self.drop_savings();
+        }
+    }
+
+    /// What Steganography and Stego Import hold is let go once the unit is
+    /// home, however it got there: the descriptor, the hint, the photo and
+    /// the photos' names as listed, whose first length says there are any,
+    /// and with them that a refusal goes back to their screens
+    /// ([`Flow::stego_rest`]), which would else send every later one there.
+    fn keep_stego(&mut self) {
+        if self.state == State::Home
+            && (self.stego_live
+                || !self.desc.is_empty()
+                || self.hint_len > 0
+                || self.photo_len > 0
+                || self.buffers.photo_out[LONG_AT] != 0)
+        {
+            self.forget_stego();
         }
     }
 
@@ -1697,12 +1759,22 @@ impl<'b, const N: usize> Flow<'b, N> {
             Event::Tap { .. } => (self.pressed_in.take(), self.pressed_at.take()),
             _ => (None, None),
         };
-        if pressed_in.is_some_and(|s| s != discriminant(&self.state)) {
+        // Nor did one down before a question could be read.
+        if pressed_in.is_some_and(|s| s != discriminant(&self.state))
+            || matches!(event, Event::Tap { .. }) && self.too_soon_drawn()
+        {
             return Output {
                 screen: self.screen(),
                 command: None,
             };
         }
+        // On a keyboard, a number pad or the dice a tap is where the finger
+        // landed. The screen up is the last step's: had it changed since, the
+        // tap would have ended above.
+        let event = match (event, pressed_at) {
+            (Event::Tap { .. }, Some((x, y))) if self.last_screen.has_keys() => Event::Tap { x, y },
+            _ => event,
+        };
         // The idle pump: while nothing else wants the unit, a key a tick.
         if let Event::Tick { .. } = event {
             if matches!(
@@ -1712,6 +1784,7 @@ impl<'b, const N: usize> Flow<'b, N> {
                     | State::Seeds { .. }
                     | State::Display
                     | State::Audio
+                    | State::TouchFilter
                     | State::About
                     | State::Card
             ) {
@@ -1735,7 +1808,8 @@ impl<'b, const N: usize> Flow<'b, N> {
                     self.state = State::Stateless;
                 }
                 // A provisioned unit closes its port on the way out, holes or
-                // not; a blank one, as its owner chose, keeps it.
+                // not, and so does one whose fuses did not read well; a blank
+                // one, as its owner chose, keeps it.
                 (done && check.verdict.is_provisioned()).then_some(Command::CloseConsole)
             }
             State::Stateless => {
@@ -1788,14 +1862,16 @@ impl<'b, const N: usize> Flow<'b, N> {
             State::Loading => self.on_loading(event, pressed_at),
             State::Passphrase { page } => self.on_passphrase(event, page, false),
             State::PassphraseAgain { page } => self.on_passphrase(event, page, true),
+            State::UseTyped { password } => self.on_use_typed(event, password, pressed_at),
             State::Opening { slot } => self.on_opening(event, slot),
             State::Deleting {
                 slot,
                 armed,
                 held_since,
-            } => self.on_deleting(event, slot, armed, held_since),
+            } => self.on_deleting(event, slot, (armed, held_since), pressed_at),
             State::Display => self.on_level(event, Setting::Display),
             State::Audio => self.on_level(event, Setting::Audio),
+            State::TouchFilter => self.on_touch_filter(event),
             State::About => {
                 if let Event::Tap { .. } = event {
                     self.state = self.settings_at(Setting::About);
@@ -1805,20 +1881,13 @@ impl<'b, const N: usize> Flow<'b, N> {
             State::CameraTune { knob } => self.on_camera_tune(event, knob),
             State::Card => self.on_card(event),
             State::CardFormat { armed, held_since } => {
-                self.on_card_format(event, armed, held_since)
+                self.on_card_format(event, armed, held_since, pressed_at)
             }
             State::CardBusy(job) => match event {
                 Event::Card(outcome) => self.on_card_job(job, outcome),
                 _ => None,
             },
-            State::CardDone { job, outcome } => {
-                if let Event::Tick { now_us } = event {
-                    if now_us.saturating_sub(self.since_us) >= card_done_us(job, outcome) {
-                        self.state = self.card_exit;
-                    }
-                }
-                None
-            }
+            State::CardDone { job, outcome } => self.on_card_done(event, job, outcome),
             State::ImportExport => self.on_import_export(event),
             State::BackupWarning => self.on_backup_warning(event),
             State::BackupName { page } => self.on_backup_name(event, page),
@@ -1827,13 +1896,18 @@ impl<'b, const N: usize> Flow<'b, N> {
             State::OverwriteOpening { done } => self.on_overwrite_opening(event, done),
             State::BackupPassword { page, again } => self.on_backup_password(event, page, again),
             State::BackupSealing { done } => self.on_backup_sealing(event, done, rng),
+            State::ReopenAsk => self.on_reopen_ask(event, pressed_at),
+            State::ReopenPassword { page } => self.on_reopen_password(event, page),
+            State::ReopenOpening => self.on_reopen_opening(event),
+            State::ReopenFailed(_) => self.on_reopen_failed(event, pressed_at),
+            State::Reopened => self.on_reopened(event),
             State::RestoreList { page } => self.on_restore_list(event, page),
             State::RestorePassword { page } => self.on_restore_password(event, page),
             State::RestoreDelete {
                 page,
                 armed,
                 held_since,
-            } => self.on_restore_delete(event, page, armed, held_since),
+            } => self.on_restore_delete(event, page, (armed, held_since), pressed_at),
             State::RestoreOpening { done } => self.on_restore_opening(event, done),
             State::WordCount { action } => self.on_word_count(event, action),
             State::Words { action } => self.on_words(event, action),
@@ -1919,13 +1993,13 @@ impl<'b, const N: usize> Flow<'b, N> {
             State::KpubExported => self.on_kpub_exported(event, pressed_at),
             State::KpubEncrypt => self.on_kpub_encrypt(event, pressed_at),
             State::BackupNoPassword { armed, held_since } => {
-                self.on_backup_no_password(event, armed, held_since)
+                self.on_backup_no_password(event, armed, held_since, pressed_at)
             }
             State::KpubScanned => self.on_kpub_scanned(event, pressed_at),
             State::CreateMultisig { m, n } => self.on_create_multisig(event, m, n),
             State::AddKey => self.on_add_key(event),
             State::CosignerKey => self.on_cosigner_key(event, pressed_at),
-            State::Descriptor => self.on_descriptor(event),
+            State::Descriptor => self.on_descriptor(event, pressed_at),
             State::DescriptorFormat => self.on_descriptor_format(event),
             State::DescriptorMode => self.on_descriptor_mode(event, pressed_at),
             State::DescriptorFrames { frame } => self.on_descriptor_frames(event, frame),
@@ -1961,7 +2035,7 @@ impl<'b, const N: usize> Flow<'b, N> {
             State::StegoHintType { page } => self.on_stego_hint_type(event, page),
             State::StegoConfirm => self.on_stego_confirm(event, pressed_at),
             State::StegoSealing { done } => self.on_stego_sealing(event, done, rng),
-            State::StegoEmbedding => self.on_stego_embedding(event, rng),
+            State::StegoEmbedding { next } => self.on_stego_embedding(event, next, rng),
             State::StegoDone => self.on_stego_done(event, pressed_at),
             State::StegoKey { page } => self.on_stego_key(event, page),
             State::StegoReading => self.on_stego_reading(event),
@@ -1986,8 +2060,12 @@ impl<'b, const N: usize> Flow<'b, N> {
         self.keep_message();
         self.keep_forming();
         self.keep_card();
+        self.keep_stego();
         if discriminant(&self.state) != kind {
             self.shown_us = self.now_us;
+            if self.waits_drawn() {
+                self.start_timed();
+            }
         }
         // Note the screen a finger goes down on by kind, not by its numbers,
         // which (a search's count, a hold's start) change under a finger
@@ -2174,7 +2252,11 @@ fn seed_as_text(text: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{frame, unchanged, Refusal};
+    extern crate std;
+
+    use super::*;
+    use kassigner_hal::entropy;
+    use std::{boxed::Box, vec};
 
     /// A request is held to the digest its review started on: the same
     /// bytes pass; one byte changed, added or gone does not; no digest is no
@@ -2202,5 +2284,603 @@ mod tests {
         let longer: [u8; 301] = core::array::from_fn(|i| if i < 300 { i as u8 } else { 0 });
         assert_eq!(unchanged(taken, &longer), Err(Refusal::RequestChanged));
         assert_eq!(unchanged(None, &request), Err(Refusal::RequestChanged));
+    }
+
+    /// A generator that always answers.
+    struct Live;
+
+    impl Entropy for Live {
+        fn fill(&mut self, out: &mut [u8]) -> Result<(), entropy::Error> {
+            out.fill(0x5A);
+            Ok(())
+        }
+    }
+
+    /// A generator nothing may ask: a signature draws from it first, so one
+    /// made and then refused is caught too.
+    struct Untouched;
+
+    impl Entropy for Untouched {
+        fn fill(&mut self, _: &mut [u8]) -> Result<(), entropy::Error> {
+            panic!("randomness drawn: something is being signed");
+        }
+    }
+
+    /// `then` on a flow at the last page of the review of kassigner.org
+    /// 1.0.7's single-key send, every page drawn, with the seed whose coin it
+    /// spends in use. The request is planned as a scan's is. Here, not with
+    /// the flow's other tests: only this module reaches the bytes held.
+    fn reviewed(then: impl FnOnce(&mut Flow<'_, 1>)) {
+        let request = include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../spec/vectors/v107/site/kspt_send_1in.bin"
+        ));
+        reviewed_of(request, then);
+    }
+
+    /// [`reviewed`], for `request`, of a coin of the same seed.
+    fn reviewed_of(request: &[u8], then: impl FnOnce(&mut Flow<'_, 1>)) {
+        const P: Profile = Profile::ESP32S3;
+        const CAP: Capacity = Capacity {
+            transaction_bytes: 16_384,
+            bytes_per_frame: 256,
+            frames: 64,
+            display_bytes_per_frame: 225,
+        };
+        const SIZES: Sizes = Sizes::new(&CAP, &P);
+        // Leaked: a test's memory, let go with its process.
+        let bytes = |n: usize| vec![0u8; n].leak();
+        let mut f: Flow<'_, 1> = Flow::new(
+            Buffers {
+                request: bytes(SIZES.payload),
+                reply: bytes(SIZES.reply),
+                signatures: vec![InputSignature::EMPTY; SIZES.inputs].leak(),
+                document: bytes(SIZES.pskb_document),
+                scripts: bytes(SIZES.pskb_bytes),
+                redeem: bytes(SIZES.redeem),
+                text: bytes(SIZES.edited_document),
+                edited: bytes(SIZES.edited_document),
+                pump: vec![[0; 32]; keyring::SWEEP].leak(),
+                kdf: None,
+                photo: bytes(limits::PHOTO_READ),
+                photo_out: bytes(limits::PHOTO_OUT),
+                window: vec![0; limits::WINDOW_RANKS].leak(),
+                window_bits: bytes(limits::WINDOW_BITS),
+                app1: bytes(limits::APP1_SCRATCH),
+                jpeg: Box::leak(Box::new(Tables::EMPTY)),
+            },
+            Config {
+                profile: P,
+                capacity: CAP,
+                size: Size::new(320, 240),
+                stack: wipe::Stack::below(wipe::Mark::here(), 64 * 1024),
+                sources: &[],
+                settings: &crate::ui::menu::SETTINGS,
+                backlight: 128,
+                volume: 18,
+                touch_filter: true,
+                knobs: &[],
+                tune_auto: true,
+            },
+        );
+        // Abandon 12, whose coin the request spends.
+        let words = bip39::from_entropy(&[0; 16]).unwrap();
+        let slot = Slot::mnemonic(words, b"").unwrap();
+        let wallet = Wallet::open(&slot, bytes(bip39::scratch_for(0))).unwrap();
+        f.keys = Some(Keyring::new(wallet).unwrap());
+
+        f.buffers.request[..request.len()].copy_from_slice(request);
+        f.request_len = request.len();
+        assert_eq!(f.plan_request(), Ok(()));
+        f.review_or_refuse();
+        assert_eq!(f.state, State::Reviewing);
+        let pages = f.with_session(|s| s.pages()).unwrap();
+        f.screen();
+        for _ in 1..pages {
+            f.review_arrow(review_screen::Target::Next);
+            f.screen();
+        }
+        assert_eq!(f.page + 1, pages, "the last page");
+        then(&mut f);
+    }
+
+    /// Point the held request's first output at another key, and check it
+    /// still reads as a transaction to review: nothing but the digest can
+    /// refuse it.
+    fn pay_someone_else(f: &mut Flow<'_, 1>) {
+        let paid = |f: &Flow<'_, 1>| {
+            f.with_session(|s| s.transaction().outputs[0].script_public_key.script.to_vec())
+                .expect("still a request")
+        };
+        let before = paid(f);
+        let at = f.buffers.request[..f.request_len]
+            .windows(before.len())
+            .rposition(|w| w == before)
+            .expect("the output's script");
+        f.buffers.request[at + 10] ^= 0x01;
+        assert_ne!(paid(f), before, "the payment goes elsewhere");
+    }
+
+    /// **A request changed after its review does not reach CONFIRM SEND?**:
+    /// one byte of the held request changed once every page has been drawn,
+    /// the arrow past the last page refuses it.
+    #[test]
+    fn a_request_changed_after_its_review_is_not_asked_about() {
+        reviewed(|f| {
+            pay_someone_else(f);
+            f.review_arrow(review_screen::Target::Next);
+            assert_eq!(f.state, State::Refused(Refusal::RequestChanged));
+        });
+    }
+
+    /// **A request changed after CONFIRM SEND? is not signed**: one byte of
+    /// the held request changed between CONFIRM and the tick that signs, the
+    /// tick refuses it before any signature is begun, with no reply.
+    #[test]
+    fn a_request_changed_after_confirm_is_not_signed() {
+        reviewed(|f| {
+            f.review_arrow(review_screen::Target::Next);
+            assert_eq!(f.state, State::Confirming);
+            let confirm = review_screen::zone(f.scale, true, review_screen::Target::Confirm)
+                .expect("on CONFIRM SEND?");
+            let (x, y) = (
+                confirm.x + confirm.width / 2,
+                confirm.y + confirm.height / 2,
+            );
+            f.step(Event::Press { x, y }, &mut Live);
+            f.step(Event::Tap { x, y }, &mut Live);
+            assert_eq!(f.state, State::Signing);
+            pay_someone_else(f);
+            f.step(Event::Tick { now_us: 1 }, &mut Untouched);
+            assert_eq!(f.state, State::Refused(Refusal::RequestChanged));
+            assert!(f.reply().is_empty(), "nothing signed");
+        });
+    }
+
+    /// When a request is wrong in memory, from the first look at its digest to
+    /// the reply being kept. Right at every other time.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Wrong {
+        /// From just after the first look, and for good.
+        ForGood,
+        /// While the reply is signed.
+        WhileSigned,
+        /// While it is signed and read back, and right again by the last look.
+        UntilReadBack,
+        /// Only once it has been read back, and for good.
+        AfterReadBack,
+    }
+
+    /// The steps of [`Flow::sign`], the request wrong in one bit, at `at`, for
+    /// as long as `wrong` says. Whether a signature was made of it, and
+    /// whether the reply was kept.
+    fn signed_with(f: &mut Flow<'_, 1>, at: usize, wrong: Wrong) -> (bool, bool) {
+        let bundle = f.document_len.is_some();
+        let flip = |f: &mut Flow<'_, 1>| {
+            if bundle {
+                f.buffers.document[at] ^= 0x01;
+            } else {
+                f.buffers.request[at] ^= 0x01;
+            }
+        };
+        assert_eq!(f.unchanged(), Ok(()));
+        if wrong != Wrong::AfterReadBack {
+            flip(f);
+        }
+        let written = f.write_signed(&mut Live);
+        let signed = written.is_ok();
+        if wrong == Wrong::WhileSigned {
+            flip(f);
+        }
+        let read = written.and_then(|written| f.read_back(written));
+        if matches!(wrong, Wrong::UntilReadBack | Wrong::AfterReadBack) {
+            flip(f);
+        }
+        f.keep_signed(read);
+        (signed, f.state == State::ReplyFormat)
+    }
+
+    /// **A request wrong in memory for any one stretch of the signing gives no
+    /// reply**, in a KSPT and in a bundle: one bit of it, from after the first
+    /// look at its digest, for as long as each [`Wrong`] says. Nothing in the
+    /// program changes it then, so the test does. Many such changes still
+    /// read as a transaction and are signed, amounts and receivers among
+    /// them. Each is refused, and no part of the reply is left.
+    ///
+    /// Read wrong only while it is signed, a bit that is no part of the
+    /// transaction is let by: the reply is held to the request read again, and
+    /// every signature in it is of that one.
+    #[test]
+    fn a_request_wrong_while_it_is_signed_gives_no_reply() {
+        const BUNDLE: &[u8] = include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../spec/vectors/v110/sdk/pskb_send.request"
+        ));
+        fn each(f: &mut Flow<'_, 1>) {
+            let bundle = f.document_len.is_some();
+            let whole = f.reviewed().to_vec();
+            // Not every byte, as a signature takes a while in a debug build:
+            // across a KSPT, and across a bundle's outputs.
+            let outputs = whole.windows(9).position(|w| w == b"\"outputs\"");
+            let from = outputs.unwrap_or(3);
+            let before = (f.request_len, f.document_len, f.seen);
+            let plan = (f.review_signs, f.review_second);
+            // The reply with nothing wrong: the same each time, as the test's
+            // randomness is.
+            let honest = f.write_signed(&mut Live).and_then(|w| f.read_back(w));
+            let honest = f.buffers.reply[..honest.expect("signed").0].to_vec();
+            for wrong in [
+                Wrong::ForGood,
+                Wrong::WhileSigned,
+                Wrong::UntilReadBack,
+                Wrong::AfterReadBack,
+            ] {
+                let (mut made, mut refused) = (0, 0);
+                for at in (from..whole.len()).step_by(17) {
+                    let (signed, kept) = signed_with(f, at, wrong);
+                    made += usize::from(signed);
+                    if kept {
+                        assert_eq!(wrong, Wrong::WhileSigned, "{at}");
+                        assert!(f.reply() == honest, "{at}: another reply is kept");
+                    } else {
+                        refused += usize::from(signed);
+                        assert!(matches!(f.state, State::Refused(_)), "{at}");
+                        assert!(f.reply().is_empty(), "{at}");
+                        for buffer in [&*f.buffers.reply, &*f.buffers.edited] {
+                            assert!(buffer.iter().all(|&b| b == 0), "{wrong:?}, {at}");
+                        }
+                    }
+                    // As before, for the next bit.
+                    f.reply_len = 0;
+                    f.state = State::Signing;
+                    (f.request_len, f.document_len, f.seen) = before;
+                    (f.review_signs, f.review_second) = plan;
+                    let held = if bundle {
+                        &mut f.buffers.document[..]
+                    } else {
+                        &mut f.buffers.request[..]
+                    };
+                    held[..whole.len()].copy_from_slice(&whole);
+                    f.request_digest = Some(frame::sha256(&whole));
+                }
+                assert!(
+                    made >= 4 && refused >= 4,
+                    "{wrong:?}: {made} signed, {refused} of them refused"
+                );
+            }
+        }
+        reviewed(each);
+        reviewed_of(BUNDLE, each);
+    }
+
+    /// **Nothing is signed by another plan than the reviewed one**, in a KSPT
+    /// and in a bundle: another count of inputs, or the other key of an
+    /// input's script. The request's word for where a key is could be read
+    /// wrong for a moment, with the transaction and every digest right. Nor is
+    /// a reply kept with fewer signatures than the review said, or by another
+    /// key: the word can be read wrong after the plan, as it is signed.
+    #[test]
+    fn another_plan_than_the_reviewed_one_gives_no_reply() {
+        const BUNDLE: &[u8] = include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../spec/vectors/v110/sdk/pskb_send.request"
+        ));
+        fn other_plans(f: &mut Flow<'_, 1>) {
+            let (signs, second) = (f.review_signs, f.review_second);
+            assert_eq!((signs, second), ((1, 1), 0));
+            for (signs, second) in [((2, 2), 0), ((2, 1), 0), ((1, 2), 0), ((1, 1), 1)] {
+                (f.review_signs, f.review_second) = (signs, second);
+                let written = f.write_signed(&mut Untouched);
+                assert_eq!(
+                    written.err(),
+                    Some(Refusal::RequestChanged),
+                    "{signs:?}, {second}: before anything is signed"
+                );
+            }
+            (f.review_signs, f.review_second) = (signs, second);
+            let written = f.write_signed(&mut Live).expect("the reviewed one");
+            f.review_signs = (2, 2);
+            let read = f.read_back(written);
+            assert_eq!(read, Err(Refusal::RequestChanged), "one signature short");
+
+            // The key each signature is really by, as the signing found it.
+            f.review_signs = signs;
+            let written = f.write_signed(&mut Live).expect("the reviewed one");
+            f.review_second = 1;
+            let read = f.read_back(written);
+            assert_eq!(read, Err(Refusal::RequestChanged), "by another key");
+            f.review_second = second;
+        }
+        reviewed(other_plans);
+        reviewed_of(BUNDLE, other_plans);
+    }
+
+    /// **A v1.0.7 form that cannot be written whole leaves nothing behind**:
+    /// the buffer a byte short of it, there is none, and every byte is zero.
+    #[test]
+    fn a_v107_form_cut_short_leaves_nothing() {
+        reviewed(|f| {
+            let written = f.write_signed(&mut Live).and_then(|w| f.read_back(w));
+            let (len, _, v107) = written.expect("signed");
+            assert!(v107 > 0, "a request of that release");
+            for short in [1, 40] {
+                let out = &mut f.buffers.edited[..v107 - short];
+                out.fill(0xA5);
+                let request = &f.buffers.request[..f.request_len];
+                let reply = &f.buffers.reply[..len];
+                let n = reviewing::reply_v107(request, reply, &f.profile, out);
+                assert_eq!(n, 0, "{short} short");
+                assert!(out.iter().all(|&b| b == 0), "{short} short");
+            }
+        });
+    }
+
+    /// `then` on a flow at SIGN MESSAGE?, the message read, for a seed.
+    fn message_read(then: impl FnOnce(&mut Flow<'_, 1>)) {
+        reviewed(|f| {
+            f.refuse(Refusal::Declined);
+            let text = b"I owe 100 KAS";
+            f.buffers.request[..text.len()].copy_from_slice(text);
+            f.take_message(text.len(), false);
+            assert_eq!(f.state, State::MessagePreview { page: 0 });
+            f.screen();
+            f.state = State::MessageSigning;
+            then(f);
+        });
+    }
+
+    /// **A message changed since its first page was shown is not signed**:
+    /// one bit changed, in any byte, before the tick that signs draws or
+    /// signs anything.
+    #[test]
+    fn a_message_changed_since_it_was_shown_is_not_signed() {
+        for at in 0..13 {
+            message_read(|f| {
+                // The hex of one made before, of the same text.
+                f.buffers.reply[..128].fill(b'a');
+                f.buffers.request[at] ^= 0x01;
+                f.step(Event::Tick { now_us: 1 }, &mut Untouched);
+                assert_eq!(f.state, State::Refused(Refusal::RequestChanged), "{at}");
+                assert!(f.signature_text().is_empty());
+                assert!(f.buffers.request[..13].iter().all(|&b| b == 0), "dropped");
+                assert!(f.buffers.reply.iter().all(|&b| b == 0), "no signature");
+            });
+        }
+    }
+
+    /// **A message changed as it is signed gives no signature.** The bit
+    /// changes after the first look: the signature is wiped and not shown.
+    /// Unchanged, it is of the text that was shown.
+    #[test]
+    fn a_message_changed_after_the_check_gives_no_signature() {
+        message_read(|f| {
+            f.step(Event::Tick { now_us: 1 }, &mut Live);
+            assert_eq!(f.state, State::MessageResult { page: 0 });
+            let mut signature = [0u8; 64];
+            assert!(crate::text::read_hex(
+                f.signature_text().as_bytes(),
+                &mut signature
+            ));
+            let shown = kassigner_kaspa::sighash::personal_message_hash(b"I owe 100 KAS");
+            let wallet = f.keys.as_ref().unwrap().wallet();
+            let key = wallet.signing_key(Path::receive(0)).unwrap().x_only();
+            assert!(kassigner_kaspa::bip340::verify(&key, &shown, &signature));
+
+            f.buffers.request[6] ^= 0x01;
+            f.keep_signature(signature);
+            assert_eq!(f.state, State::Refused(Refusal::RequestChanged));
+            assert!(f.signature_text().is_empty());
+            assert!(f.buffers.reply.iter().all(|&b| b == 0), "no signature");
+            assert!(f.buffers.request[..13].iter().all(|&b| b == 0), "dropped");
+        });
+    }
+
+    /// **A full wipe leaves nothing in the lent buffers**, whole and not as
+    /// far as a length says: the unit clears the flow's own memory after a
+    /// wipe, and these are outside it. Filled here directly, every byte.
+    #[test]
+    fn a_full_wipe_clears_every_lent_buffer() {
+        reviewed(|f| {
+            for buffer in [
+                &mut *f.buffers.request,
+                &mut *f.buffers.reply,
+                &mut *f.buffers.document,
+                &mut *f.buffers.scripts,
+                &mut *f.buffers.redeem,
+                &mut *f.buffers.text,
+                &mut *f.buffers.edited,
+            ] {
+                buffer.fill(0xA5);
+            }
+            f.wipe_everything();
+            for (what, buffer) in [
+                ("request", &*f.buffers.request),
+                ("reply", &*f.buffers.reply),
+                ("document", &*f.buffers.document),
+                ("scripts", &*f.buffers.scripts),
+                ("redeem", &*f.buffers.redeem),
+                ("text", &*f.buffers.text),
+                ("edited", &*f.buffers.edited),
+            ] {
+                assert!(buffer.iter().all(|&b| b == 0), "{what}");
+            }
+        });
+    }
+
+    /// **A photo that does not read back is not written to the card.** One
+    /// byte of the finished photo changed in memory before the last pass, in
+    /// its metadata or in its picture: refused, no card job asked for, and
+    /// the photo's copy wiped.
+    #[test]
+    fn a_photo_changed_before_its_check_is_never_written() {
+        use kassigner_protocol::stego::{exif, StegoError};
+        const COLOR: &[u8] =
+            include_bytes!("../../../../crates/kassigner-jpeg/tests/fixtures/color_rst.jpg");
+        for changed in [None, Some("metadata"), Some("picture")] {
+            reviewed(|f| {
+                f.wipe_everything();
+                f.stego_live = true;
+                f.set_descriptor(b"Rocky 2024");
+                f.payload_len = 77;
+                f.payload[..77].fill(0x5A);
+                f.carrier = Carrier::Both;
+                f.photo_len = COLOR.len();
+                f.buffers.photo[..COLOR.len()].copy_from_slice(COLOR);
+                f.state = State::StegoEmbedding { next: Pass::Choose };
+                for now_us in [1, 2] {
+                    let out = f.step(Event::Tick { now_us }, &mut Live);
+                    assert_eq!(out.command, None);
+                }
+                assert_eq!(f.state, State::StegoEmbedding { next: Pass::Check });
+
+                let len = f.file_len;
+                let photo = &mut f.buffers.photo_out[..len];
+                let at = match changed {
+                    Some("metadata") => {
+                        let held = exif::read_payload(photo).unwrap().as_ptr();
+                        held as usize - photo.as_ptr() as usize
+                    }
+                    // The middle of the compressed picture.
+                    _ => len - COLOR.len() / 4,
+                };
+                photo[at] ^= u8::from(changed.is_some());
+                let out = f.step(Event::Tick { now_us: 3 }, &mut Live);
+                if changed.is_none() {
+                    assert_eq!(out.command, Some(Command::Card(Job::Write)));
+                    return;
+                }
+                assert_eq!(out.command, None, "{changed:?}");
+                let refused = Refusal::Stego(StegoError::Verify);
+                assert_eq!(f.state, State::Refused(refused), "{changed:?}");
+                assert!(f.buffers.photo_out.iter().all(|&b| b == 0), "{changed:?}");
+            });
+        }
+    }
+
+    /// **A full wipe with USE THIS PASSPHRASE? up leaves nothing of it**, nor of
+    /// the seed that waits for it.
+    #[test]
+    fn a_full_wipe_takes_what_was_typed_twice() {
+        use keyboard::Key;
+        let tap = |f: &mut Flow<'_, 1>, k: Key| {
+            let z = keyboard::zone(f.scale, 0, keyboard::Target::Key(k)).unwrap();
+            let (x, y) = (z.x + z.width / 2, z.y + z.height / 2);
+            f.step(Event::Tap { x, y }, &mut Untouched);
+        };
+        reviewed(|f| {
+            f.wipe_everything();
+            f.pending = Some(bip39::from_entropy(&[0; 16]).unwrap());
+            f.ask_passphrase();
+            for k in [Key::Char(b'k'), Key::Ok, Key::Char(b'k'), Key::Ok] {
+                tap(f, k);
+            }
+            assert_eq!(f.state, State::UseTyped { password: false });
+            assert_eq!(f.typed.as_bytes(), b"k");
+            f.wipe_everything();
+            assert_eq!((f.typed().0, f.first.as_bytes()), ("", &b""[..]));
+            assert!(f.pending.is_none() && !f.holds_secret());
+        });
+    }
+
+    /// **A full wipe between two passes of a stego export leaves nothing of
+    /// it**: the photo, its copy as far as it was written, the window and its
+    /// bitmaps, the sealed backup, the descriptor and the hint. No screen
+    /// leads to one there; what the passes leave for each other is filled
+    /// here directly.
+    #[test]
+    fn a_wipe_between_the_passes_of_an_export_leaves_nothing() {
+        for next in [Pass::Choose, Pass::Write, Pass::Check] {
+            reviewed(|f| {
+                f.wipe_everything();
+                f.stego_live = true;
+                f.set_descriptor(b"Rocky 2024");
+                f.set_hint(b"dog");
+                f.payload.fill(0xA5);
+                f.payload_len = f.payload.len();
+                f.photo_len = 70_000;
+                f.buffers.photo[..70_000].fill(0xA5);
+                f.buffers.window.fill(-1);
+                f.buffers.window_bits.fill(0xA5);
+                if next == Pass::Check {
+                    f.file_len = 70_100;
+                    f.buffers.photo_out[..70_100].fill(0xA5);
+                }
+                f.state = State::StegoEmbedding { next };
+                f.wipe_everything();
+                assert_eq!((f.descriptor(), f.hint()), ("", ""), "{next:?}");
+                assert!(f.payload.iter().all(|&b| b == 0), "{next:?}");
+                assert!(f.buffers.photo.iter().all(|&b| b == 0), "{next:?}");
+                assert!(f.buffers.photo_out.iter().all(|&b| b == 0), "{next:?}");
+                assert!(f.buffers.window.iter().all(|&v| v == 0), "{next:?}");
+                assert!(f.buffers.window_bits.iter().all(|&b| b == 0));
+                assert_eq!((f.photo_len, f.file_len, f.payload_len), (0, 0, 0));
+                assert!(!f.holds_secret(), "{next:?}");
+            });
+        }
+    }
+
+    /// **A wallet let go takes the private key last shown with it.** The key
+    /// is wiped as its screens are left too, so only here, where it can be
+    /// put back, does this wipe show.
+    #[test]
+    fn a_wallet_let_go_takes_the_key_shown() {
+        reviewed(|f| {
+            f.key_text.fill(b'k');
+            f.key_len = f.key_text.len();
+            assert!(f.keeps_key());
+            f.drop_keys();
+            assert!(!f.keeps_key());
+        });
+    }
+
+    /// **A raw key waiting for its answer, and a hint, each count as a secret
+    /// held on their own**: on their screens the typed digits, or the seed
+    /// the hint came with, are held beside them.
+    #[test]
+    fn a_raw_key_and_a_hint_are_secrets_held() {
+        reviewed(|f| {
+            f.wipe_everything();
+            assert!(!f.holds_secret());
+            f.raw_key = Some(RawKey::new(&[7; PRIVATE_KEY_SIZE]).unwrap());
+            assert!(f.holds_secret(), "a raw key");
+            drop(f.take_raw_key());
+            assert!(!f.holds_secret());
+            f.set_hint(b"dog");
+            assert!(f.holds_secret(), "a hint");
+        });
+    }
+
+    /// **Each thing steganography holds is let go at Home on its own**: the
+    /// flag that sends a refusal back to its screens, the descriptor, the
+    /// hint, the photo and the listed photos' names. From the screens several
+    /// are held at once, so one left out would not show.
+    #[test]
+    fn home_lets_each_thing_steganography_holds_go() {
+        type Hold = fn(&mut Flow<'_, 1>);
+        let holds: [(&str, Hold); 5] = [
+            ("the flag", |f| f.stego_live = true),
+            ("the descriptor", |f| f.set_descriptor(b"Rocky 2024")),
+            ("the hint", |f| f.set_hint(b"dog")),
+            ("the photo", |f| {
+                f.buffers.photo[..9].fill(0xA5);
+                f.photo_len = 9;
+            }),
+            ("a photo's name", |f| {
+                f.buffers.photo_out[LONG_AT..LONG_AT + 9].fill(8);
+            }),
+        ];
+        for (what, hold) in holds {
+            reviewed(|f| {
+                f.drop_request();
+                f.state = State::Home;
+                hold(f);
+                f.step(Event::Tick { now_us: 1 }, &mut Live);
+                assert_eq!(f.state, State::Home, "{what}");
+                assert!(!f.stego_live, "{what}");
+                assert_eq!((f.descriptor(), f.hint(), f.photo_len), ("", "", 0));
+                assert!(f.buffers.photo[..9].iter().all(|&b| b == 0), "{what}");
+                assert_eq!(f.buffers.photo_out[LONG_AT..LONG_AT + 9], [0; 9]);
+            });
+        }
     }
 }

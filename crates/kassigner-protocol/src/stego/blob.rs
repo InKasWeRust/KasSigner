@@ -16,12 +16,14 @@
 //! | shape | written by | begins with | what follows |
 //! |---|---|---|---|
 //! | v3 | v1.1.0 | the kdf byte, 1 or 2 | one `KAS\x06` container: length, salt, nonce, ciphertext, tag |
-//! | v2 | v1.0.7 | the seed's length, 24 or 48 | a `KAS\x04` seed container from its length byte on, then a hint container the same way, or nothing |
-//! | v1 | v1.0.5, v1.0.6 | `S0FT`, `KAS` in base64 | base64 of the whole seed container, `\|`, base64 of the hint's |
+//! | v2 | v1.0.5 to v1.0.7 | the seed's length, 24 or 48 | a `KAS\x04` seed container from its length byte on, then a hint container the same way, or nothing |
+//! | v1 | v1.0.0 to v1.0.4 | `S0FT`, `KAS` in base64 | base64 of the whole seed container, `\|`, base64 of the hint's |
 //!
 //! v3 keeps the kdf byte v2 dropped, as there are two derivations. The
 //! first byte tells the shapes apart without a key. v2 and v1 are only
-//! read; level 2 opens the rebuilt containers.
+//! read; level 2 opens the rebuilt containers, but not v1's as those
+//! releases wrote it: a `KAS\x01` one, which no reader here takes
+//! ([`Layout`]). So a v1 photo is recognised, and refused by name.
 
 use crate::container::{
     Kdf, Layout, Purpose, MAGIC_LEGACY, MAGIC_V1, NONCE_SIZE, SALT_SIZE, TAG_SIZE,
@@ -46,9 +48,9 @@ const V2_FIXED: usize = 1 + SALT_SIZE + NONCE_SIZE + TAG_SIZE;
 pub enum Shape {
     /// v1.1.0's: one container.
     V3,
-    /// v1.0.7's: a seed container, and a hint's after it or not.
+    /// v1.0.5's to v1.0.7's: a seed container, and a hint's after it or not.
     V2,
-    /// v1.0.5's and v1.0.6's: base64, a `|` between seed and hint.
+    /// v1.0.0's to v1.0.4's: base64, a `|` between seed and hint.
     V1,
 }
 

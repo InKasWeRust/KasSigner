@@ -40,10 +40,20 @@ use kassigner_kaspa::wrpc::{self, Encoding};
 fn addresses(data: &[u8]) {
     let mut payload = [0u8; 64];
     if let Ok((prefix, version, n)) = address::decode(data, &mut payload) {
-        // What reads as an address writes back as the same text.
+        // What reads as an address writes back as one of the same key. The
+        // text can differ: the bits padding the last character are read past.
         let mut out = [0u8; MAX_ADDRESS_LEN];
         let w = address::encode(prefix, version, &payload[..n], &mut out).unwrap();
-        assert_eq!(&out[..w], data, "an address that does not write back");
+        let mut again = [0u8; 64];
+        assert_eq!(
+            address::decode(&out[..w], &mut again),
+            Ok((prefix, version, n))
+        );
+        assert_eq!(
+            again[..n],
+            payload[..n],
+            "an address that does not write back"
+        );
     }
 }
 
@@ -68,6 +78,13 @@ fn an_address_any_bytes() {
                 seeds.push(out[..n].to_vec());
             }
         }
+    }
+    // One key written two ways: only the first is as this crate writes it.
+    for text in [
+        "kaspa:qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqkx9awp4e",
+        "kaspa:qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqp99ukhzxc",
+    ] {
+        seeds.push(text.as_bytes().to_vec());
     }
     mutate::run("address", 6000, seeds, addresses);
 }
@@ -343,6 +360,19 @@ fn node(data: &[u8], encoding: Encoding) {
             let _ = bucket.sompi_per_gram();
         }
     }
+    if let Ok(page) = m.page() {
+        assert!(page.utxos.len() <= wrpc::MAX_PAGE);
+        let _ = page.utxos.count();
+        if let Some(cursor) = page.next_cursor {
+            // What a page's cursor is kept as reads back as the same place.
+            let mut text = vec![0u8; cursor.text_len().unwrap()];
+            cursor.text(&mut text).unwrap();
+            let mut again = vec![0u8; text.len()];
+            wrpc::Cursor::read(&text).unwrap().text(&mut again).unwrap();
+            assert_eq!(again, text);
+        }
+    }
+    let _ = m.missing_index();
     if let Ok(utxos) = m.utxos() {
         for u in utxos {
             let mut script = [0u8; 128];
@@ -358,6 +388,7 @@ fn node(data: &[u8], encoding: Encoding) {
 }
 
 fn node_json(data: &[u8]) {
+    let _ = wrpc::Cursor::read(data);
     node(data, Encoding::Json);
 }
 

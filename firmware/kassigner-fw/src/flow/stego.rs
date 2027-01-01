@@ -21,7 +21,8 @@ use super::*;
 
 /// Bytes a payload's rebuilt containers take at most: a v1.0.7 payload's
 /// two, each with its seven stripped bytes put back; a v1.1.0 payload's
-/// one, with six put back; v1.0.5's base64, three bytes for four.
+/// one, with six put back; the base64 of v1.0.4 and earlier, three bytes for
+/// four.
 pub(super) const UNPACKED_MAX: usize = stego_wire::PAYLOAD_MAX + 2 * stego_wire::blob::V2_HEAD;
 
 /// The other carrier: the metadata for the picture, the picture for the
@@ -40,8 +41,15 @@ pub(super) fn metadata_backup(photo: &[u8]) -> Option<&[u8]> {
         .filter(|p| p.len() <= stego_wire::PAYLOAD_MAX && stego_wire::blob::shape(p).is_ok())
 }
 
+/// Whether `text` has two spaces together.
+fn two_spaces(text: &[u8]) -> bool {
+    text.windows(2).any(|w| w == b"  ")
+}
+
 impl<'b, const N: usize> Flow<'b, N> {
-    /// STEGANOGRAPHY: a card picks the carrier and lists the photos.
+    /// STEGANOGRAPHY: a card picks the carrier and lists the photos. Back
+    /// is Export, what an earlier choice left let go; Home lets it go in
+    /// [`Flow::keep_stego`], as from every steganography screen.
     pub(super) fn on_stego_carrier(&mut self, event: Event<'_>) -> Option<Command> {
         self.stego_live = false;
         let Event::Tap { x, y } = event else {
@@ -50,6 +58,7 @@ impl<'b, const N: usize> Flow<'b, N> {
         match stego_screen::target(self.scale, x, y)? {
             stego_screen::Target::Nav(Nav::Home) => self.state = State::Home,
             stego_screen::Target::Nav(_) => {
+                self.forget_stego();
                 self.state = State::Menu {
                     menu: MenuId::Export,
                     page: 0,
@@ -134,10 +143,7 @@ impl<'b, const N: usize> Flow<'b, N> {
                 self.forget_descriptor();
                 self.state = State::StegoOldKey { page: 0 };
             }
-            dialog::Target::Nav(Nav::Home) => {
-                self.forget_stego();
-                self.state = State::Home;
-            }
+            dialog::Target::Nav(Nav::Home) => self.state = State::Home,
             dialog::Target::Nav(_) | dialog::Target::Cancel => {
                 self.forget_stego();
                 return self.list_photos();
@@ -185,9 +191,10 @@ impl<'b, const N: usize> Flow<'b, N> {
 
     /// A caption file read: its first line is the descriptor, printable
     /// characters, at most 64 to hide a backup, as a unit writes them, and
-    /// 128 to open one, as v1.0.7 read them. A sealed file, a longer line or
-    /// other bytes are refused by name, back to the source menu. For an
-    /// import, the line goes onto its keyboard, to be looked over before OK.
+    /// 128 to open one, as v1.0.7 read them. A sealed file, a longer line,
+    /// other bytes or, to hide a backup, two spaces together are refused by
+    /// name, back to the source menu. For an import, the line goes onto its
+    /// keyboard, to be looked over before OK.
     pub(super) fn caption_read(&mut self, n: usize) {
         use kassigner_protocol::container::parse;
         let n = n.min(self.buffers.request.len());
@@ -218,6 +225,8 @@ impl<'b, const N: usize> Flow<'b, N> {
                     Some(too_long)
                 } else if !line.iter().all(|&c| stego_wire::descriptor_char(c)) {
                     Some("Not plain ASCII text")
+                } else if !self.stego_import && two_spaces(line) {
+                    Some(refusal::TWO_SPACES.0)
                 } else {
                     None
                 }
@@ -262,10 +271,7 @@ impl<'b, const N: usize> Flow<'b, N> {
             return None;
         };
         match tapped(pressed_at, (x, y), |x, y| dialog::target(self.scale, x, y))? {
-            dialog::Target::Nav(Nav::Home) => {
-                self.forget_stego();
-                self.state = State::Home;
-            }
+            dialog::Target::Nav(Nav::Home) => self.state = State::Home,
             dialog::Target::Nav(_) => self.state = State::StegoPreview,
             dialog::Target::Cancel => {
                 self.forget_hint();
@@ -283,10 +289,7 @@ impl<'b, const N: usize> Flow<'b, N> {
             return None;
         };
         match stego_screen::hint_target(self.scale, x, y)? {
-            stego_screen::HintTarget::Nav(Nav::Home) => {
-                self.forget_stego();
-                self.state = State::Home;
-            }
+            stego_screen::HintTarget::Nav(Nav::Home) => self.state = State::Home,
             stego_screen::HintTarget::Nav(_) => self.state = State::StegoHintAsk,
             stego_screen::HintTarget::Row(i) => match stego_screen::HINTS.get(i) {
                 Some(hint) => {
@@ -311,7 +314,6 @@ impl<'b, const N: usize> Flow<'b, N> {
         let key = match keyboard::target(self.scale, page, self.text_keys(), x, y)? {
             keyboard::Target::Nav(Nav::Home) => {
                 self.typed.clear();
-                self.forget_stego();
                 self.state = State::Home;
                 return None;
             }
@@ -363,10 +365,7 @@ impl<'b, const N: usize> Flow<'b, N> {
             return None;
         };
         match tapped(pressed_at, (x, y), |x, y| dialog::target(self.scale, x, y))? {
-            dialog::Target::Nav(Nav::Home) => {
-                self.forget_stego();
-                self.state = State::Home;
-            }
+            dialog::Target::Nav(Nav::Home) => self.state = State::Home,
             dialog::Target::Nav(_) => self.state = State::StegoHintAsk,
             dialog::Target::Cancel => {
                 self.forget_stego();
@@ -442,23 +441,29 @@ impl<'b, const N: usize> Flow<'b, N> {
             Err(_) => return self.stego_failed(Refusal::NotSaved),
         }
         // The photo was read when chosen; the payload goes in next tick.
-        self.state = State::StegoEmbedding;
+        self.state = State::StegoEmbedding { next: Pass::Choose };
         None
     }
 
-    /// The tick after sealing: the payload hidden in the photo by the chosen
-    /// carrier, read back from the result, and the result written over the
-    /// photo.
+    /// The ticks after sealing, a pass over the photo each: what to change
+    /// chosen, the photo written with the payload in it by the chosen
+    /// carrier, and the result read back and written over the photo. One that
+    /// came out over [`limits::PHOTO_MAX`] is refused, not written. Between
+    /// them only a tick is heard. What they leave for each other is in the
+    /// lent buffers, the written photo to `file_len` among it, and
+    /// [`Self::stego_over`] wipes it all.
     pub(super) fn on_stego_embedding<E: Entropy + ?Sized>(
         &mut self,
         event: Event<'_>,
+        pass: Pass,
         rng: &mut E,
     ) -> Option<Command> {
         let Event::Tick { .. } = event else {
             return None;
         };
+        // For the metadata the second pass writes.
         let mut random = [0u8; stego_wire::exif::RANDOM];
-        if rng.fill(&mut random).is_err() {
+        if pass == Pass::Write && rng.fill(&mut random).is_err() {
             return self.stego_failed(Refusal::NoEntropy);
         }
         let key = stego_seal::walk_key(self.desc.as_bytes());
@@ -478,25 +483,59 @@ impl<'b, const N: usize> Flow<'b, N> {
             key: &key,
             random: &random,
         };
-        let out = stego_wire::export(
-            &self.buffers.photo[..n],
-            self.carrier,
-            &export,
-            &mut window,
-            self.buffers.jpeg,
-            self.buffers.app1,
-            self.buffers.photo_out,
-        );
-        wipe::wipe(self.buffers.app1);
-        match out {
-            Ok(len) => {
-                self.file_len = len;
+        let photo = &self.buffers.photo[..n];
+        let done = match pass {
+            Pass::Choose => {
+                stego_wire::choose(photo, self.carrier, &export, &mut window, self.buffers.jpeg)
+                    .map(|()| State::StegoEmbedding { next: Pass::Write })
+            }
+            Pass::Write => {
+                let out = stego_wire::write(
+                    photo,
+                    self.carrier,
+                    &export,
+                    &window,
+                    self.buffers.jpeg,
+                    self.buffers.app1,
+                    self.buffers.photo_out,
+                );
+                wipe::wipe(self.buffers.app1);
+                out.and_then(|len| {
+                    // The backup can make the photo larger than hiding
+                    // takes: releases 1.1.0 to 1.1.3 would not open it.
+                    if len > limits::PHOTO_MAX {
+                        return Err(StegoError::TooLarge);
+                    }
+                    self.file_len = len;
+                    Ok(State::StegoEmbedding { next: Pass::Check })
+                })
+            }
+            Pass::Check => stego_wire::check(
+                &self.buffers.photo_out[..self.file_len],
+                self.carrier,
+                &export,
+                &mut window,
+                self.buffers.jpeg,
+            )
+            .map(|_| State::CardBusy(Job::Write)),
+        };
+        match done {
+            Ok(State::CardBusy(job)) => {
                 self.backup_name = self.photo_name;
                 self.card_exit = State::StegoCarrier;
-                self.state = State::CardBusy(Job::Write);
-                Some(Command::Card(Job::Write))
+                self.state = State::CardBusy(job);
+                Some(Command::Card(job))
             }
-            Err(e) => self.stego_failed(Refusal::Stego(e)),
+            Ok(next) => {
+                self.state = next;
+                None
+            }
+            Err(e) => {
+                // The export can stop with part of the photo written, and
+                // says no length: the buffer is wiped whole.
+                wipe::wipe(self.buffers.photo_out);
+                self.stego_failed(Refusal::Stego(e))
+            }
         }
     }
 
@@ -593,14 +632,22 @@ impl<'b, const N: usize> Flow<'b, N> {
     /// IMAGE DESCRIPTOR on the keyboard, up to
     /// [`stego_wire::DESCRIPTOR_WRITE_MAX`] characters: OK with something
     /// typed shows the preview; Back is the source menu, the text wiped.
+    ///
+    /// The spaces at its ends are left out, as a caption file's are, and two
+    /// together are refused, the text kept to edit: neither can be told on
+    /// the preview or on a print, and the backup would not open without
+    /// them. A descriptor asked to open a photo is taken as it is
+    /// ([`Flow::on_stego_key`]).
     pub(super) fn on_stego_descriptor(&mut self, event: Event<'_>, page: u8) -> Option<Command> {
+        // Back here after a refusal: from now on a refusal is not this
+        // screen's.
+        self.stego_live = false;
         let Event::Tap { x, y } = event else {
             return None;
         };
         let key = match keyboard::target(self.scale, page, self.text_keys(), x, y)? {
             keyboard::Target::Nav(Nav::Home) => {
                 self.typed.clear();
-                self.forget_descriptor();
                 self.state = State::Home;
                 return None;
             }
@@ -633,11 +680,18 @@ impl<'b, const N: usize> Flow<'b, N> {
                 }
             }
             keyboard::Key::Ok => {
-                if self.typed.is_empty() {
+                let text = self.typed.as_bytes().trim_ascii();
+                if text.is_empty() {
+                    return None;
+                }
+                if two_spaces(text) {
+                    self.stego_live = true;
+                    self.stego_rest = State::StegoDescriptor { page };
+                    self.refuse(Refusal::TwoSpaces);
                     return None;
                 }
                 let text = core::mem::take(&mut self.typed);
-                self.set_descriptor(text.as_bytes());
+                self.set_descriptor(text.as_bytes().trim_ascii());
                 self.state = State::StegoPreview;
             }
         }
@@ -655,10 +709,7 @@ impl<'b, const N: usize> Flow<'b, N> {
             return None;
         };
         match tapped(pressed_at, (x, y), |x, y| dialog::target(self.scale, x, y))? {
-            dialog::Target::Nav(Nav::Home) => {
-                self.forget_descriptor();
-                self.state = State::Home;
-            }
+            dialog::Target::Nav(Nav::Home) => self.state = State::Home,
             dialog::Target::Nav(_) | dialog::Target::Cancel => {
                 self.typed.clear();
                 for &c in self.desc.as_bytes() {
@@ -702,7 +753,7 @@ impl<'b, const N: usize> Flow<'b, N> {
     /// overwrite: up to [`stego_wire::DESCRIPTOR_READ_MAX`] printable
     /// characters typed into the descriptor. OK with something typed reads
     /// the photo to open it, or opens the backup already read. Back is the
-    /// source menu or OVERWRITE?; Back and Home wipe the descriptor.
+    /// source menu or OVERWRITE?, the descriptor wiped.
     pub(super) fn on_stego_key(&mut self, event: Event<'_>, page: u8) -> Option<Command> {
         let old = matches!(self.state, State::StegoOldKey { .. });
         // Back here after a refusal: from now on a refusal is this screen's
@@ -712,8 +763,11 @@ impl<'b, const N: usize> Flow<'b, N> {
             return None;
         };
         let key = match keyboard::target(self.scale, page, self.text_keys(), x, y)? {
+            keyboard::Target::Nav(nav) if self.reopening() => {
+                self.leave_reopen_key(nav);
+                return None;
+            }
             keyboard::Target::Nav(Nav::Home) => {
-                self.forget_stego();
                 self.state = State::Home;
                 return None;
             }
@@ -815,6 +869,27 @@ impl<'b, const N: usize> Flow<'b, N> {
                 return None;
             }
         };
+        // A backup just saved is opened where it was hidden: the other
+        // carrier may hold an older one. Both hold it alike, or one is wrong.
+        let found = match self.carrier {
+            _ if !self.reopening() => found,
+            Carrier::Picture => stego_wire::Extracted {
+                descriptor: None,
+                ..found
+            },
+            Carrier::Descriptor => stego_wire::Extracted {
+                picture: None,
+                ..found
+            },
+            Carrier::Both if same => found,
+            Carrier::Both => stego_wire::Extracted {
+                picture: None,
+                descriptor: None,
+            },
+        };
+        // An import's two alike always have the picture's; the check's
+        // Descriptor alone, left without it, is not two.
+        let same = same && found.picture.is_some();
         let length = |n: Option<usize>| n.and_then(|n| u16::try_from(n).ok());
         self.unhide = Unhide {
             picture: length(found.picture),
@@ -916,6 +991,14 @@ impl<'b, const N: usize> Flow<'b, N> {
         let mut rebuilt = [0u8; UNPACKED_MAX];
         let mut hint = [0u8; HINT_MAX];
         let unpacked = unpack(self.unhidden(at), &mut rebuilt);
+        // A backup just saved: compared, and nothing of it kept.
+        if self.reopening() {
+            let same = unpacked.is_ok_and(|u| self.photo_opens(&rebuilt[u.seed], &key));
+            drop(key);
+            wipe::wipe(&mut rebuilt);
+            self.reopened(same);
+            return None;
+        }
         if self.unhide.hint_next {
             let opened = match &unpacked {
                 Ok(u) => match u.hint.clone() {
@@ -1154,8 +1237,12 @@ impl<'b, const N: usize> Flow<'b, N> {
     /// The import stopped: what it held wiped, and why said, then back to the
     /// descriptor's keyboard, the descriptor kept to fix and retry. A
     /// stopped overwrite check goes back to the photo list instead, its
-    /// descriptor wiped and nothing written.
+    /// descriptor wiped and nothing written. A saved backup's check says it
+    /// did not open, whatever stopped it ([`Flow::reopened`]).
     pub(super) fn unhide_failed(&mut self, why: Refusal) {
+        if self.reopening() {
+            return self.reopened(false);
+        }
         self.unhide_over();
         self.stego_live = true;
         self.stego_rest = if self.stego_import {

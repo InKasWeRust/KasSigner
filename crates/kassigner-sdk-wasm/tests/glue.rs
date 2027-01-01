@@ -29,23 +29,23 @@ const KAS: u64 = 100_000_000;
 fn a_mining_reward_waits_through_the_wrappers() {
     let mined = 90_000_000;
     let reward = Coin::with_entry(&"01".repeat(32), 1, 3 * KAS, mined, true).unwrap();
-    assert_eq!(reward.spendable_at(mined + 999), Some(false));
-    assert_eq!(reward.spendable_at(mined + 1_000), Some(true));
+    assert_eq!(reward.spendable_at(mined + 999), Ok(Some(false)));
+    assert_eq!(reward.spendable_at(mined + 1_000), Ok(Some(true)));
     let bare = Coin::new(&"02".repeat(32), 2, KAS).unwrap();
-    assert_eq!(bare.spendable_at(mined), None);
+    assert_eq!(bare.spendable_at(mined), Ok(None));
 
     let a = Account::from_kpub(ABANDON12_KPUB44).unwrap();
     let mut b = RequestBuilder::new();
-    b.spend_account(&a, 0, 0, &reward);
+    b.spend_account(&a, 0, 0, &reward).unwrap();
     b.pay(&a.address(0, 1).unwrap(), 2 * KAS).unwrap();
-    b.change_to_account(&a, 1, 0);
-    b.at_daa_score(mined + 999);
+    b.change_to_account(&a, 1, 0).unwrap();
+    b.at_daa_score(mined + 999).unwrap();
     let (p, rates) = (Profile::esp32s3(), Rates::mainnet());
     assert_eq!(
         b.build(100, &rates, &p).unwrap_err(),
         Fault("ImmatureCoinbase { coin: 0 }".into())
     );
-    b.at_daa_score(mined + 1_000);
+    b.at_daa_score(mined + 1_000).unwrap();
     assert!(b.build(100, &rates, &p).is_ok());
 }
 
@@ -64,9 +64,9 @@ fn a_bound_coin_is_refused_through_the_wrappers() {
     let (p, rates) = (Profile::esp32s3(), Rates::mainnet());
     let build = |c: &Coin| {
         let mut b = RequestBuilder::new();
-        b.spend_account(&a, 0, 0, c);
+        b.spend_account(&a, 0, 0, c).unwrap();
         b.pay(&a.address(0, 1).unwrap(), 2 * KAS).unwrap();
-        b.change_to_account(&a, 1, 0);
+        b.change_to_account(&a, 1, 0).unwrap();
         b.build(100, &rates, &p)
     };
     assert!(build(&coin).is_ok());
@@ -101,12 +101,12 @@ fn covenant_builder(bound: Option<&str>, outputs: usize) -> RequestBuilder {
         if let (1, Some(covenant)) = (n, bound) {
             c = c.bound_to(covenant).unwrap();
         }
-        b.spend_account(&a, 0, n, &c);
+        b.spend_account(&a, 0, n, &c).unwrap();
     }
     for _ in 0..outputs {
-        b.pay_script(&script, 100 * KAS);
+        b.pay_script(&script, 100 * KAS).unwrap();
     }
-    b.change_to_account(&a, 1, 0);
+    b.change_to_account(&a, 1, 0).unwrap();
     b
 }
 
@@ -178,10 +178,11 @@ fn a_lock_time_goes_through_the_wrappers() {
     let a = Account::from_kpub(ABANDON12_KPUB44).unwrap();
     let (p, rates) = (Profile::esp32s3(), Rates::mainnet());
     let mut b = RequestBuilder::new();
-    b.spend_account(&a, 0, 0, &Coin::new(&"01".repeat(32), 1, 3 * KAS).unwrap());
+    b.spend_account(&a, 0, 0, &Coin::new(&"01".repeat(32), 1, 3 * KAS).unwrap())
+        .unwrap();
     b.pay(&a.address(0, 1).unwrap(), 2 * KAS).unwrap();
-    b.change_to_account(&a, 1, 0);
-    b.lock_until(412_345_678);
+    b.change_to_account(&a, 1, 0).unwrap();
+    b.lock_until(412_345_678).unwrap();
     let r = b.build(100, &rates, &p).unwrap();
     assert_eq!(summary(&r.bytes(), &p).unwrap().lock_time(), 412_345_678);
 }
@@ -208,9 +209,9 @@ fn the_wrappers_wrap() {
     };
 
     let mut b = RequestBuilder::new();
-    b.spend_account(&a, 0, 0, &coin(1, 3 * KAS));
+    b.spend_account(&a, 0, 0, &coin(1, 3 * KAS)).unwrap();
     b.pay(&a.address(0, 1).unwrap(), 2 * KAS).unwrap();
-    b.change_to_account(&a, 1, 0);
+    b.change_to_account(&a, 1, 0).unwrap();
     let r = b.build(100, &rates, &p).unwrap();
 
     let ha = host::watch::Account::from_kpub(ABANDON12_KPUB44).unwrap();
@@ -236,7 +237,7 @@ fn the_wrappers_wrap() {
     assert_eq!(s.total_in(), 3 * KAS);
     assert_eq!(s.outputs().len(), 2);
     let c = codes(&r.bytes(), "kspt", &p).unwrap();
-    let mut reader = Reader::new(&p, 225);
+    let mut reader = Reader::new(&p, 225).unwrap();
     for k in 0..c.frames() {
         let t = reader.take(&c.bytes(k).unwrap()).unwrap();
         assert_eq!(t.whole(), k + 1 == c.frames());
@@ -250,9 +251,9 @@ fn the_wrappers_wrap() {
     // Paying its own receive address 777, past the keys a unit derives up
     // front.
     let mut own = RequestBuilder::new();
-    own.spend_account(&a, 0, 0, &coin(1, 3 * KAS));
+    own.spend_account(&a, 0, 0, &coin(1, 3 * KAS)).unwrap();
     own.pay_account(&a, 777, 2 * KAS).unwrap();
-    own.change_to_account(&a, 1, 0);
+    own.change_to_account(&a, 1, 0).unwrap();
     let mut host_own = host::request::RequestBuilder::new();
     host_own.spend_account(
         &ha,
@@ -275,7 +276,7 @@ fn the_wrappers_wrap() {
 
     // The coins gathered on its own change 560.
     let mut gathered = RequestBuilder::new();
-    gathered.spend_account(&a, 0, 0, &coin(1, 3 * KAS));
+    gathered.spend_account(&a, 0, 0, &coin(1, 3 * KAS)).unwrap();
     gathered.sweep_to_account(&a, 1, 560).unwrap();
     let mut host_gathered = host::request::RequestBuilder::new();
     host_gathered.spend_account(
@@ -299,9 +300,9 @@ fn the_wrappers_wrap() {
         (Some(90_000_001), Some(false))
     );
     let mut bb = RequestBuilder::new();
-    bb.spend_account(&a, 0, 0, &entered);
+    bb.spend_account(&a, 0, 0, &entered).unwrap();
     bb.pay(&a.address(0, 1).unwrap(), 2 * KAS).unwrap();
-    bb.change_to_account(&a, 1, 0);
+    bb.change_to_account(&a, 1, 0).unwrap();
     let mut hbb = host::request::RequestBuilder::new();
     hbb.spend_account(
         &ha,
@@ -431,6 +432,20 @@ fn the_node_wrappers_wrap() {
             .unwrap();
         assert_eq!(fees.priority().fee_rate(), 2);
         assert_eq!(fees.normal().len(), 2);
+        let page = node
+            .read_bytes(&vector(&format!("covenant_utxos.reply.{encoding}")))
+            .unwrap();
+        assert_eq!(page.utxos().unwrap().len(), 6);
+        let next = page.next_cursor().unwrap();
+        assert!(next.starts_with("{\"startCovenantId\""), "{next}");
+        assert_eq!(page.missing_index(), None);
+        let lacks = node
+            .read_bytes(&vector(&format!(
+                "covenant_utxos_no_index.error.{encoding}"
+            )))
+            .unwrap();
+        assert_eq!(lacks.missing_index().as_deref(), Some("covenant"));
+        assert!(lacks.utxos().is_none());
     }
     assert_eq!(
         Node::new("grpc").unwrap_err(),
@@ -491,7 +506,7 @@ fn a_card_goes_through_the_wrappers() {
         .unwrap()
     };
     let mut b = RequestBuilder::new();
-    b.lock_until(card.unlock_ms());
+    b.lock_until(card.unlock_ms()).unwrap();
     b.spend_card_as(&card, &entered(1, 500_000_000), &a, 0)
         .unwrap();
     b.spend_card(&card, &entered(2, 300_000_000)).unwrap();
@@ -509,7 +524,7 @@ fn a_card_goes_through_the_wrappers() {
         Fault("CardInSafeJson { coin: 0 }".to_string())
     );
     let mut wrong = RequestBuilder::new();
-    wrong.lock_until(card.unlock_ms());
+    wrong.lock_until(card.unlock_ms()).unwrap();
     wrong
         .spend_card_as(&card, &entered(1, 500_000_000), &a, 3)
         .unwrap();
@@ -524,5 +539,18 @@ fn a_card_goes_through_the_wrappers() {
             Fault("Date".to_string()),
             "{day}/02/2027 {hour}:{minute}"
         );
+    }
+}
+
+/// `Matrix.dark` gives light outside the code, past the 255 a `u8` holds too.
+/// What JavaScript passes for a number is checked by `check/check.mjs`.
+#[test]
+fn a_module_outside_the_code_is_light() {
+    let shown = codes(b"hello", "opaque", &Profile::esp32s3()).unwrap();
+    let m = shown.matrix(0).unwrap();
+    assert_eq!(m.dark(0, 0), Ok(true));
+    for far in [u32::from(m.size()), 255, 256, u32::MAX] {
+        assert_eq!(m.dark(far, 0), Ok(false), "column {far}");
+        assert_eq!(m.dark(0, far), Ok(false), "row {far}");
     }
 }

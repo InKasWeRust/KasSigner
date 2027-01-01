@@ -36,8 +36,9 @@ pub const fn printable(c: u8) -> bool {
 }
 
 /// Whether `bytes` are a message a unit's Sign Message takes: printable
-/// ASCII and line breaks, not empty. Nothing a screen cannot show, so what
-/// is shown is what is signed.
+/// ASCII and line breaks, not empty. The screen shows every character, but
+/// not the exact number of spaces, nor where or how a line breaks: `\n`,
+/// `\r\n` and a long word cut by the screen look alike.
 ///
 /// A line break is `\n` or `\r\n`; a carriage return anywhere else is
 /// refused. A unit also refuses a seed as a message, which only it can
@@ -51,8 +52,11 @@ pub fn is_text(bytes: &[u8]) -> bool {
 
 /// Whether `bytes` are a message a unit signs: [`is_text`], with no space
 /// ending a line or the text and no line break ending the text, which would
-/// be signed but show as nothing. Reading seed words off a text, or checking
-/// someone else's signature, keeps [`is_text`].
+/// be signed but show as nothing. What [`is_text`] says the screen does not
+/// tell apart is signed all the same: two texts that differ only in the
+/// number of spaces inside a line, or in how a line breaks, can look the
+/// same. Reading seed words off a text, or checking someone else's
+/// signature, keeps [`is_text`].
 pub fn is_signable(bytes: &[u8]) -> bool {
     is_text(bytes)
         && bytes.last() != Some(&b'\n')
@@ -148,8 +152,9 @@ pub fn read(bytes: &[u8]) -> Option<Parts> {
 mod tests {
     use super::{is_signable, is_text, read, write, OVERHEAD, SIGNATURE_HEX};
 
-    /// A text a unit signs shows all it holds: a space ending a line or the
-    /// text, or a line break ending it, is refused, though still [`is_text`].
+    /// A text a unit signs ends in nothing its screen shows as nothing: a
+    /// space ending a line or the text, or a line break ending it, is refused,
+    /// though still [`is_text`].
     #[test]
     fn a_signed_text_shows_all_it_holds() {
         for text in [

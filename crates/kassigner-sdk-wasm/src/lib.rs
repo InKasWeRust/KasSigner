@@ -33,6 +33,13 @@
 //! an `Error` whose message is the SDK's name for it, such as
 //! `Insufficient { have: 5, need: 7 }`. Apart from the JavaScript
 //! boundary this is plain Rust, so `cargo test` covers it on the host.
+//!
+//! Every number an app passes is checked ([`number`]), so any function that
+//! takes one can throw `BadNumber { argument: "index" }`, naming the argument:
+//! for a count or an index that is not a whole `Number` from 0 to 2^32 - 1,
+//! and for a `u64` that is not a `BigInt` from 0 to 2^64 - 1. A missing
+//! number is refused too, and so is one written as text. One function takes
+//! more: [`transport::Matrix::dark`], any whole number, light outside the code.
 
 #![deny(unsafe_code)]
 
@@ -42,6 +49,7 @@ pub mod card;
 pub mod coin;
 pub mod message;
 pub mod node;
+pub mod number;
 #[cfg(feature = "transactions")]
 pub mod reply;
 #[cfg(feature = "transactions")]

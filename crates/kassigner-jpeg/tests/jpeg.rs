@@ -61,6 +61,37 @@ fn a_grayscale_file_rewrites_to_itself() {
     identity(GRAY);
 }
 
+/// A grayscale file reads the same whatever sampling its header declares:
+/// one component's scan has a block an MCU.
+#[test]
+fn a_grayscale_file_may_declare_any_sampling() {
+    let sof = segment::segments(GRAY)
+        .find(|s| s.marker == 0xC0)
+        .expect("a baseline frame");
+    // The one component's sampling byte: marker, length, precision, height,
+    // width, count and id come first.
+    let at = sof.start + 11;
+    assert_eq!(GRAY[at], 0x11);
+    // 24 by 32: three blocks across, so 2 by 2 would not even divide them.
+    let mut narrow = GRAY.to_vec();
+    narrow[sof.start + 7..sof.start + 9].copy_from_slice(&24u16.to_be_bytes());
+    for file in [GRAY, &narrow] {
+        let mut plain = Tables::EMPTY;
+        let blocks = scan::parse(file, MAX_BLOCKS, &mut plain).unwrap().blocks();
+        for sampling in [0x21, 0x12, 0x22, 0x44] {
+            let mut file = file.to_vec();
+            file[at] = sampling;
+            let mut tables_f = Tables::EMPTY;
+            let f = scan::parse(&file, MAX_BLOCKS, &mut tables_f).unwrap();
+            assert_eq!(f.blocks(), blocks, "{sampling:#04x}");
+            assert_eq!(f.blocks_per_mcu, 1);
+        }
+    }
+    let mut file = GRAY.to_vec();
+    file[at] = 0x22;
+    identity(&file);
+}
+
 #[test]
 fn a_colour_file_with_restart_markers_rewrites_to_itself() {
     identity(COLOR_RST);
@@ -174,6 +205,165 @@ fn a_scan_cut_short_is_truncated() {
         scan::rewrite(cut, &f, &mut Keep, &mut out).err(),
         Some(Error::Truncated)
     );
+}
+
+/// A one-component photo of `across` by `down` blocks whose tables read
+/// zero bits as a block of 63 values of -1: 127 bits each. `scan` is its
+/// data, and `restart` the blocks between restart markers.
+fn made(across: u16, down: u16, restart: Option<u16>, scan: &[u8]) -> Vec<u8> {
+    let mut file = vec![0xFF, 0xD8];
+    let mut one_a_length = [0u8; 16];
+    one_a_length[0] = 1;
+    file.extend([0xFF, 0xC4, 0, 20, 0x00]);
+    file.extend(one_a_length);
+    file.push(0x00);
+    one_a_length[1] = 1;
+    file.extend([0xFF, 0xC4, 0, 21, 0x10]);
+    file.extend(one_a_length);
+    file.extend([0x01, 0x00]);
+    let [h, w] = [down * 8, across * 8].map(u16::to_be_bytes);
+    file.extend([0xFF, 0xC0, 0, 11, 8, h[0], h[1], w[0], w[1], 1, 1, 0x11, 0]);
+    if let Some(n) = restart {
+        let n = n.to_be_bytes();
+        file.extend([0xFF, 0xDD, 0, 4, n[0], n[1]]);
+    }
+    file.extend([0xFF, 0xDA, 0, 8, 1, 1, 0, 0, 63, 0]);
+    file.extend(scan);
+    file.extend([0xFF, 0xD9]);
+    file
+}
+
+/// **A scan that ends early is refused where it ends.** No block past the
+/// data reaches the visitor or the writer: a file of a few hundred
+/// kilobytes can declare a million blocks, minutes of work for a unit.
+/// With and without restart markers, read and rewritten.
+#[test]
+fn no_block_is_visited_past_the_end_of_the_scan() {
+    // 300 bytes hold 18 blocks of 127 bits; ten blocks of a restart interval
+    // each, padded to 16 bytes, are followed by the end.
+    let plain = made(40, 30, None, &[0; 300]);
+    let mut marked = Vec::new();
+    for i in 0..10u8 {
+        marked.extend([0; 16]);
+        marked.extend([0xFF, 0xD0 + i % 8]);
+    }
+    let marked = made(40, 18, Some(1), &marked);
+
+    for (what, file, whole) in [("plain", plain, 18), ("restarts", marked, 10)] {
+        let mut t = tables();
+        let frame = scan::parse(&file, MAX_BLOCKS, &mut t).unwrap();
+        assert!(frame.blocks() > whole, "{what}: more declared than held");
+        let mut count = Count::default();
+        assert_eq!(
+            scan::read(&file, &frame, &mut count),
+            Err(Error::Truncated),
+            "{what}"
+        );
+        assert_eq!(count.blocks, whole, "{what}: blocks read");
+
+        let mut count = Count::default();
+        let mut out = vec![0u8; file.len() + 4096];
+        assert_eq!(
+            scan::rewrite(&file, &frame, &mut count, &mut out),
+            Err(Error::Truncated),
+            "{what}"
+        );
+        assert_eq!(count.blocks, whole, "{what}: blocks rewritten");
+    }
+}
+
+/// [`made`]'s photo with one byte changed. Where its bytes are: the DC
+/// table's counts from 7 and its symbol at 23, the AC table's counts from
+/// 29 and its first symbol at 45, the frame's sample precision at 51, and
+/// the scan's Ss, Se and Ah/Al from 67.
+fn made_but(at: usize, byte: u8) -> Vec<u8> {
+    let mut file = made(4, 4, None, &[0; 300]);
+    file[at] = byte;
+    file
+}
+
+/// What reading `file`'s whole scan comes to.
+fn read_whole(file: &[u8]) -> Result<(), Error> {
+    let mut t = tables();
+    let frame = scan::parse(file, MAX_BLOCKS, &mut t)?;
+    scan::read(file, &frame, &mut Keep)
+}
+
+/// **Only 8-bit baseline in one scan is read**: other samples, a scan of
+/// part of the coefficients or of their bits, as a progressive file's, and
+/// one of some of the components are not baseline, though their frame may
+/// say so.
+#[test]
+fn a_frame_or_scan_that_is_not_baseline_is_refused() {
+    assert_eq!(read_whole(&made(4, 4, None, &[0; 300])), Ok(()));
+    for (what, at, byte) in [
+        ("12-bit samples", 51, 12),
+        ("Ss", 67, 1),
+        ("Se", 68, 62),
+        ("Ah and Al", 69, 1),
+    ] {
+        let read = read_whole(&made_but(at, byte));
+        assert_eq!(read, Err(Error::NotBaseline), "{what}");
+    }
+
+    // The colour photo's scan header, naming the first component alone.
+    let sos = segment::scan_start(COLOR_RST).unwrap();
+    let whole = usize::from(COLOR_RST[sos + 3]) + 2;
+    assert_eq!(COLOR_RST[sos + 4], 3, "three components");
+    let mut one = COLOR_RST[..sos].to_vec();
+    one.extend([0xFF, 0xDA, 0, 8, 1]);
+    one.extend(&COLOR_RST[sos + 5..sos + 7]);
+    one.extend([0, 63, 0]);
+    one.extend(&COLOR_RST[sos + whole..]);
+    assert_eq!(read_whole(&one), Err(Error::NotBaseline));
+}
+
+/// **A Huffman table whose codes do not fit their length, or that gives a
+/// value more bits than baseline has, is refused.** Eleven for a DC
+/// difference and ten for the rest are the most, and still read.
+#[test]
+fn a_table_outside_baseline_is_malformed() {
+    // Three codes of one bit; and, after one of one bit, three of two.
+    let mut three = made_but(29, 3);
+    three[30] = 0;
+    three[25..28].copy_from_slice(&[0xC4, 0, 22]);
+    three.insert(47, 0x02);
+    assert_eq!(read_whole(&three), Err(Error::Malformed));
+    let mut two = made_but(30, 3);
+    two[25..28].copy_from_slice(&[0xC4, 0, 23]);
+    two.splice(47..47, [0x02, 0x03]);
+    assert_eq!(read_whole(&two), Err(Error::Malformed));
+
+    // The DC symbol: a category. The first AC symbol: a run and a size.
+    for (at, byte, read) in [
+        (23, 11, Ok(())),
+        (23, 12, Err(Error::Malformed)),
+        (45, 0x0A, Ok(())),
+        (45, 0x0B, Err(Error::Malformed)),
+        (45, 0x0F, Err(Error::Malformed)),
+    ] {
+        let mut file = made(1, 1, None, &[0; 300]);
+        file[at] = byte;
+        assert_eq!(read_whole(&file), read, "symbol {byte:#04X} at {at}");
+    }
+}
+
+/// **A segment past what its length field can say is refused**, not written
+/// with its length cut to sixteen bits: 65,535 bytes after the marker.
+#[test]
+fn a_segment_too_long_for_its_length_is_refused() {
+    let mut out = vec![0u8; 70_000];
+    for (more, fits) in [(0, true), (1, false)] {
+        let mut w = exif::Writer::new(&mut out, true).unwrap();
+        w.put(&vec![0x4E; 65_537 - 18 + more]).unwrap();
+        let n = w.finish();
+        if fits {
+            assert_eq!(n, Ok(65_537));
+            assert_eq!(out[..4], [0xFF, 0xE1, 0xFF, 0xFF]);
+        } else {
+            assert_eq!(n, Err(Error::BufferTooSmall));
+        }
+    }
 }
 
 #[test]

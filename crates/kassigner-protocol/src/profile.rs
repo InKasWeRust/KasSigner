@@ -48,8 +48,9 @@ impl Profile {
         max_payload: 768,
         max_sigs_per_input: 5,
         max_frames: 64,
-        // What 64 frames of 256 bytes carry, frame 0 three short for the
-        // digest, as `Capacity::derive` works it out.
+        // 64 slots of 256 bytes, frame 0 three short for the digest, as
+        // `Capacity::derive` works it out: room, not what frames carry, as a
+        // fragment is at most 255 bytes.
         max_reassembled: 16_381,
     };
 
@@ -102,7 +103,9 @@ pub struct Capacity {
     /// Bytes one displayed frame carries at the densest legible setting;
     /// frame 0 carries three fewer, for the payload's digest
     /// ([`crate::frame`]). It bounds a reply, which is shown, not scanned.
-    /// Not in [`Profile`]: nothing a companion builds depends on it.
+    /// Not in [`Profile`]: a companion builds without it. It still limits how
+    /// many coins a bundle can spend, since a unit refuses one whose reply
+    /// would not fit its screen ([`crate::check`]).
     pub display_bytes_per_frame: usize,
 }
 

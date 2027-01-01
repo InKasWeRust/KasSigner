@@ -41,7 +41,10 @@
 //!
 //! Every rule here is read from where the unit reads it, `kassigner_kaspa`
 //! for Kaspa's and `kassigner_protocol` for ours, so an app and a unit
-//! cannot disagree about a format or a limit.
+//! cannot disagree about a format, or about a rule both check. The unit has
+//! limits of its own the SDK does not check: the pages of a review and the
+//! length of a bundle's reply ([`request`]), and a payload or too much
+//! storage mass in a wallet's bundle ([`bundle`]).
 //!
 //! `no_std`, no allocation: buffers are the caller's and bounds arrive as
 //! parameters. A browser passes vectors, a device static arrays.

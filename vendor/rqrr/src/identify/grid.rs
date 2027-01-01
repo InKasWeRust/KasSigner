@@ -235,6 +235,11 @@ where
     Some(ver * 4 + 17)
 }
 
+/// How many times the line from `p0` to `p1` crosses an edge.
+///
+/// KASSIGNER: an edge is between white and not white. Upstream compares the
+/// colours themselves: this fork may leave a large dark region in two of them
+/// (see `paint_limit` in `prepare.rs`), and the line between those is not one.
 fn timing_scan<S>(img: &PreparedImage<S>, p0: &Point, p1: &Point) -> usize
 where
     S: ImageBuffer,
@@ -242,13 +247,13 @@ where
     let mut count = 0;
     let mut previous = None;
     for p in geometry::BresenhamScan::new(p0, p1) {
-        let pixel = img.get_pixel_at_point(p);
+        let white = PixelColor::White == img.get_pixel_at_point(p);
         if let Some(previous) = previous {
-            if previous != pixel {
+            if previous != white {
                 count += 1;
             }
         }
-        previous = Some(pixel);
+        previous = Some(white);
     }
 
     count
@@ -322,6 +327,17 @@ fn module_length(p: (f32, f32), q: (f32, f32)) -> Option<f32> {
     Some(root)
 }
 
+/// `size_estimate`, at most the square of `diag`, a frame's width plus its
+/// height: a hundred times it, as the spiral takes it, then fits 32 bits.
+fn clamped_estimate(size_estimate: usize, diag: usize) -> usize {
+    size_estimate.min(diag.saturating_mul(diag))
+}
+
+/// Whether the spiral takes another round, of `step_size` pixels a side.
+fn spiral_goes_on(step_size: usize, size_estimate: usize, diag: usize) -> bool {
+    step_size * step_size < size_estimate * 100 && step_size <= diag
+}
+
 fn find_alignment_pattern<S>(
     img: &mut PreparedImage<S>,
     mut align_seed: Point,
@@ -351,15 +367,16 @@ where
     // it to a step of 12,616, a stall of seconds. The estimate is clamped to
     // the square of width plus height and the step to width plus height, both
     // over the diagonal; an alignment pattern lies inside the frame, so
-    // neither can reject a real one.
+    // neither can reject a real one. Both bounds are functions, to be tested
+    // without a `PreparedImage`.
     let diag = img.width().saturating_add(img.height());
-    let size_estimate = size_estimate.min(diag.saturating_mul(diag));
+    let size_estimate = clamped_estimate(size_estimate, diag);
     let (least, most) = module_band(c0, c2, &align_seed, size_estimate);
 
     let mut dir = 0;
     let mut step_size = 1;
 
-    while step_size * step_size < size_estimate * 100 && step_size <= diag {
+    while spiral_goes_on(step_size, size_estimate, diag) {
         const DX_MAP: [i32; 4] = [1, 0, -1, 0];
         const DY_MAP: [i32; 4] = [0, -1, 0, 1];
         for _pass in 0..step_size {
@@ -369,14 +386,14 @@ where
             // Alignment pattern should not be white
             if x < img.width() && y < img.height() && PixelColor::White != img.get_pixel_at(x, y) {
                 let region = img.get_region((x, y));
-                let count = match region {
-                    ColoredRegion::Unclaimed { pixel_count, .. } => pixel_count,
-                    _ => continue,
-                };
-
-                // Matches expected size of alignment pattern
-                if count >= least && count <= most {
-                    return Some(align_seed);
+                // KASSIGNER: a region already claimed is passed over. Upstream
+                // skips the move below as well, and stays on that pixel for
+                // the rest of the side.
+                if let ColoredRegion::Unclaimed { pixel_count, .. } = region {
+                    // Matches expected size of alignment pattern
+                    if pixel_count >= least && pixel_count <= most {
+                        return Some(align_seed);
+                    }
                 }
             }
 
@@ -438,6 +455,8 @@ where
         perspective.0[7] * 0.02f32,
     ];
 
+    // KASSIGNER: 2 rounds, where upstream takes 5: each scores the grid's
+    // fixed patterns 16 times over, and moves it half as far as the last.
     for _pass in 0..2 {
         for i in 0..16 {
             let j = i >> 1;
@@ -668,5 +687,56 @@ mod tests {
             alignment_size_estimate(&a, &c, &s),
             alignment_size_estimate(&c, &a, &s)
         );
+    }
+
+    #[test]
+    fn the_alignment_search_stays_near_the_frame() {
+        // The largest frame's width plus its height, and the units'.
+        for diag in [2048, 480] {
+            let estimate = clamped_estimate(usize::MAX, diag);
+            assert!(u32::try_from(estimate * 100).is_ok(), "{estimate}");
+            assert!(spiral_goes_on(diag, estimate, diag));
+            assert!(!spiral_goes_on(diag + 1, estimate, diag));
+        }
+        // A real pattern, 9 pixels a module: upstream's reach, ten modules.
+        assert_eq!(clamped_estimate(81, 480), 81);
+        assert!(spiral_goes_on(89, 81, 480));
+        assert!(!spiral_goes_on(90, 81, 480));
+    }
+
+    /// Corners that cannot be mapped, all in one place or in a line, are not
+    /// a code: `None`, where upstream panics.
+    #[test]
+    fn a_finder_pattern_with_no_shape_is_refused() {
+        for corners in [[p(5, 5); 4], [p(0, 0), p(3, 0), p(6, 0), p(9, 0)]] {
+            let mut cap = CapStone {
+                corners,
+                center: p(5, 5),
+                c: geometry::Perspective([0.0; 8]),
+            };
+            assert_eq!(rotate_capstone(&mut cap, &p(20, 0), &p(-20, 20)), None);
+        }
+    }
+
+    /// The search for the alignment pattern starts on a pixel a finder
+    /// pattern has claimed, with the pattern's centre 6 pixels away: it goes
+    /// past the first and finds the second.
+    #[test]
+    fn the_alignment_search_goes_past_a_claimed_region() {
+        let square = |x: usize, y: usize, left: usize| {
+            (left..left + 3).contains(&x) && (30..33).contains(&y)
+        };
+        let mut img =
+            PreparedImage::prepare_from_bitmap(60, 60, |x, y| square(x, y, 24) || square(x, y, 30));
+        let _ = img.repaint_and_apply((25, 31), PixelColor::CapStone, |_| ());
+        // Two finder patterns of 3 pixels a module, square to the picture.
+        let corners = [p(0, 0), p(21, 0), p(21, 21), p(0, 21)];
+        let cap = CapStone {
+            corners,
+            center: p(10, 10),
+            c: geometry::Perspective::create(&corners, 7.0, 7.0).unwrap(),
+        };
+        let found = find_alignment_pattern(&mut img, p(25, 31), &cap, &cap).unwrap();
+        assert!(square(found.x as usize, found.y as usize, 30), "{found:?}");
     }
 }

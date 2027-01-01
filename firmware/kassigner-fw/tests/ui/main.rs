@@ -36,17 +36,19 @@ use kassigner_fw::ui::seeds::{self, Seed};
 use kassigner_fw::ui::words as word_ui;
 use kassigner_fw::ui::{
     backup, camera, camtune, dialog, keyboard, loading, refusal, review, sd_card, settings,
+    touch_filter,
 };
 use kassigner_hal::display::{Backlight, Display, Error, Rect, Size};
 use kassigner_hal::provisioning::{Holes, Verdict};
 use kassigner_hal::tune::Knob;
 
 // The tests, by what they hold: texts that must fit, drawing, touch targets
-// kept apart, the review pages, and the other screens. What they share is
-// here: the panel, the samples, every screen, and the zone checks.
+// kept apart, the review pages, the other screens, and what a page says. What
+// they share is here: the panel, the samples, every screen, and the zone checks.
 mod drawing;
 mod fits;
 mod other_screens;
+mod pages;
 mod reviews;
 mod targets;
 
@@ -154,7 +156,7 @@ fn unbacked_seeds() -> [Seed; 5] {
 
 /// What the ERROR screen can say: each refusal's words, and the review's
 /// and the reply's with each reason.
-const REFUSALS: [(&str, refusal::Words); 79] = [
+const REFUSALS: [(&str, refusal::Words); 81] = [
     (
         "refused_card_early",
         (refusal::CARD_LOCKED, refusal::CARD_EARLY),
@@ -356,9 +358,11 @@ const REFUSALS: [(&str, refusal::Words); 79] = [
     ("refused_no_entropy", refusal::NO_ENTROPY),
     ("refused_declined", refusal::DECLINED),
     ("refused_no_camera", refusal::NO_CAMERA),
+    ("refused_too_many_frames", refusal::TOO_MANY_FRAMES),
     ("refused_not_saved", refusal::NOT_SAVED),
     ("refused_not_derived", refusal::NOT_DERIVED),
     ("refused_too_long", refusal::TOO_LONG),
+    ("refused_two_spaces", refusal::TWO_SPACES),
     ("refused_message_not_signed", refusal::MESSAGE_NOT_SIGNED),
 ];
 const CAPACITY: usize = seeds::SAMPLE_CAPACITY;
@@ -462,12 +466,20 @@ fn screens(size: Size) -> Vec<(&'static str, Painter)> {
             verified(scale, kit, true, Verdict::Provisioned, None),
         ),
         (
+            "verification_keys",
+            verified(scale, kit, true, Verdict::Keys(2), None),
+        ),
+        (
             "verification_holes",
             verified(scale, kit, true, Verdict::Holes(DOWNLOAD_OPEN), None),
         ),
         (
             "verification_holes_all",
             verified(scale, kit, true, Verdict::Holes(ALL_OPEN), None),
+        ),
+        (
+            "verification_misread",
+            verified(scale, kit, true, Verdict::Misread, None),
         ),
         (
             "verification_unread",
@@ -545,12 +557,14 @@ fn screens(size: Size) -> Vec<(&'static str, Painter)> {
         outputs: 2,
         group: None,
         unchecked: false,
+        held: false,
     };
     const GROUP: review::Counted = review::Counted {
         inputs: 2,
         outputs: 2,
         group: Some((2, 3)),
         unchecked: false,
+        held: false,
     };
     // No group held: the warning, with the M of N the inputs share.
     const UNCHECKED: review::Counted = review::Counted {
@@ -564,6 +578,7 @@ fn screens(size: Size) -> Vec<(&'static str, Painter)> {
         outputs: 2,
         group: None,
         unchecked: true,
+        held: false,
     };
     // The most a request is let through with, and the largest group.
     const WIDEST: review::Counted = review::Counted {
@@ -574,6 +589,7 @@ fn screens(size: Size) -> Vec<(&'static str, Painter)> {
             kassigner_fw::limits::MAX_MULTISIG_KEYS,
         )),
         unchecked: false,
+        held: false,
     };
     let totals = review::Totals {
         out: 499_000_000,
@@ -666,6 +682,7 @@ fn screens(size: Size) -> Vec<(&'static str, Painter)> {
                 outputs: 2,
                 group: None,
                 unchecked: false,
+                held: false,
             },
             0,
         ),
@@ -678,6 +695,7 @@ fn screens(size: Size) -> Vec<(&'static str, Painter)> {
                 outputs: 2,
                 group: Some((2, 3)),
                 unchecked: false,
+                held: false,
             },
             0,
         ),
@@ -690,6 +708,7 @@ fn screens(size: Size) -> Vec<(&'static str, Painter)> {
                 outputs: 2,
                 group: Some((2, 3)),
                 unchecked: true,
+                held: false,
             },
             0,
         ),
@@ -702,6 +721,7 @@ fn screens(size: Size) -> Vec<(&'static str, Painter)> {
                 outputs: 2,
                 group: None,
                 unchecked: true,
+                held: false,
             },
             0,
         ),
@@ -1071,6 +1091,17 @@ fn screens(size: Size) -> Vec<(&'static str, Painter)> {
         Box::new(move |b: &mut Band<'_>| settings::level(b, scale, kit, settings::AUDIO, 18, None)),
     ));
     out.push((
+        "touch_filter_on",
+        Box::new(move |b: &mut Band<'_>| touch_filter::draw(b, scale, kit, true, None)),
+    ));
+    out.push((
+        "touch_filter_off",
+        Box::new(move |b: &mut Band<'_>| {
+            let lit = Some(touch_filter::Target::Switch);
+            touch_filter::draw(b, scale, kit, false, lit)
+        }),
+    ));
+    out.push((
         "camtune_m5",
         Box::new(move |b: &mut Band<'_>| {
             let t = camtune::Tuning {
@@ -1172,6 +1203,12 @@ fn screens(size: Size) -> Vec<(&'static str, Painter)> {
                 ..SAID
             };
             sd_card::done(b, scale, kit, (Job::NextName, Outcome::Absent), said)
+        }),
+    ));
+    out.push((
+        "sd_not_erased",
+        Box::new(move |b: &mut Band<'_>| {
+            sd_card::done(b, scale, kit, (Job::Delete, Outcome::NotErased), SAID)
         }),
     ));
     out.push((
@@ -1452,7 +1489,13 @@ fn screens(size: Size) -> Vec<(&'static str, Painter)> {
     out.push((
         "kpub_exported",
         Box::new(move |b: &mut Band<'_>| {
-            dialog::draw(b, scale, kit, &dialog::kpub_exported(), None)
+            dialog::draw(b, scale, kit, &dialog::kpub_exported(true), None)
+        }),
+    ));
+    out.push((
+        "kpub_exported_cosigner",
+        Box::new(move |b: &mut Band<'_>| {
+            dialog::draw(b, scale, kit, &dialog::kpub_exported(false), None)
         }),
     ));
     out.push((
@@ -1524,6 +1567,38 @@ fn screens(size: Size) -> Vec<(&'static str, Painter)> {
             }),
         ));
     }
+    for (name, photo) in [("reopen", false), ("reopen_photo", true)] {
+        out.push((
+            name,
+            Box::new(move |b: &mut Band<'_>| {
+                dialog::draw(b, scale, kit, &dialog::reopen(photo), None)
+            }),
+        ));
+    }
+    for (name, password, text) in [
+        ("use_passphrase", false, "kaspa"),
+        (
+            "use_password",
+            true,
+            "Correct-Horse-9 and a Battery of Staples ",
+        ),
+    ] {
+        out.push((
+            name,
+            Box::new(move |b: &mut Band<'_>| {
+                let mut count = [0u8; dialog::COUNT];
+                let d = dialog::use_typed(kit, scale, password, text, &mut count);
+                dialog::draw(b, scale, kit, &d, None)
+            }),
+        ));
+    }
+    out.push((
+        "reopen_failed",
+        Box::new(move |b: &mut Band<'_>| {
+            let why = "Wrong password or damaged file";
+            dialog::draw(b, scale, kit, &dialog::reopen_failed(why), None)
+        }),
+    ));
     for (name, lit) in [
         ("word_check", None),
         ("word_check_lit", Some(word_ui::CheckTarget::Choice(2))),
@@ -1953,7 +2028,7 @@ fn screens(size: Size) -> Vec<(&'static str, Painter)> {
     out.push((
         "stego_preview",
         Box::new(move |b: &mut Band<'_>| {
-            let d = kassigner_fw::ui::stego::preview("Rocky at the beach, summer 2024");
+            let d = kassigner_fw::ui::stego::preview(kit, scale, "Rocky at the beach, summer 2024");
             dialog::draw(b, scale, kit, &d, None)
         }),
     ));
@@ -1985,6 +2060,8 @@ fn screens(size: Size) -> Vec<(&'static str, Painter)> {
         "stego_confirm",
         Box::new(move |b: &mut Band<'_>| {
             let d = kassigner_fw::ui::stego::confirm(
+                kit,
+                scale,
                 "ROCKY.JPG",
                 kassigner_protocol::stego::Carrier::Both,
                 "Rocky at the beach, summer 2024",
@@ -1997,6 +2074,8 @@ fn screens(size: Size) -> Vec<(&'static str, Painter)> {
         "stego_preview_long",
         Box::new(move |b: &mut Band<'_>| {
             let d = kassigner_fw::ui::stego::preview(
+                kit,
+                scale,
                 "Me at the age of twenty with my family on the hill by the lake",
             );
             dialog::draw(b, scale, kit, &d, None)
@@ -2027,7 +2106,7 @@ fn screens(size: Size) -> Vec<(&'static str, Painter)> {
     out.push((
         "stego_hint_shown",
         Box::new(move |b: &mut Band<'_>| {
-            let d = kassigner_fw::ui::stego::hint_shown("Name of my loved one?");
+            let d = kassigner_fw::ui::stego::hint_shown(kit, scale, "Name of my loved one?");
             dialog::draw(b, scale, kit, &d, None)
         }),
     ));

@@ -359,6 +359,8 @@ fn a_node_answer_any_bytes() {
             &vector(&format!("v110/node/kaspad/{name}.reply.borsh")),
         ));
     }
+    seeds.push(picked(0, &vector("v110/node/covenant_utxos.reply.json")));
+    seeds.push(picked(1, &vector("v110/node/covenant_utxos.reply.borsh")));
     seeds.push(picked(
         0,
         &vector("v110/node/kaspad/single.submit.error.json"),

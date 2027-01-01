@@ -21,7 +21,7 @@ use kassigner_fat32::block::{BlockDevice, Error, Memory, BLOCK_SIZE};
 use kassigner_fat32::fat32::{
     create_file, csd_plausible, derive_geometry, do_format_fat32, find_file_in_root, lfn_checksum,
     list_root_dir, list_root_dir_lfn, mount_fat32, read_fat_entry, read_file,
-    write_dir_entry_with_long_name, DirEntry, Fat32Error, Fat32Info, MAX_LONG_NAME,
+    write_dir_entry_with_long_name, DirEntry, Erased, Fat32Error, Fat32Info, MAX_LONG_NAME,
 };
 
 /// A card in memory: the crate's own, which the firmware's card tests use
@@ -519,7 +519,11 @@ fn a_chain_fills_a_hole_steps_over_a_file_and_crosses_a_fat_sector() {
 
     create_file(&mut card, &info, b"HOLE    BIN", &fill(100 * cb, 1)).expect("hole");
     create_file(&mut card, &info, b"KEEP    BIN", &fill(2 * cb, 2)).expect("keep");
-    delete_file(&mut card, &info, b"HOLE    BIN").expect("delete");
+    assert_eq!(
+        delete_file(&mut card, &info, b"HOLE    BIN"),
+        Ok(Erased::All),
+        "delete"
+    );
     let before = free_count(&mut card);
 
     // 140 clusters: the 100 of the hole, over KEEP's 2, then 40 more, the
@@ -638,8 +642,16 @@ fn a_long_name_in_a_hole_keeps_the_file_after_it() {
     ] {
         create_file(&mut card, &info, name, b"x").expect("create");
     }
-    delete_file(&mut card, &info, b"B       BIN").expect("delete");
-    delete_file(&mut card, &info, b"C       BIN").expect("delete");
+    assert_eq!(
+        delete_file(&mut card, &info, b"B       BIN"),
+        Ok(Erased::All),
+        "delete"
+    );
+    assert_eq!(
+        delete_file(&mut card, &info, b"C       BIN"),
+        Ok(Erased::All),
+        "delete"
+    );
 
     // Twelve characters, one long-name entry and the short one: the hole.
     let entry = DirEntry {
@@ -769,7 +781,11 @@ fn deleting_a_file_deletes_its_long_name() {
     };
     let long: Vec<u16> = "signed-transaction-2026.kas".encode_utf16().collect();
     write_dir_entry_with_long_name(&mut card, &info, &entry, &long).expect("write");
-    delete_file(&mut card, &info, &entry.name).expect("delete");
+    assert_eq!(
+        delete_file(&mut card, &info, &entry.name),
+        Ok(Erased::All),
+        "delete"
+    );
 
     let mut root = [0u8; BLOCK_SIZE];
     card.read(info.cluster_to_sector(info.root_cluster), &mut root)
@@ -898,7 +914,11 @@ fn a_cluster_past_the_volume_is_never_followed() {
             .collect()
     };
     let before = snapshot(&mut card);
-    delete_file(&mut card, &info, b"BROKEN  KAS").expect("delete");
+    assert_eq!(
+        delete_file(&mut card, &info, b"BROKEN  KAS"),
+        Ok(Erased::NotAll),
+        "delete"
+    );
     let after = snapshot(&mut card);
     for i in 0..blocks {
         if i as u32 != dir_sector {
@@ -1244,7 +1264,11 @@ fn a_delete_frees_its_own_clusters_and_not_the_file_its_chain_runs_into() {
             overwrite_file(&mut card, &info, b"A       KAS", &[0x5A; 100]).expect("overwrite");
             "an overwrite"
         } else {
-            delete_file(&mut card, &info, b"A       KAS").expect("delete");
+            assert_eq!(
+                delete_file(&mut card, &info, b"A       KAS"),
+                Ok(Erased::All),
+                "delete"
+            );
             "a delete"
         };
 
@@ -1328,7 +1352,11 @@ fn a_freed_cluster_holds_zeros() {
             overwrite_file(&mut card, &info, b"GONE    KAS", &fresh).expect("overwrite");
             "an overwrite"
         } else {
-            delete_file(&mut card, &info, b"GONE    KAS").expect("delete");
+            assert_eq!(
+                delete_file(&mut card, &info, b"GONE    KAS"),
+                Ok(Erased::All),
+                "delete"
+            );
             "a delete"
         };
 
@@ -1391,7 +1419,11 @@ fn a_cluster_kept_from_a_delete_keeps_its_bytes() {
     // the table is now B's.
     write_fat_entry(&mut card, &info, a_chain[0], b_chain[0]).expect("damage");
 
-    delete_file(&mut card, &info, b"A       KAS").expect("delete");
+    assert_eq!(
+        delete_file(&mut card, &info, b"A       KAS"),
+        Ok(Erased::NotAll),
+        "delete"
+    );
 
     assert_eq!(raw_clusters(&mut card, &info, &b_chain), owned);
     assert!(raw_clusters(&mut card, &info, &a_chain[..1])
@@ -1421,7 +1453,11 @@ fn a_large_file_is_freed_whole() {
             overwrite_file(&mut card, &info, b"BIG     JPG", &[0xB5; 100]).expect("overwrite");
             1
         } else {
-            delete_file(&mut card, &info, b"BIG     JPG").expect("delete");
+            assert_eq!(
+                delete_file(&mut card, &info, b"BIG     JPG"),
+                Ok(Erased::All),
+                "delete"
+            );
             0
         };
         for &c in &chain {
@@ -1453,7 +1489,11 @@ fn a_large_chain_run_into_another_file_frees_only_its_own() {
     write_fat_entry(&mut card, &info, a_chain[149], b_chain[1]).expect("damage");
 
     let before = free_count(&mut card);
-    delete_file(&mut card, &info, b"A       JPG").expect("delete");
+    assert_eq!(
+        delete_file(&mut card, &info, b"A       JPG"),
+        Ok(Erased::NotAll),
+        "delete"
+    );
     for &c in &a_chain[..150] {
         assert_eq!(read_fat_entry(&mut card, &info, c), Ok(0), "A's {c} free");
     }
@@ -1468,6 +1508,144 @@ fn a_large_chain_run_into_another_file_frees_only_its_own() {
     let mut back = vec![0u8; victim.len()];
     assert_eq!(read_file(&mut card, &info, &b, &mut back), Ok(victim.len()));
     assert!(back == victim, "B reads back whole");
+}
+
+/// Set both copies of `cluster`'s word, or the first FAT's alone, as damage
+/// could: whatever the cluster is.
+fn set_word(card: &mut RamCard, info: &Fat32Info, cluster: u32, word: u32, both: bool) {
+    let (sector, offset) = info.fat_sector_for_cluster(cluster);
+    for copy in 0..if both { 2 } else { 1 } {
+        let mut buf = [0u8; BLOCK_SIZE];
+        let at = sector + copy * info.fat_size_32;
+        card.read(at, &mut buf).expect("read");
+        buf[offset..offset + 4].copy_from_slice(&word.to_le_bytes());
+        card.write(at, &buf).expect("write");
+    }
+}
+
+/// Every sector of a card, to compare a card with itself later.
+fn sectors(card: &mut RamCard) -> Vec<[u8; BLOCK_SIZE]> {
+    (0..card.blocks())
+        .map(|s| {
+            let mut buf = [0u8; BLOCK_SIZE];
+            card.read(s, &mut buf).expect("read");
+            buf
+        })
+        .collect()
+}
+
+/// **Nothing is written on a card whose FAT calls the root free.** The
+/// allocator would give the root's own cluster to a file, whose data would
+/// go over every entry. Its first cluster, and every later one a write's
+/// walk reaches, in the first FAT: a new file, one written over, a delete, a
+/// root to grow and a long name are all refused with not a sector changed.
+/// The card still lists and reads, to rescue what is on it.
+#[test]
+fn a_root_the_fat_calls_free_is_never_written_to() {
+    use kassigner_fat32::fat32::{delete_file, overwrite_file};
+
+    // Files in the root, and which of its clusters reads as free: 16 entries
+    // a cluster. At 15 a new entry takes the last slot of the first cluster
+    // and moves the end into the second; at 16 the root has to grow.
+    for (files, freed) in [(3, 0), (15, 1), (16, 0), (20, 0), (20, 1), (40, 2)] {
+        let (mut card, info) = fresh();
+        assert_eq!(info.sectors_per_cluster, 1, "512-byte clusters");
+        let name = |i: usize| {
+            let mut name = *b"FILE00  KAS";
+            name[4] = b'0' + (i / 10) as u8;
+            name[5] = b'0' + (i % 10) as u8;
+            name
+        };
+        for i in 0..files {
+            create_file(&mut card, &info, &name(i), &[i as u8; 700]).expect("file");
+        }
+        if files == 15 {
+            // A second cluster past the end, as a deleted file's entries leave.
+            create_file(&mut card, &info, &name(50), b"x").expect("file");
+            create_file(&mut card, &info, &name(51), b"x").expect("file");
+            let sector = info.cluster_to_sector(info.root_cluster);
+            let mut dir = [0u8; BLOCK_SIZE];
+            card.read(sector, &mut dir).expect("dir");
+            dir[15 * 32] = 0;
+            card.write(sector, &dir).expect("the end, at the last slot");
+        }
+        let mut root = vec![info.root_cluster];
+        while let Ok(next @ 2..=0x0FFF_FFEF) =
+            read_fat_entry(&mut card, &info, *root.last().unwrap())
+        {
+            root.push(next);
+        }
+        let what = format!(
+            "{files} files, the root's cluster {freed} of {}",
+            root.len()
+        );
+        assert!(freed < root.len(), "{what}");
+        set_word(&mut card, &info, root[freed], 0, false);
+        set_hint(&mut card, &info, 0xFFFF_FFFF);
+        let before = sectors(&mut card);
+
+        // A new entry's walk stops at a cluster cut before the last one; a
+        // file written over or deleted has the whole root walked first.
+        let damaged = Err(Fat32Error::Format("Damaged card, not written"));
+        let whole = freed + 1 == root.len() && files != 16;
+        let expected = if whole {
+            damaged
+        } else {
+            Err(Fat32Error::Format("Bad FAT chain"))
+        };
+        assert_eq!(
+            create_file(&mut card, &info, b"NEW     KAS", &[1; 300]).map(|_| ()),
+            expected,
+            "{what}: a new file"
+        );
+        assert_eq!(
+            overwrite_file(&mut card, &info, b"NEW     KAS", &[1; 300]),
+            expected,
+            "{what}: a new file, saved"
+        );
+        // A file in the root's first cluster, whichever is the damaged one:
+        // a save must not take that one for the new contents, and a delete
+        // must not find it out once the entry is gone.
+        assert_eq!(
+            overwrite_file(&mut card, &info, &name(0), &[1; 300]),
+            damaged,
+            "{what}: one written over"
+        );
+        assert_eq!(
+            delete_file(&mut card, &info, &name(0)).map(|_| ()),
+            damaged,
+            "{what}: a delete"
+        );
+        let entry = DirEntry {
+            name: *b"LONG    KAS",
+            attr: 0x20,
+            cluster_hi: 0,
+            cluster_lo: 0,
+            file_size: 0,
+        };
+        let long: Vec<u16> = "a long name.kas".encode_utf16().collect();
+        assert_eq!(
+            write_dir_entry_with_long_name(&mut card, &info, &entry, &long),
+            expected,
+            "{what}: a long name"
+        );
+        assert!(
+            sectors(&mut card) == before,
+            "{what}: something was written"
+        );
+
+        if whole {
+            let listed = root_names(&mut card, &info);
+            assert_eq!(listed.len(), files, "{what}: listed");
+            for i in 0..files {
+                assert_eq!(
+                    contents(&mut card, &info, &name(i)),
+                    Some(vec![i as u8; 700]),
+                    "{what}: read"
+                );
+            }
+        }
+    }
 }
 
 /// A delete frees at most 4,096 clusters, 64 rounds: 2 MB at 512 bytes a
@@ -1493,7 +1671,11 @@ fn a_delete_frees_no_more_than_its_bound() {
     .expect("huge");
     let chain = chain_of(&mut card, &info, &huge);
     let before = free_count(&mut card);
-    delete_file(&mut card, &info, b"HUGE    BIN").expect("delete");
+    assert_eq!(
+        delete_file(&mut card, &info, b"HUGE    BIN"),
+        Ok(Erased::NotAll),
+        "delete"
+    );
     assert_eq!(free_count(&mut card), before + 4096);
     assert_eq!(read_fat_entry(&mut card, &info, chain[4095]), Ok(0));
     assert_ne!(read_fat_entry(&mut card, &info, chain[4096]), Ok(0));
@@ -1522,7 +1704,11 @@ fn deleting_an_empty_file_frees_no_cluster() {
     card.write(sector, &dir).expect("patch");
 
     let before = free_count(&mut card);
-    delete_file(&mut card, &info, b"EMPTY   KAS").expect("delete");
+    assert_eq!(
+        delete_file(&mut card, &info, b"EMPTY   KAS"),
+        Ok(Erased::All),
+        "delete"
+    );
     assert_eq!(free_count(&mut card), before);
     let mut back = vec![0u8; victim.len()];
     assert_eq!(read_file(&mut card, &info, &b, &mut back), Ok(victim.len()));
@@ -1547,7 +1733,7 @@ fn drop_file(card: &mut RamCard, info: &Fat32Info, name: &[u8; 11], overwrite: b
     if overwrite {
         overwrite_file(card, info, name, b"KasSigner SD test").expect("overwrite");
     }
-    delete_file(card, info, name).expect("delete");
+    let _ = delete_file(card, info, name).expect("delete");
 }
 
 /// An entry naming the root directory frees none of it, or the next save
@@ -1853,19 +2039,80 @@ fn a_volume_is_marked_while_a_write_runs() {
 
     overwrite_file(&mut whole, &info, b"SD0001  KAS", &data[..100]).expect("overwrite");
     assert_eq!(clean_marks(&mut whole, &info), [true, true]);
-    delete_file(&mut whole, &info, b"SD0001  KAS").expect("delete");
+    assert_eq!(
+        delete_file(&mut whole, &info, b"SD0001  KAS"),
+        Ok(Erased::All),
+        "delete"
+    );
     assert_eq!(clean_marks(&mut whole, &info), [true, true]);
 
-    // More than the card holds: refused, the mark left up.
+    // More than the card holds: refused before anything is written, so there
+    // is nothing to check and no mark.
     let big = vec![0u8; 128 * 1024 * BLOCK_SIZE];
+    let writes = whole.writes;
     assert!(create_file(&mut whole, &info, b"BIG     KAS", &big).is_err());
+    assert_eq!(whole.writes, writes, "a write for a save refused");
+    assert_eq!(clean_marks(&mut whole, &info), [true, true]);
+
+    // One cut short leaves it up.
+    whole.left = 5;
+    assert!(create_file(&mut whole, &info, b"CUT     KAS", &data).is_err());
+    whole.left = usize::MAX;
     assert_eq!(clean_marks(&mut whole, &info), [false, false]);
+    // Only a check takes it down: a write that goes well says nothing of the
+    // one that did not.
     create_file(&mut whole, &info, b"SD0002  KAS", b"x").expect("save");
+    overwrite_file(&mut whole, &info, b"SD0002  KAS", b"y").expect("overwrite");
     assert_eq!(
-        clean_marks(&mut whole, &info),
-        [true, true],
-        "and taken down by the next"
+        delete_file(&mut whole, &info, b"SD0002  KAS"),
+        Ok(Erased::All)
     );
+    assert_eq!(clean_marks(&mut whole, &info), [false, false]);
+}
+
+/// **A mark that was up stays up.** Put there by a computer or by a save cut
+/// short, in either FAT, it asks for the card to be checked, and no write
+/// here has checked it. A computer that has, and took it down, finds it down
+/// after the next write.
+#[test]
+fn a_mark_that_was_up_is_left_up() {
+    use kassigner_fat32::fat32::{delete_file, overwrite_file};
+
+    type Write = fn(&mut RamCard, &Fat32Info);
+    let writes: [(&str, Write); 3] = [
+        ("a new file", |card, info| {
+            create_file(card, info, b"NEW     KAS", b"new").expect("create");
+        }),
+        ("one written over", |card, info| {
+            overwrite_file(card, info, b"OLD     KAS", b"new").expect("overwrite");
+        }),
+        ("a delete", |card, info| {
+            let done = delete_file(card, info, b"OLD     KAS");
+            assert_eq!(done, Ok(Erased::All));
+        }),
+    ];
+    for (what, write) in writes {
+        for marked in [[true, false], [false, true], [true, true], [false, false]] {
+            let (mut card, info) = fresh();
+            create_file(&mut card, &info, b"OLD     KAS", b"old").expect("old");
+            for (copy, up) in (0..2).zip(marked) {
+                let at = info.fat_start_sector + copy * info.fat_size_32;
+                let mut fat = [0u8; BLOCK_SIZE];
+                card.read(at, &mut fat).expect("fat");
+                if up {
+                    fat[7] &= !0x08;
+                }
+                card.write(at, &fat).expect("mark");
+            }
+            write(&mut card, &info);
+            let clean = marked == [false, false];
+            assert_eq!(
+                clean_marks(&mut card, &info),
+                [clean, clean],
+                "{what}, marked {marked:?} before"
+            );
+        }
+    }
 }
 
 /// Put a raw 32-byte entry in the root's first sector, at `slot`.
@@ -2294,7 +2541,11 @@ fn a_looping_chain_is_walked_round_once_while_a_delete_protects_the_rest() {
     point(&mut card, &info, b"LOOP    BIN", first, 16 << 20);
 
     let mut card = Counted::new(card);
-    delete_file(&mut card, &info, b"GONE    KAS").expect("delete");
+    assert_eq!(
+        delete_file(&mut card, &info, b"GONE    KAS"),
+        Ok(Erased::All),
+        "delete"
+    );
     assert!(
         card.read_count(None) < 1_000,
         "{} reads for the delete",
@@ -2330,63 +2581,311 @@ fn hopping_chain(card: &mut RamCard, info: &Fat32Info, first: u32, far: u32, lin
     write_fat_entry(card, info, at(links - 1), 0x0FFF_FFFF).expect("end");
 }
 
-/// A delete stops at its FAT read limit and frees nothing. A chain that
-/// jumps to another FAT sector at every link costs a read a link when a
-/// delete checks that no other entry names what it frees. Here a folder's
-/// chain and a file's, 6,000 links each: the delete reads at most
-/// [`KEEP_FAT_READS`](kassigner_fat32::fat32::KEEP_FAT_READS) FAT sectors for
-/// them, still deletes, and frees none of the deleted file's clusters, their
-/// owners not looked for to the end; both chains are as they were.
+/// **A delete reads no more than its limit, and says when it stopped there.**
+/// A chain can cost a read a link, and a delete checks that no other entry
+/// names what it frees. Here a folder's chain and a file's, 50,000 links
+/// together: the delete reads at most
+/// [`DELETE_READS`](kassigner_fat32::fat32::DELETE_READS) sectors for them,
+/// still deletes, and frees and zeroes none of the deleted file's clusters,
+/// their owners not looked for to the end; both chains are as they were. A
+/// file written over is replaced whole, its old bytes left the same way.
 #[test]
-fn a_delete_stops_at_its_fat_read_limit_and_frees_nothing() {
-    use kassigner_fat32::fat32::{delete_file, KEEP_FAT_READS};
+fn a_delete_stops_at_its_read_limit_and_frees_nothing() {
+    use kassigner_fat32::fat32::{delete_file, overwrite_file, DELETE_READS};
+
+    for overwrite in [false, true] {
+        let (mut card, info) = fresh();
+        assert_eq!(info.sectors_per_cluster, 1, "512-byte clusters");
+        let gone = create_file(&mut card, &info, b"GONE    KAS", b"to be deleted").expect("gone");
+        create_file(&mut card, &info, b"LONG    BIN", b"x").expect("long");
+        put_entry(&mut card, &info, 2, b"FOLDER     ", 0x10);
+        hopping_chain(&mut card, &info, 10_000, 70_000, 20_000);
+        hopping_chain(&mut card, &info, 30_000, 90_000, 30_000);
+        let sector = info.cluster_to_sector(info.root_cluster);
+        let mut dir = [0u8; BLOCK_SIZE];
+        card.read(sector, &mut dir).expect("dir");
+        dir[2 * 32 + 26..2 * 32 + 28].copy_from_slice(&10_000u16.to_le_bytes());
+        card.write(sector, &dir).expect("folder's cluster");
+        point(&mut card, &info, b"LONG    BIN", 30_000, 30_000 * 512);
+
+        let mut card = Counted::new(card);
+        if overwrite {
+            overwrite_file(&mut card, &info, b"GONE    KAS", b"a new one").expect("overwrite");
+        } else {
+            assert_eq!(
+                delete_file(&mut card, &info, b"GONE    KAS"),
+                Ok(Erased::NotAll)
+            );
+        }
+        // Besides: the entry found and marked, the new file written and read
+        // back, the marks on the volume.
+        let reads = card.read_count(None);
+        assert!(reads <= DELETE_READS as usize + 40, "{reads} reads");
+        assert!(reads >= DELETE_READS as usize, "{reads}: the limit reached");
+        let mut card = card.card;
+        let now = contents(&mut card, &info, b"GONE    KAS");
+        assert_eq!(now.as_deref(), overwrite.then_some(&b"a new one"[..]));
+        assert_ne!(
+            read_fat_entry(&mut card, &info, gone.first_cluster()),
+            Ok(0),
+            "not freed"
+        );
+        assert!(
+            raw_clusters(&mut card, &info, &[gone.first_cluster()]).starts_with(b"to be deleted"),
+            "its bytes as they were"
+        );
+        for (first, far) in [(10_000, 70_000), (30_000, 90_000)] {
+            assert_eq!(read_fat_entry(&mut card, &info, first), Ok(far), "kept");
+            assert_eq!(read_fat_entry(&mut card, &info, far), Ok(first + 1), "kept");
+        }
+    }
+}
+
+/// **The limit is on the whole delete, the root's own sectors in it.** A
+/// photo of 2 MB in 512-byte clusters takes 64 rounds, and each walks the
+/// root, here 8,000 sectors of deleted entries: a million reads, over half
+/// an hour on the M5, when each round had a limit of its own. Now the delete
+/// stops at the limit, some of the photo zeroed and freed and the rest as it
+/// was, and says so.
+#[test]
+fn a_long_root_counts_against_a_deletes_limit() {
+    use kassigner_fat32::fat32::{delete_file, write_fat_entry, DELETE_READS};
 
     let (mut card, info) = fresh();
-    assert_eq!(info.sectors_per_cluster, 1, "512-byte clusters");
-    let gone = create_file(&mut card, &info, b"GONE    KAS", b"to be deleted").expect("gone");
-    create_file(&mut card, &info, b"LONG    BIN", b"x").expect("long");
-    put_entry(&mut card, &info, 2, b"FOLDER     ", 0x10);
-    hopping_chain(&mut card, &info, 10_000, 70_000, 6_000);
-    hopping_chain(&mut card, &info, 20_000, 90_000, 6_000);
-    let sector = info.cluster_to_sector(info.root_cluster);
-    let mut dir = [0u8; BLOCK_SIZE];
-    card.read(sector, &mut dir).expect("dir");
-    dir[2 * 32 + 26..2 * 32 + 28].copy_from_slice(&10_000u16.to_le_bytes());
-    card.write(sector, &dir).expect("folder's cluster");
-    point(&mut card, &info, b"LONG    BIN", 20_000, 6_000 * 512);
-
-    let fat_sectors: Vec<u32> = (0..info.fat_size_32)
-        .map(|s| info.fat_start_sector + s)
-        .collect();
-    let mut card = Counted::new(card);
-    delete_file(&mut card, &info, b"GONE    KAS").expect("delete");
-    let reads = card.read_count(Some(&fat_sectors));
-    assert!(
-        reads <= KEEP_FAT_READS as usize + 4,
-        "{reads} FAT reads for the delete"
-    );
-    let mut card = card.card;
-    assert!(
-        find_file_in_root(&mut card, &info, b"GONE    KAS").is_err(),
-        "deleted"
-    );
-    assert_ne!(
-        read_fat_entry(&mut card, &info, gone.first_cluster()),
-        Ok(0),
-        "not freed"
-    );
-    for (first, far) in [(10_000, 70_000), (20_000, 90_000)] {
-        assert_eq!(read_fat_entry(&mut card, &info, first), Ok(far), "kept");
-        assert_eq!(read_fat_entry(&mut card, &info, far), Ok(first + 1), "kept");
+    let photo = vec![0xEE; 2_000_000];
+    let entry = create_file(&mut card, &info, b"PHOTO   JPG", &photo).expect("photo");
+    let chain = chain_of(&mut card, &info, &entry);
+    let mut deleted = [0u8; BLOCK_SIZE];
+    for i in 0..16 {
+        deleted[i * 32] = 0xE5;
     }
+    let root = info.cluster_to_sector(info.root_cluster);
+    let mut dir = [0u8; BLOCK_SIZE];
+    card.read(root, &mut dir).expect("dir");
+    for i in 1..16 {
+        dir[i * 32] = 0xE5;
+    }
+    card.write(root, &dir).expect("no end in the first cluster");
+    let mut last = info.root_cluster;
+    for cluster in 100_000..108_000 {
+        write_fat_entry(&mut card, &info, last, cluster).expect("link");
+        card.write(info.cluster_to_sector(cluster), &deleted)
+            .expect("entries");
+        last = cluster;
+    }
+    write_fat_entry(&mut card, &info, last, 0x0FFF_FFFF).expect("end");
+
+    let mut card = Counted::new(card);
+    find_file_in_root(&mut card, &info, b"PHOTO   JPG").expect("find");
+    let found = card.read_count(None);
+    assert_eq!(
+        delete_file(&mut card, &info, b"PHOTO   JPG"),
+        Ok(Erased::NotAll)
+    );
+    let reads = card.read_count(None) - found;
+    // Before the limit counts: the entry found, and the root's chain of
+    // 8,001 clusters followed.
+    let most = DELETE_READS as usize + 129 + found + 8_001 + 10;
+    assert!(
+        reads <= most,
+        "{reads} reads for the delete, {most} at most"
+    );
+
+    let mut card = card.card;
+    assert!(root_names(&mut card, &info).is_empty(), "off the list");
+    let kept: Vec<u32> = chain
+        .iter()
+        .copied()
+        .filter(|&c| read_fat_entry(&mut card, &info, c) != Ok(0))
+        .collect();
+    assert_eq!(chain.len() - kept.len(), 2 * 64, "two rounds freed");
+    let freed: Vec<u32> = chain[..2 * 64].to_vec();
+    assert_eq!(kept, chain[2 * 64..], "the rest kept");
+    assert!(raw_clusters(&mut card, &info, &freed)
+        .iter()
+        .all(|&b| b == 0));
+    assert!(raw_clusters(&mut card, &info, &kept[..kept.len() - 1])
+        .iter()
+        .all(|&b| b == 0xEE));
+}
+
+/// **A delete says whether all the file's bytes are gone**, whatever keeps
+/// them: a file of more clusters than one delete frees, clusters another
+/// entry or the root names, or a chain that breaks before the file ends.
+/// The file is off the list each time.
+#[test]
+fn a_delete_says_when_bytes_of_the_file_are_left() {
+    use kassigner_fat32::fat32::{delete_file, write_fat_entry};
+
+    type Damage = fn(&mut RamCard, &Fat32Info, &[u32]);
+    let cases: [(&str, usize, Damage, Erased); 7] = [
+        ("whole", 3, |_, _, _| {}, Erased::All),
+        ("empty", 0, |_, _, _| {}, Erased::All),
+        ("as large as is freed", 4096, |_, _, _| {}, Erased::All),
+        ("one cluster larger", 4097, |_, _, _| {}, Erased::NotAll),
+        (
+            "named by another entry",
+            3,
+            |card, info, chain| point(card, info, b"OTHER   KAS", chain[1], 512),
+            Erased::NotAll,
+        ),
+        (
+            "running into the root",
+            3,
+            |card, info, chain| {
+                write_fat_entry(card, info, chain[1], info.root_cluster).expect("damage");
+            },
+            Erased::NotAll,
+        ),
+        (
+            "a cluster marked free",
+            3,
+            |card, info, chain| write_fat_entry(card, info, chain[1], 0).expect("damage"),
+            Erased::NotAll,
+        ),
+    ];
+    for (what, clusters, damage, erased) in cases {
+        let (mut card, info) = fresh();
+        create_file(&mut card, &info, b"OTHER   KAS", b"").expect("other");
+        let data = vec![0x99; clusters * info.cluster_bytes() as usize];
+        let entry = create_file(&mut card, &info, b"GONE    KAS", &data).expect("gone");
+        let chain = chain_of(&mut card, &info, &entry);
+        damage(&mut card, &info, &chain);
+        assert_eq!(
+            delete_file(&mut card, &info, b"GONE    KAS"),
+            Ok(erased),
+            "{what}"
+        );
+        assert_eq!(
+            root_names(&mut card, &info),
+            [*b"OTHER   KAS"],
+            "{what}: off the list"
+        );
+        let left = raw_clusters(&mut card, &info, &chain).contains(&0x99);
+        assert_eq!(left, erased == Erased::NotAll, "{what}: bytes left");
+    }
+}
+
+/// FSInfo's next-free hint, set.
+fn set_hint(card: &mut RamCard, info: &Fat32Info, hint: u32) {
+    let mut fsinfo = [0u8; BLOCK_SIZE];
+    card.read(info.fsinfo_sector, &mut fsinfo).expect("fsinfo");
+    fsinfo[492..496].copy_from_slice(&hint.to_le_bytes());
+    card.write(info.fsinfo_sector, &fsinfo).expect("fsinfo");
+}
+
+/// **A save on a nearly full card starts where the card says there is
+/// room**, and does not read the whole FAT again. The hint is only where to
+/// start: a wrong one, or none, still finds every free cluster. With too
+/// little room after it, the search goes from the start of the FAT up to it;
+/// if that is still too little, on past it, and the chain still rises. Only
+/// when the two together fall short is the card full, and by then the FAT
+/// has been read once.
+#[test]
+fn a_save_starts_at_the_hint_and_still_finds_every_free_cluster() {
+    use kassigner_fat32::fat32::overwrite_file;
+
+    let (mut card, info) = fresh();
+    // Every cluster used but three low and four high.
+    let (low, high) = (
+        [300u32, 301, 5_000],
+        [120_000u32, 120_001, 120_300, 120_301],
+    );
+    let end =
+        2 + (info.total_sectors - info.data_start_sector) / u32::from(info.sectors_per_cluster);
+    for copy in 0..2 {
+        let start = info.fat_start_sector + copy * info.fat_size_32;
+        for s in 0..end.div_ceil(128) {
+            let mut fat = [0u8; BLOCK_SIZE];
+            card.read(start + s, &mut fat).expect("fat");
+            for i in 0..128 {
+                let c = s * 128 + i;
+                if (3..end).contains(&c) && !low.contains(&c) && !high.contains(&c) {
+                    let at = i as usize * 4;
+                    fat[at..at + 4].copy_from_slice(&0x0FFF_FFFFu32.to_le_bytes());
+                }
+            }
+            card.write(start + s, &fat).expect("fat");
+        }
+    }
+    let fat: Vec<u32> = (info.fat_start_sector..info.data_start_sector).collect();
+    let all = low.iter().chain(&high).copied().collect::<Vec<_>>();
+    let none = 0xFFFF_FFFF;
+    // Six of the reads are the second look at each sector written back: the
+    // chain's in two tables, and the volume's mark in two, twice.
+    for (hint, clusters, expected, reads) in [
+        (120_000, 2, &high[..2], 18),
+        (120_002, 1, &high[2..3], 18),
+        // Two are left from here on, and three are wanted.
+        (120_300, 3, &low[..], 170),
+        // Past the last free one, and past the volume.
+        (120_302, 1, &low[..1], 100),
+        (end, 1, &low[..1], 18),
+        (none, 1, &low[..1], 18),
+        (0, 1, &low[..1], 18),
+        // Five before the hint and two after it: five, then six.
+        (120_300, 5, &all[..5], 2_000),
+        (120_300, 6, &all[..6], 2_100),
+        (2, 7, &all[..], 2_000),
+        (5_001, 7, &all[..], 3_000),
+    ] {
+        let what = format!("hint {hint}, {clusters} clusters");
+        let mut card = copy_of(&mut card);
+        set_hint(&mut card, &info, hint);
+        let data = vec![0x77; clusters * BLOCK_SIZE];
+        let mut card = Counted::new(card);
+        overwrite_file(&mut card, &info, b"NEW     KAS", &data).expect(&what);
+        let count = card.read_count(Some(&fat));
+        assert!(count <= reads, "{what}: {count} FAT reads");
+        let mut card = card.card;
+        let (entry, _, _) = find_file_in_root(&mut card, &info, b"NEW     KAS").expect("find");
+        assert_eq!(chain_of(&mut card, &info, &entry), expected, "{what}");
+        assert_eq!(
+            contents(&mut card, &info, b"NEW     KAS"),
+            Some(data),
+            "{what}"
+        );
+    }
+    for hint in [2, 3, 5_001, 64_000, 120_000, 120_302, none] {
+        let mut card = copy_of(&mut card);
+        set_hint(&mut card, &info, hint);
+        let mut card = Counted::new(card);
+        assert_eq!(
+            create_file(&mut card, &info, b"NEW     KAS", &[1; 8 * BLOCK_SIZE]).err(),
+            Some(Fat32Error::Format("Disk full")),
+            "hint {hint}"
+        );
+        // Each sector once, the hint's own twice, and the root's word.
+        let count = card.read_count(Some(&fat));
+        let once = end.div_ceil(128) as usize;
+        assert!(count <= once + 2, "hint {hint}: {count} reads of {once}");
+    }
+    // Clusters 0 and 1 are no data clusters, whatever a damaged FAT says of
+    // them and the hint names: the file would go over the root.
+    for hint in [0, 1] {
+        let mut card = copy_of(&mut card);
+        set_word(&mut card, &info, 0, 0, true);
+        set_word(&mut card, &info, 1, 0, true);
+        set_hint(&mut card, &info, hint);
+        let entry = create_file(&mut card, &info, b"NEW     KAS", b"x").expect("new");
+        assert_eq!(entry.first_cluster(), low[0], "hint {hint}");
+    }
+    // A sector that is not FSInfo gives no hint.
+    set_hint(&mut card, &info, 120_300);
+    let mut fsinfo = [0u8; BLOCK_SIZE];
+    card.read(info.fsinfo_sector, &mut fsinfo).expect("fsinfo");
+    fsinfo[484] ^= 1;
+    card.write(info.fsinfo_sector, &fsinfo).expect("fsinfo");
+    let entry = create_file(&mut card, &info, b"NEW     KAS", b"x").expect("new");
+    assert_eq!(entry.first_cluster(), low[0]);
 }
 
 /// A delete beside a large file laid out in order still frees its clusters:
 /// that file's chain is 128 links a FAT sector, and its walk is well within
-/// [`KEEP_FAT_READS`](kassigner_fat32::fat32::KEEP_FAT_READS).
+/// [`DELETE_READS`](kassigner_fat32::fat32::DELETE_READS).
 #[test]
 fn a_delete_beside_a_large_file_in_order_frees_its_clusters() {
-    use kassigner_fat32::fat32::{delete_file, KEEP_FAT_READS};
+    use kassigner_fat32::fat32::{delete_file, DELETE_READS};
 
     let (mut card, info) = fresh();
     let cb = info.cluster_bytes() as usize;
@@ -2399,9 +2898,12 @@ fn a_delete_beside_a_large_file_in_order_frees_its_clusters() {
         .map(|s| info.fat_start_sector + s)
         .collect();
     let mut card = Counted::new(card);
-    delete_file(&mut card, &info, b"GONE    KAS").expect("delete");
+    assert_eq!(
+        delete_file(&mut card, &info, b"GONE    KAS"),
+        Ok(Erased::All)
+    );
     let reads = card.read_count(Some(&fat_sectors));
-    assert!(reads < KEEP_FAT_READS as usize / 8, "{reads} FAT reads");
+    assert!(reads < DELETE_READS as usize / 32, "{reads} FAT reads");
     let mut card = card.card;
     for &c in &gone_chain {
         assert_eq!(read_fat_entry(&mut card, &info, c), Ok(0), "{c} freed");
@@ -2483,6 +2985,7 @@ fn a_root_at_its_size_limit_is_not_grown() {
         create_file(&mut card, &info, b"SD0001  KAS", b"backup").err(),
         Some(Fat32Error::Format("Directory too large"))
     );
+    assert_eq!(card.writes, 0, "nothing written, the mark neither");
     assert_eq!(free_count(&mut card.card), free, "no cluster claimed");
     assert_eq!(
         read_fat_entry(&mut card.card, &info, last),
@@ -2921,4 +3424,138 @@ fn a_protective_table_with_no_gpt_header_leaves_the_probes() {
     let mut card = gpt_card(&mut volume, AT, &[], true);
     card.write(1, &[0u8; BLOCK_SIZE]).expect("no header");
     assert_eq!(mount_fat32(&mut card).map(|i| i.fsinfo_sector), Ok(AT + 1));
+}
+
+/// A card with `volume` at `at` and, in sector 0, a table of `partitions`:
+/// type, first sector, sectors.
+fn mbr_card(volume: &mut RamCard, at: u32, partitions: &[(u8, u32, u32)]) -> RamCard {
+    let mut card = ram((at + volume.blocks() + 100) as usize);
+    let mut sector = [0u8; BLOCK_SIZE];
+    for s in 0..volume.blocks() {
+        volume.read(s, &mut sector).expect("read");
+        card.write(at + s, &sector).expect("write");
+    }
+    let mut mbr = [0u8; BLOCK_SIZE];
+    for (i, &(kind, first, sectors)) in partitions.iter().enumerate() {
+        let e = &mut mbr[446 + i * 16..462 + i * 16];
+        e[4] = kind;
+        e[8..12].copy_from_slice(&first.to_le_bytes());
+        e[12..16].copy_from_slice(&sectors.to_le_bytes());
+    }
+    mbr[510] = 0x55;
+    mbr[511] = 0xAA;
+    card.write(0, &mbr).expect("mbr");
+    card
+}
+
+/// **An old volume the table no longer lists is not mounted.** A card made
+/// ExFAT or Linux after it was FAT32 can keep the old boot sector where the
+/// probes look: saves would go into a volume no computer shows, over the
+/// partition the table does list. One a listed partition starts at and holds
+/// mounts, whatever type the table gives it.
+#[test]
+fn a_volume_the_table_does_not_list_is_not_mounted() {
+    let (mut volume, size) = volume_of(70_000);
+    let none = Err(Fat32Error::Format("No FAT32 filesystem found"));
+    let (exfat, linux, extended) = (0x07, 0x83, 0x0F);
+    for at in [2048u32, 8192, 32768] {
+        for (what, partitions, mounts) in [
+            ("one after it", vec![(exfat, at + 40_000, 30_000)], false),
+            ("one over it", vec![(linux, at - 1, size + 100)], false),
+            ("one inside it", vec![(exfat, at + 1, 500)], false),
+            ("too small for it", vec![(exfat, at, size - 1)], false),
+            (
+                "two, neither its own",
+                vec![(exfat, 63, 900), (linux, at + 8, size)],
+                false,
+            ),
+            ("its own", vec![(exfat, at, size)], true),
+            ("its own, larger", vec![(linux, at, size + 50)], true),
+            (
+                "its own, second",
+                vec![(extended, 63, 900), (exfat, at, size)],
+                true,
+            ),
+        ] {
+            let mut card = mbr_card(&mut volume, at, &partitions);
+            let mounted = mount_fat32(&mut card).map(|i| i.fsinfo_sector);
+            let expected = if mounts { Ok(at + 1) } else { none };
+            assert_eq!(mounted, expected, "{what}, at {at}");
+        }
+    }
+}
+
+/// A sector 0 that is no table, or a table that lists nothing, leaves the
+/// probes as they were: the volume at the usual place mounts.
+#[test]
+fn a_card_with_no_table_still_mounts_at_the_probes() {
+    let (mut volume, size) = volume_of(70_000);
+    let at = 2048;
+    let entry = |card: &mut RamCard, offset: usize, byte: u8| {
+        let mut mbr = [0u8; BLOCK_SIZE];
+        card.read(0, &mut mbr).expect("mbr");
+        mbr[offset] = byte;
+        card.write(0, &mbr).expect("mbr");
+    };
+    let mut blank = mbr_card(&mut volume, at, &[]);
+    assert_eq!(mount_fat32(&mut blank).map(|i| i.fsinfo_sector), Ok(at + 1));
+    // An entry with a type and no sectors, or sectors and no type, is none.
+    let mut empty = mbr_card(&mut volume, at, &[(0x07, 5000, 0), (0, 5000, 900)]);
+    assert_eq!(mount_fat32(&mut empty).map(|i| i.fsinfo_sector), Ok(at + 1));
+    // No signature; and a first byte no table has, as where another file
+    // system's boot code lies over the entries.
+    for (offset, byte) in [(511, 0), (446, 0x6F), (446 + 48, 0x20)] {
+        let mut card = mbr_card(&mut volume, at, &[(0x07, 5000, size)]);
+        assert!(mount_fat32(&mut card).is_err());
+        entry(&mut card, offset, byte);
+        assert_eq!(
+            mount_fat32(&mut card).map(|i| i.fsinfo_sector),
+            Ok(at + 1),
+            "byte {offset}"
+        );
+    }
+    // A hidden FAT32 partition is one: the table is left to the probes, as
+    // any that lists FAT32, right or wrong.
+    for hidden in [0x1B, 0x1C] {
+        let mut card = mbr_card(&mut volume, at, &[(hidden, 63, 900)]);
+        let mounted = mount_fat32(&mut card).map(|i| i.fsinfo_sector);
+        assert_eq!(mounted, Ok(at + 1), "type {hidden:#04X}");
+    }
+    // An active partition is one.
+    let mut card = mbr_card(&mut volume, at, &[(0x07, 5000, size)]);
+    entry(&mut card, 446, 0x80);
+    assert!(mount_fat32(&mut card).is_err());
+}
+
+/// **An old volume under a card that is all another file system's is not
+/// mounted**, to read or to write: ExFAT or NTFS from sector 0, with no table,
+/// and the old boot sector still where the probes look. A computer shows
+/// nothing of that volume, and writes over it. Answered as a card with no
+/// FAT32, and not a block of it changes.
+#[test]
+fn a_volume_under_another_file_system_is_not_mounted() {
+    use kassigner_fat32::fat32::mount_to_write;
+
+    let (mut volume, _) = volume_of(70_000);
+    let none = Err(Fat32Error::Format("No FAT32 filesystem found"));
+    for at in [2048u32, 8192, 32768] {
+        for (jump, name) in [
+            ([0xEB, 0x76, 0x90], b"EXFAT   "),
+            ([0xEB, 0x52, 0x90], b"NTFS    "),
+        ] {
+            let mut card = mbr_card(&mut volume, at, &[]);
+            let found = mount_fat32(&mut card).map(|i| i.fsinfo_sector);
+            assert_eq!(found, Ok(at + 1), "an empty sector 0, at {at}");
+
+            let mut boot = [0u8; BLOCK_SIZE];
+            boot[..3].copy_from_slice(&jump);
+            boot[3..11].copy_from_slice(name);
+            boot[510..].copy_from_slice(&[0x55, 0xAA]);
+            card.write(0, &boot).expect("boot sector");
+            let before = sectors(&mut card);
+            assert_eq!(mount_fat32(&mut card).map(|_| ()), none, "at {at}");
+            assert_eq!(mount_to_write(&mut card).map(|_| ()), none, "at {at}");
+            assert!(sectors(&mut card) == before, "at {at}: written to");
+        }
+    }
 }

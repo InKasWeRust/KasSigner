@@ -256,6 +256,9 @@ pub struct Reply {
     pub len: usize,
     /// Inputs signed.
     pub signed: usize,
+    /// Those signed at their script's second key, as [`Plan::second`]: from
+    /// the pass that signed, which looks each key up again.
+    pub second: u32,
 }
 
 /// What a reply will be, worked out before anything is signed.
@@ -538,8 +541,10 @@ pub fn kspt<W: Borrow<Wallet>, E: Entropy + ?Sized>(
     session.require_confirmed()?;
     let tx = session.transaction();
     let mut k = 0usize;
+    let mut shapes = Shapes::new();
     let n = each_kspt_input(tx, source, keys, Pass::Sign, |i, m| {
         let slot = sigs.get_mut(k).ok_or(Error::ScratchTooSmall("sigs"))?;
+        shapes.signed(i, &m);
         let signature = session.sign_input(i, m.key.private_key(), rng)?;
         *slot = InputSignature {
             input: i,
@@ -552,7 +557,11 @@ pub fn kspt<W: Borrow<Wallet>, E: Entropy + ?Sized>(
         Ok(())
     })?;
     let len = kspt::write(source, tx, &sigs[..n], profile, out)?;
-    Ok(Reply { len, signed: n })
+    Ok(Reply {
+        len,
+        signed: n,
+        second: shapes.second,
+    })
 }
 
 /// The hint record for input `i`, if the request carries one.
@@ -997,7 +1006,9 @@ pub fn pskb<'s, W: Borrow<Wallet>, E: Entropy + ?Sized>(
     }
 
     let mut k = 0usize;
+    let mut shapes = Shapes::new();
     let n = each_pskb_input(bundle, tx, keys, redeem, Pass::Sign, |i, m, held| {
+        shapes.signed(i, &m);
         let slot = signatures
             .get_mut(k)
             .ok_or(Error::ScratchTooSmall("signatures"))?;
@@ -1074,7 +1085,11 @@ pub fn pskb<'s, W: Borrow<Wallet>, E: Entropy + ?Sized>(
     let json = json.get_mut(..need).ok_or(Error::ScratchTooSmall("json"))?;
     pskb::emit(doc, edits, json)?;
     let len = pskb::encode_envelope(json, out)?;
-    Ok(Reply { len, signed: n })
+    Ok(Reply {
+        len,
+        signed: n,
+        second: shapes.second,
+    })
 }
 
 /// The bundle checked whole, once, for the readers asked once per input.
@@ -1106,13 +1121,13 @@ pub struct ReadBack<'a> {
 /// byte the reviewed one; the device's keys in `partialSigs` where written; and
 /// each of those signatures verified against its key over the reviewed
 /// transaction's hash for its input, so a signature a companion could not spend
-/// never goes out unreported. A cosigner's signature in the bundle was checked
-/// on arrival, in [`plan_pskb`]'s pass, and comes back as it came.
+/// never goes out unreported. A cosigner's signature was checked on arrival, in
+/// [`plan_pskb`]'s pass, and is verified again as it goes out.
 ///
 /// # Errors
 ///
-/// `DoesNotParse` if the envelope or document does not read;
-/// `NotTheTransaction`; `Missing` or `Nothing` for signatures not where
+/// `DoesNotParse` if the envelope or document does not read, or a cosigner's
+/// signature no longer checks out; `NotTheTransaction`; `Missing` or `Nothing` for signatures not where
 /// written; `Malformed` for one of ours not a Schnorr signature; `Fails` for
 /// one that does not verify.
 pub fn verify_pskb<W: Borrow<Wallet>>(
@@ -1169,6 +1184,15 @@ pub fn verify_pskb<W: Borrow<Wallet>>(
     };
     if found < wrote {
         return Err(Unverified::Missing { wrote, found });
+    }
+    for (i, tx_in) in tx.inputs.iter().enumerate() {
+        let extras = input_extras(bundle, 0, i, redeem).map_err(|_| Unverified::DoesNotParse)?;
+        // With no redeem script the input has one key: ours, verified above.
+        if !extras.redeem.is_empty() {
+            let spk = tx_in.utxo_entry.script_public_key;
+            check::pskb_signatures(bundle, tx, i, spk, extras.redeem)
+                .map_err(|_| Unverified::DoesNotParse)?;
+        }
     }
     Ok(check::pskb_signers(bundle, tx, redeem))
 }

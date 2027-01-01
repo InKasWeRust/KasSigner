@@ -14,8 +14,8 @@
 use kassigner_kaspa::address::{self, Prefix as Network, Version};
 use kassigner_kaspa::bip32_public::ExtendedPublicKey;
 use kassigner_kaspa::multisig::{
-    address_keys, cosigner_index, payee, redeem_script, redeem_script_len, sort_cosigners, Payee,
-    MAX_KEYS,
+    address_keys, cosigner_index, payee, redeem_script, redeem_script_len, sort_cosigners,
+    MultisigError, Payee, MAX_KEYS,
 };
 use kassigner_kaspa::script::redeem_hash;
 use serde_json::Value;
@@ -123,6 +123,21 @@ fn one_key_pays_the_key_more_pay_a_script() {
         payee(1, &[x, [8u8; 32]]),
         Ok(Payee::ScriptHash(_))
     ));
+}
+
+/// A group past the most keys the engine checks has no address; one at the
+/// limit has.
+#[test]
+fn a_group_past_the_engines_limit_pays_nothing() {
+    let keys: Vec<[u8; 32]> = (0..=MAX_KEYS).map(|i| [i as u8 + 1; 32]).collect();
+    assert_eq!(keys.len(), 21);
+    assert!(matches!(
+        payee(20, &keys[..MAX_KEYS]),
+        Ok(Payee::ScriptHash(_))
+    ));
+    for m in [1, 20, 21] {
+        assert_eq!(payee(m, &keys), Err(MultisigError::BufferTooSmall), "{m}");
+    }
 }
 
 /// The 1-of-1 script's address of each key at branch 0, as upstream's

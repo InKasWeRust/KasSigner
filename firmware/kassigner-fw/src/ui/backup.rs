@@ -227,7 +227,8 @@ pub fn list(
 
 /// [`list`], with each row's `icon`, and delete buttons only when `trash`
 /// (not on SELECT PHOTO). A name in `long` ([`crate::card::long_name`])
-/// shows as much as fits, cut in the middle; the rest show 8.3 names.
+/// too wide for the title font is in the body font, cut in the middle if it
+/// is too wide for that too; the rest show 8.3 names.
 pub fn list_with(
     band: &mut Band<'_>,
     scale: Scale,
@@ -255,14 +256,15 @@ pub fn list_with(
         };
         let mut shown = [0u8; 12];
         let mut fitted = [0u8; LONG_SHOWN];
-        let text = match long_name(long, i) {
-            Some(full) => kit.title.fit(full, right - left, &mut fitted),
+        let (font, text) = match long_name(long, i) {
+            Some(full) if kit.title.width(full) <= right - left => (kit.title, full),
+            Some(full) => (kit.body, kit.body.fit(full, right - left, &mut fitted)),
             None => {
                 let n = shown_name(name, &mut shown);
-                core::str::from_utf8(&shown[..n]).unwrap_or("")
+                (kit.title, core::str::from_utf8(&shown[..n]).unwrap_or(""))
             }
         };
-        band.text(kit.title, left, y + scale.len(28), TEXT, text);
+        band.text(font, left, y + scale.len(28), TEXT, text);
         if trash {
             let (tx, ty, tw, th) = trash_face(LIST.row_top(i % rows));
             let d = scale.zone(tx, ty, tw, th);

@@ -38,8 +38,13 @@
 #     -output out/KasSignerSdkFFI.xcframework
 # with the header and the modulemap, renamed `module.modulemap`, in
 # `out/include/`; `KasSignerSdk.swift` goes into the app.
-# Android: `cargo ndk -t arm64-v8a -t x86_64 build --release` puts each
-# ABI's `.so` under `jniLibs/`; the Kotlin file goes into the app, with JNA.
+# Android, with `cargo-ndk` (4.1.2 was read), from anywhere in this
+# repository:
+#   cargo ndk -t arm64-v8a -t x86_64 -o <app>/src/main/jniLibs \
+#     build --locked --release --lib -p kassigner-sdk-ffi
+# puts each ABI's `.so` in its folder under `jniLibs/`, which `-o` makes and
+# without which nothing is copied; the Kotlin file goes into the app, with
+# JNA.
 #
 # Built `--locked`; the SHA-256 of each output but the Swift and Kotlin
 # checks' own files is printed last, to compare builds of one commit.

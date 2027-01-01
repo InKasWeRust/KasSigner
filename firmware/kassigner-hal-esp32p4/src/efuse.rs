@@ -43,6 +43,22 @@
 //! at 155 to 159 and 164, where the generator took the whole field from: a
 //! v3 build adds it (`fifth_bit`), a rev 1.3 build never reads it.
 //!
+//! # The chip's error registers
+//!
+//! Read with the fuses ([`errors`]), through the PAC, which puts every bit
+//! where ESP-IDF v6.1's headers for both revisions do
+//! (`soc/esp32p4/register/hw_ver1` and `hw_ver3`, `soc/efuse_reg.h`; the
+//! fifth purpose bits' in `hw_ver3`'s `efuse_eco5_struct.h`):
+//!
+//! - `RD_REPEAT_ERR0..4`: a set bit is an error in the fuse at the same bit
+//!   of `RD_REPEAT_DATA0..4`. Only the fuses read here count.
+//! - `RD_RS_ERR0` and `ERR1`: for each key block, a count of bytes the chip
+//!   put right, and `FAIL`, clear when "the data is reliable". Only `FAIL`
+//!   counts, as in ESP-IDF's `efuse_hal_is_coding_error_in_block` for the P4.
+//!
+//! `RD_WR_DIS` has no error register: for the write protections there is only
+//! the second reading.
+//!
 //! # Verified on a locked unit
 //!
 //! Read on blank fuses (verdict `Blank`) and, since 15 November 2026, on a
@@ -113,8 +129,58 @@ fn key_purposes() -> [u8; KEY_BLOCKS] {
     ]
 }
 
+/// Whether the chip reports an error, one it did not put right, in a fuse
+/// that [`look`] reads: see the module's notes.
+fn errors() -> bool {
+    let r = regs();
+    let e0 = r.rd_repeat_data_err0().read();
+    let e1 = r.rd_repeat_data_err1().read();
+    let e2 = r.rd_repeat_data_err2().read();
+    let e3 = r.rd_repeat_data_err3().read();
+    let keys = r.rd_rs_data_err0().read();
+    let key5 = r.rd_rs_data_err1().read();
+    let fuses = [
+        e0.dis_usb_jtag_err().bit(),
+        e0.dis_force_download_err().bit(),
+        e0.soft_dis_jtag_err().bits() != 0,
+        e0.dis_pad_jtag_err().bit(),
+        e1.secure_boot_key_revoke0_err().bit(),
+        e1.secure_boot_key_revoke1_err().bit(),
+        e1.secure_boot_key_revoke2_err().bit(),
+        e1.key_purpose_0_err().bits() != 0,
+        e1.key_purpose_1_err().bits() != 0,
+        e2.key_purpose_2_err().bits() != 0,
+        e2.key_purpose_3_err().bits() != 0,
+        e2.key_purpose_4_err().bits() != 0,
+        e2.key_purpose_5_err().bits() != 0,
+        e2.secure_boot_en_err().bit(),
+        e2.secure_boot_aggressive_revoke_err().bit(),
+        e3.dis_download_mode_err().bit(),
+        e3.dis_direct_boot_err().bit(),
+        e3.enable_security_download_err().bit(),
+        keys.rd_key0_data_fail().bit(),
+        keys.rd_key1_data_fail().bit(),
+        keys.rd_key2_data_fail().bit(),
+        keys.rd_key3_data_fail().bit(),
+        keys.rd_key4_data_fail().bit(),
+        key5.rd_key5_data_fail().bit(),
+    ];
+    // The fifth purpose bits, on v3 alone: see `fifth_bit`.
+    let fifth = !esp_hal::KASSIGNER_ECO2
+        && [
+            e3.key_purpose_0_h_err().bit(),
+            e3.key_purpose_1_h_err().bit(),
+            e3.key_purpose_2_h_err().bit(),
+            e3.key_purpose_3_h_err().bit(),
+            e3.key_purpose_4_h_err().bit(),
+            r.rd_repeat_data_err4().read().key_purpose_5_h_err().bit(),
+        ]
+        .contains(&true);
+    fuses.contains(&true) || fifth
+}
+
 /// The fuses, as they read now.
-pub fn read() -> Reading {
+fn look() -> Reading {
     let purposes = key_purposes();
     let mut keys = [KeyBlock::default(); KEY_BLOCKS];
     for (i, key) in keys.iter_mut().enumerate() {
@@ -124,6 +190,7 @@ pub fn read() -> Reading {
             purpose_locked: ef::read_bit(WR_DIS_KEY_PURPOSE[i]),
             bits: data.iter().map(|word| word.count_ones()).sum(),
             locked: ef::read_bit(WR_DIS_KEY[i]),
+            data,
         };
     }
     let soft_jtag: u8 = ef::read_field_le(ef::SOFT_DIS_JTAG);
@@ -141,6 +208,7 @@ pub fn read() -> Reading {
         read_protect_locked: ef::read_bit(ef::WR_DIS_RD_DIS),
         force_download_off: ef::read_bit(ef::DIS_FORCE_DOWNLOAD),
         usb_serial_off: None,
+        misread: errors(),
     }
 }
 
@@ -149,8 +217,8 @@ pub fn read() -> Reading {
 pub struct Fuses;
 
 impl Provisioning for Fuses {
-    fn read(&self) -> Reading {
-        read()
+    fn look(&self) -> Reading {
+        look()
     }
 }
 

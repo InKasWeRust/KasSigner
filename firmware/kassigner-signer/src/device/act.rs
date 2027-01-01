@@ -95,6 +95,11 @@ pub(super) fn deliver<L, C, D, T>(
             let out = flow.step(Event::LastFrameOrSeed, &mut unit.rng);
             apply(out, unit, flow, io);
         }
+        // More frames than the scan holds: said, and the camera off.
+        Ok(Step::TooLong { .. }) => {
+            let out = flow.step(Event::TooManyFrames, &mut unit.rng);
+            apply(out, unit, flow, io);
+        }
         // Two transmissions mixed: the set was dropped whole and its frames
         // cleared, so the flow's count goes back to nothing with them. Left
         // standing, it would show frames no longer held, and count them as
@@ -121,10 +126,10 @@ pub(super) fn deliver<L, C, D, T>(
 
 /// Apply one step's answer: the command now, the screen if it changed.
 ///
-/// A review page or CONFIRM SEND? the panel did not take, or a message's
-/// page or SIGN MESSAGE?, is told to the flow at once and its refusal
-/// drawn: told later, a tap could land on a page counted seen, or on
-/// CONFIRM or SIGN, that the panel does not show.
+/// Any screen the panel did not take whole is told to the flow at once, and
+/// what the flow answers drawn. Told later, a tap could land on a page
+/// counted seen, or on CONFIRM or SIGN, that the panel does not show, and a
+/// hold could finish on a question nobody can see.
 pub(super) fn apply<L, C, D, T>(
     out: Output,
     unit: &mut unit::Unit<L, C, D, T>,
@@ -149,8 +154,8 @@ pub(super) fn apply<L, C, D, T>(
 /// idle wipe's measure, and a plain reset otherwise: the USB bridge's
 /// auto-reset pulls the same line, and the cut takes the bridge down
 /// with the unit. Turned on here, before each step's screen is drawn, so
-/// the cut is on before a secret reaches the panel; a write the bus or
-/// the PMU refused is tried again at the next step. Never turned off
+/// the cut is on before a secret reaches the panel; a try that failed leaves
+/// it unknown, and it is set again at the next step. Never turned off
 /// here: the step that lets the last secret go has not yet replaced its
 /// screen, stopped the camera or been scrubbed ([`reset_plain`]).
 #[cfg(feature = "p4")]
@@ -159,29 +164,45 @@ pub(super) fn reset_cut<L, C, D, T>(
     flow: &Flow<'_, SLOTS>,
     io: &mut Io<'_>,
 ) {
-    if flow.holds_secret() && !io.reset_cut && unit.reset_cuts_power(true) {
-        io.reset_cut = true;
+    if flow.holds_secret() && io.reset_cut != Some(true) {
+        io.reset_cut = unit.reset_cuts_power(true).then_some(true);
     }
 }
 
+/// The P4's data cache written back after a scrub, so the zeros are in
+/// memory and not only in the cache, which a reset loses. Whether it
+/// completed; if not, the next pass scrubs and tries again before
+/// [`reset_plain`].
+#[cfg(feature = "p4")]
+pub(super) fn write_back(timer: &impl Timer, io: &mut Io<'_>) -> bool {
+    let start = timer.now_us();
+    let done = stack::write_back();
+    diag!("cache written back: {done}, {} us", timer.since(start));
+    if !done {
+        io.scrub_due = true;
+    }
+    done
+}
+
 /// The P4's reset button a plain reset again, once the flow holds no
-/// secret: run from the loop after its scrub, so the cut stays on until
-/// the step that let the secret go has been carried out and what it left
-/// below the loop cleared. A write refused is tried again at the next
-/// pass.
+/// secret: run from the loop after its scrub, and not in a pass whose zeros
+/// did not reach memory ([`write_back`]), so the cut stays on until the
+/// step that let the secret go has been carried out and what it left below
+/// the loop cleared. A try that failed leaves it unknown, and it is set again
+/// at the next pass, or by [`reset_cut`] if a secret is held by then.
 #[cfg(feature = "p4")]
 pub(super) fn reset_plain<L, C, D, T>(
     unit: &unit::Unit<L, C, D, T>,
     flow: &Flow<'_, SLOTS>,
     io: &mut Io<'_>,
 ) {
-    if !flow.holds_secret() && io.reset_cut && unit.reset_cuts_power(false) {
-        io.reset_cut = false;
+    if !flow.holds_secret() && io.reset_cut != Some(false) {
+        io.reset_cut = unit.reset_cuts_power(false).then_some(false);
     }
 }
 
 /// [`apply`]'s work, once (never inlined: `apply` calls it twice). False
-/// for a review page or CONFIRM SEND? that missed the panel ([`draw`]).
+/// for a new screen, any, that the panel did not take whole.
 #[inline(never)]
 pub(super) fn carry_out<L, C, D, T>(
     out: Output,
@@ -360,7 +381,8 @@ where
         }
         // A new screen is drawn whole, the same screen only where its
         // numbers changed. A scan's hint line, its first frame (for the
-        // dots) and a dropped transmission count as new screens.
+        // dots) and a dropped transmission count as new screens, as do
+        // another page of a keyboard, another thing typed and another word.
         let fresh = discriminant(&out.screen) != discriminant(&io.shown)
             || match (&io.shown, &out.screen) {
                 (
@@ -379,7 +401,7 @@ where
                 | (Screen::BackupScan { total: t, .. }, Screen::BackupScan { total: u, .. }) => {
                     (*t == 0) != (*u == 0)
                 }
-                _ => false,
+                (was, now) => now.another_keyboard(was),
             };
         // How long opening a wallet took. A match of its own: the one
         // below has an arm for an opening that ends at Menu (a group's
@@ -520,19 +542,24 @@ where
         // pixels, the encoder's scratch, the glyphs' copies); `draw` has
         // returned, so all of it is under the scrub. The display's
         // transfer buffer (15 KB on the P4, 512 bytes on the S3s) is not
-        // scrubbed: the next screen, drawn whole through it, replaces
-        // every byte, and until then the secret is on the panel anyway.
+        // scrubbed. The next screen of another kind, drawn whole through
+        // it, replaces every byte. Until then the secret is on the panel
+        // anyway. A key on a keyboard or a number pad sends only its line,
+        // and may leave it in the buffer, but always over the line as it
+        // was. Should the panel refuse that next screen twice, even after a
+        // wipe, what was typed last stays in the buffer, as it does in the
+        // panel's own memory, until one is taken.
         if io.shown.shows_secret() {
             let start = unit.timer.now_us();
             let frames = wipe::scrub_flow();
             diag!("scrub: {} frames, {} us", frames, unit.timer.since(start));
+            #[cfg(feature = "p4")]
+            write_back(&unit.timer, io);
         }
         if cfg!(feature = "diag") {
             say(flow, &io.shown);
         }
     }
-    // Home's battery, read every two seconds while Home stays up, its
-    // zone redrawn when it changes, so a charging cell's figure moves.
     // Dark over a screen the panel would not take: every second the panel
     // is tried with black alone, so nothing of the screen, a secret least
     // of all, is drawn for a panel that will not take it. Once it takes
@@ -556,6 +583,8 @@ where
             // As after any screen with a secret: what drawing it left below.
             if io.shown.shows_secret() {
                 wipe::scrub_flow();
+                #[cfg(feature = "p4")]
+                write_back(&unit.timer, io);
             }
         } else {
             // Still refusing: the backlight is told again to stay out.
@@ -563,6 +592,8 @@ where
             io.dark_tried = unit.timer.now_us();
         }
     }
+    // Home's battery, read every two seconds while Home stays up, its
+    // zone redrawn when it changes, so a charging cell's figure moves.
     if io.shown == Screen::Home && !io.dark && unit.timer.since(io.gauge_read) >= GAUGE_EVERY_US {
         io.gauge_read = unit.timer.now_us();
         let battery = Gauge::after(io.gauge, home_battery(unit));
@@ -646,6 +677,7 @@ fn settle<L: Display>(lcd: &mut L, io: &mut Io<'_>, painted: Painted, now_us: u6
                 }
             }
             io.dark = true;
+            io.went_dark = true;
             io.blind = true;
             io.dark_tried = now_us;
         }

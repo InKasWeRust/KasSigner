@@ -25,6 +25,64 @@ Every notable change to KasSigner is recorded here. The format follows
 The history of v1.0.0 to v1.0.7 is on the
 [`v1.0.x` branch](https://github.com/InKasWeRust/KasSigner/blob/v1.0.x/CHANGELOG.md).
 
+## [1.1.4]: 2027-01-01
+
+### Added
+
+- **The P4 asks "Check this backup?"** after it saves a seed's backup under a
+  password, in a file or in a photo. Yes opens it from the card and compares
+  its words with the seed's. The passphrase is in no backup, so not checked.
+- **A touch filter on the Waveshare ESP32-S3.** The touch screen of some
+  units reports touches nobody made; it stops most of them, not all. Across
+  the middle of the screen, hold a tap for 0.2 seconds without sliding.
+  Settings turns it off until the next start ([INSTALL.md](docs/INSTALL.md)).
+- **A passphrase or a new password is shown before it is used.** After it is
+  typed twice the unit shows it whole, with OK and EDIT. A key missed the same
+  way both times matches, and only reading it shows the mistake.
+
+Also: SDK, `getUtxosByCovenantIds`, new in rusty-kaspa 2.3.0, finds the coins
+bound to a covenant, on a node that keeps the covenant index
+([README](crates/kassigner-sdk/README.md)).
+
+### Changed
+
+- **Calc Last Word asks for its backup**, as Dice Seed does. The unit works
+  out the last word, so a copy on paper may not have it yet. With LATER the
+  seed says NO BACKUP until it is checked or saved to a card.
+- **Keyboards and Dice Seed take what the finger landed on**, not what it
+  lifts on. Delete, Format, a save with no password and DESCRIPTOR count a tap
+  only on the button the finger went down on.
+- **SDK: some mistakes that passed without a word are now refused**, with
+  `PaymentAndSweep`, `NotStandard` or, in the browser package, `BadNumber`.
+  Some apps need a change to build with 1.1.4
+  ([README](crates/kassigner-sdk/README.md#moving-from-113-to-114)).
+
+Also: the start-up screen says when a locked unit trusts more than one key; if
+you burned only one, do not trust it with a seed. A descriptor typed to hide a
+backup loses the spaces at its ends, and two together are refused. If a card
+that worked now says "No FAT32 filesystem found", do not format it: try 1.1.3.
+
+### Fixed
+
+- **Photos that a backup made slightly too large now open.** With 1.1.3 or
+  earlier the unit could say BACKUP HIDDEN for a photo just over 2,000,000 bytes
+  and then not open it. Stego Import now opens those of v1.0.5 or later, and
+  hiding a backup refuses a result over that size
+  ([STEGANOGRAPHY.md](docs/STEGANOGRAPHY.md)).
+- **Overwriting a backup in a photo's metadata now removes the old one.** A
+  photo overwritten with 1.1.3 or earlier can still carry the backup it
+  replaced, with the descriptor that opens it: start again from a photo that
+  never held a backup, and delete the old file.
+- **One wrong answer from an SD card no longer costs the other files.** The
+  unit reads the card's records twice before it changes them, and a delete and
+  a format read back what they wrote. If a card of more than 2 GB ever showed
+  "SD v2 (Standard)" in Settings, check that its backups still open.
+
+Also: a double tap on OK could store a seed with no passphrase after "No
+match", or answer a card question unread. The descriptor's preview could lose
+its end: **open every photo made with 1.1.3 or earlier with the descriptor you
+wrote.** A slow card, a crafted picture or a P4 sound could stop the unit.
+
 ## [1.1.3]: 2026-12-21
 
 ### Added
@@ -219,6 +277,7 @@ wallet can use.
   which ended in v1.0.5, are not recognised: move their funds with an earlier
   release first.
 
+[1.1.4]: https://github.com/InKasWeRust/KasSigner/releases/tag/v1.1.4
 [1.1.3]: https://github.com/InKasWeRust/KasSigner/releases/tag/v1.1.3
 [1.1.2]: https://github.com/InKasWeRust/KasSigner/releases/tag/v1.1.2
 [1.1.1]: https://github.com/InKasWeRust/KasSigner/releases/tag/v1.1.1

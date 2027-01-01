@@ -93,7 +93,7 @@ impl<'b, const N: usize> Flow<'b, N> {
 
     pub(super) fn on_home(&mut self, event: Event<'_>) -> Option<Command> {
         // The logo held wipes everything, silently; lifting or sliding off
-        // before the time does nothing.
+        // before the time does nothing, nor does a panel no longer read.
         let scale = self.scale;
         let on_logo = |x, y| brand::target(scale, x, y) == Some(brand::Target::Logo);
         match event {
@@ -214,8 +214,9 @@ impl<'b, const N: usize> Flow<'b, N> {
                 | State::BackupSealing { .. }
                 | State::RestoreOpening { .. }
                 | State::OverwriteOpening { .. }
+                | State::ReopenOpening
                 | State::StegoSealing { .. }
-                | State::StegoEmbedding
+                | State::StegoEmbedding { .. }
                 | State::StegoReading
                 | State::StegoOpening { .. }
                 | State::CardBusy(_)
@@ -232,14 +233,18 @@ impl<'b, const N: usize> Flow<'b, N> {
     }
 
     /// Wipe everything a seed left: slots, wallet and keys, anything waiting,
-    /// typed or rolled, every lent buffer whole, a message, a file, a key,
-    /// address or kpub on show; a request through [`Flow::drop_request`].
+    /// typed or rolled, a message, a file, a key, address or kpub on show; a
+    /// request through [`Flow::drop_request`]. The lent buffers go whole,
+    /// but for the photo's and its copy's, too large for that: as far as
+    /// each was filled ([`Flow::stego_over`], [`Flow::unhide_over`]).
     /// The stack is scrubbed last; the caller sets the state.
     pub(super) fn wipe_everything(&mut self) {
         self.slots.wipe_all();
         self.unbacked = [false; N];
         self.uneven = (0, 0);
         self.made_later = false;
+        self.under_password = false;
+        self.reopen = Reopen::Off;
         self.checks.clear();
         self.drop_request();
         self.drop_keys();
@@ -295,6 +300,7 @@ impl<'b, const N: usize> Flow<'b, N> {
         self.reply_wallet = true;
         self.msg_held = 0;
         self.msg_read = 0;
+        self.msg_hash = None;
         self.msg_len = 0;
         self.drop_forming();
         if let Some(group) = self.group.as_mut() {
@@ -610,6 +616,7 @@ impl<'b, const N: usize> Flow<'b, N> {
             menu::Target::Item(i) if id == MenuId::Settings => match m.items[i].setting {
                 Some(Setting::Display) => self.state = State::Display,
                 Some(Setting::Audio) => self.state = State::Audio,
+                Some(Setting::TouchFilter) => self.state = State::TouchFilter,
                 Some(Setting::About) => self.state = State::About,
                 Some(Setting::Camera) if !self.knobs.is_empty() => {
                     // The board's lead setting first, the most often moved.

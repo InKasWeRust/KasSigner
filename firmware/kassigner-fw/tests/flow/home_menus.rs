@@ -346,7 +346,7 @@ fn about_goes_back_on_a_tap() {
 }
 
 /// A tap on the SD Card screen's target, with a card in the slot.
-fn on_sd(t: sd_card::Target) -> Event<'static> {
+pub(crate) fn on_sd(t: sd_card::Target) -> Event<'static> {
     tap_in(sd_card::zone(SCALE, t).expect("on the SD Card screen"))
 }
 
@@ -482,7 +482,7 @@ fn sd_card_checks_tests_and_formats() {
     // Format asks first; Cancel keeps the card.
     let out = f.step(on_sd(sd_card::Target::Format), &mut Live);
     assert_eq!(out.screen, Screen::CardFormat { hold: None });
-    f.step(answer(dialog::Target::Cancel), &mut Live);
+    f.touch(answer(dialog::Target::Cancel));
     assert_eq!(f.state(), State::Card);
 
     // Armed, lifted before the time: not formatted.
@@ -490,7 +490,7 @@ fn sd_card_checks_tests_and_formats() {
         unreachable!()
     };
     f.step(on_sd(sd_card::Target::Format), &mut Live);
-    let out = f.step(answer(dialog::Target::Accept), &mut Live);
+    let out = f.touch(answer(dialog::Target::Accept));
     assert_eq!(out.screen, Screen::CardFormat { hold: Some(0) });
     assert_eq!(out.command, None);
     let t = 20_000_000;
@@ -508,7 +508,7 @@ fn sd_card_checks_tests_and_formats() {
 
     // Held for the time: formatted.
     f.step(on_sd(sd_card::Target::Format), &mut Live);
-    f.step(answer(dialog::Target::Accept), &mut Live);
+    f.touch(answer(dialog::Target::Accept));
     let t = 40_000_000;
     f.step(Event::Tick { now_us: t }, &mut Live);
     f.step(Event::Press { x, y }, &mut Live);

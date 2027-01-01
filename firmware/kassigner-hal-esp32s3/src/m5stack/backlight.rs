@@ -55,7 +55,8 @@ pub const fn code_for(level: u8) -> u8 {
 /// The backlight.
 ///
 /// Owns a handle to the shared I2C bus. The rail must already have been set
-/// up by [`pmu::init_axp2101`], which leaves it on at full brightness.
+/// up by [`pmu::init_axp2101`], which leaves it off: the first level set
+/// turns it on.
 pub struct M5Backlight<I> {
     i2c: I,
 }

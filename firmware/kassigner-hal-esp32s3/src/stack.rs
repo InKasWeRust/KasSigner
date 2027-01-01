@@ -181,14 +181,15 @@ pub fn find_in_cleared(needle: &[u8], mut each: impl FnMut(usize)) -> u32 {
 }
 
 /// Bytes not zero in `from..to`, for the panic probe's look at the buffers
-/// a board's `quiesce` clears: its own statics and allocations, which it
-/// names, mapped while the unit runs.
-#[cfg(feature = "panic-probe")]
+/// a board's `quiesce` clears, and the wipe probe's at the decode worker's:
+/// statics and allocations of this crate, which names them, mapped while the
+/// unit runs.
+#[cfg(any(feature = "panic-probe", feature = "wipe-probe"))]
 pub(crate) fn set_in(from: usize, to: usize) -> usize {
     (from..to)
         .filter(|&at| {
-            // SAFETY: inside one of the board's own buffers, as the board's
-            // probe hook names them; volatile byte reads, never a write.
+            // SAFETY: inside one of this crate's own buffers, as its probe
+            // hooks name them; volatile byte reads, never a write.
             unsafe { core::ptr::read_volatile(at as *const u8) != 0 }
         })
         .count()

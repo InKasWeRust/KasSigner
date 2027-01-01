@@ -26,15 +26,21 @@
 #                               `release/build.sh`
 #
 # Added by hand, not being crates cargo-about sees: the Rust standard
-# library, compiled into all three; rusty-kaspa at the commit
+# library, compiled into all three, and the crates that come inside it, which
+# are not in the workspace's lock; rusty-kaspa at the commit
 # `kassigner-kaspa` pins, whose rules and test vectors the Kaspa crates
 # follow and are checked against (`kassigner-kaspa/tests/upstream.rs`); and
 # for the firmware, the fonts and icons drawn on the screen, Bosch's BMI270
-# microcode (M5Stack) and ESP-IDF, of which the bootloaders are built. Each
-# license file is read where the tree keeps it.
+# microcode (M5Stack), ESP-IDF, of which the bootloaders are built, and the
+# pieces of its C library that the Secure Boot ones hold. Each license file is
+# read where the tree keeps it.
 #
 # A new dependency or version changes the notices, and `--check` fails until
-# they are written again, so they never fall behind the lock.
+# they are written again, so they never fall behind the lock. The crates
+# inside the standard library are the exception: `--check` cannot see them
+# change, and whoever raises the compiler reads them again (`inside_core`,
+# below). So are the pieces of the C library: whoever raises ESP-IDF reads the
+# Secure Boot bootloaders' maps again (`inside_bootloaders`, below).
 
 set -eu
 
@@ -100,6 +106,123 @@ kaspa() {
         "$HERE/notices/rusty-kaspa-LICENSE"
 }
 
+# The crates that come inside the standard library of Rust 1.95.0. TO BE READ
+# AGAIN WHEN THE COMPILER CHANGES: nothing here notices a new version, or a
+# crate added or gone. They are the library's own `Cargo.lock`'s, at its
+# versions, for the targets each package is built for, and those its sources
+# take in whole by path. The texts in `notices/` are the crates' own files.
+# esp-rs's Rust 1.95.0.0, the firmware's compiler, has the same library, file
+# for file.
+
+# One of them: $1 its name and version, $2 its licenses, $3 where it comes
+# from, $4 its file in `notices/`.
+inside() {
+    kept "$1 ($2), inside Rust's standard library" "$3" "$HERE/notices/$4"
+}
+
+# In `core` and beside it, so in all three: the compiler's support routines,
+# the mathematics they hold, and the two crates `core` takes in by path.
+inside_core() {
+    inside "compiler_builtins 0.1.160" \
+        "MIT AND Apache-2.0 WITH LLVM-exception AND (MIT OR Apache-2.0)" \
+        "The compiler's support routines. <https://github.com/rust-lang/compiler-builtins>" \
+        compiler-builtins-LICENSE
+    inside "libm 0.2.16" "MIT" \
+        "In compiler_builtins. <https://github.com/rust-lang/compiler-builtins>" \
+        libm-LICENSE
+    inside "core_arch 0.1.5" "MIT OR Apache-2.0" \
+        "Used under MIT. <https://github.com/rust-lang/stdarch>" \
+        stdarch-LICENSE-MIT
+    inside "core_simd 0.1.0" "MIT OR Apache-2.0" \
+        "Used under MIT. <https://github.com/rust-lang/portable-simd>" \
+        portable-simd-LICENSE-MIT
+}
+
+# In `std` on every target, so in both SDK packages.
+inside_std() {
+    inside_core
+    inside "backtrace 0.3.76" "MIT OR Apache-2.0" \
+        "Used under MIT. <https://github.com/rust-lang/backtrace-rs>" \
+        backtrace-LICENSE-MIT
+    inside "cfg-if 1.0.4" "MIT OR Apache-2.0" \
+        "Used under MIT. <https://github.com/rust-lang/cfg-if>" \
+        cfg-if-LICENSE-MIT
+    inside "std_float 0.1.0" "MIT OR Apache-2.0" \
+        "Used under MIT. <https://github.com/rust-lang/portable-simd>" \
+        portable-simd-LICENSE-MIT
+    inside "hashbrown 0.16.1" "MIT OR Apache-2.0" \
+        "Used under MIT. <https://github.com/rust-lang/hashbrown>" \
+        hashbrown-LICENSE-MIT
+    inside "rustc-demangle 0.1.27" "MIT OR Apache-2.0" \
+        "Used under MIT. <https://github.com/rust-lang/rustc-demangle>" \
+        rustc-demangle-LICENSE-MIT
+}
+
+# In the browser's `std` only: its memory allocator. The library's `libc` is
+# empty there, and the crates that name a backtrace's functions, `inside_native`
+# below, are not compiled in.
+inside_browser() {
+    inside_std
+    inside "dlmalloc 0.2.11" "MIT OR Apache-2.0" \
+        "Used under MIT. <https://github.com/alexcrichton/dlmalloc-rs>" \
+        dlmalloc-LICENSE-MIT
+}
+
+# In the `std` of Apple's systems, Android and Linux only.
+inside_native() {
+    inside_std
+    inside "addr2line 0.25.1" "Apache-2.0 OR MIT" \
+        "Used under MIT. <https://github.com/gimli-rs/addr2line>" \
+        addr2line-LICENSE-MIT
+    inside "adler2 2.0.1" "0BSD OR MIT OR Apache-2.0" \
+        "Used under MIT. <https://github.com/oyvindln/adler2>" \
+        adler2-LICENSE-MIT
+    inside "gimli 0.32.3" "MIT OR Apache-2.0" \
+        "Used under MIT. <https://github.com/gimli-rs/gimli>" \
+        gimli-LICENSE-MIT
+    inside "libc 0.2.178" "MIT OR Apache-2.0" \
+        "Used under MIT. <https://github.com/rust-lang/libc>" \
+        libc-LICENSE-MIT
+    inside "memchr 2.7.6" "Unlicense OR MIT" \
+        "Used under MIT. <https://github.com/BurntSushi/memchr>" \
+        memchr-LICENSE-MIT
+    inside "miniz_oxide 0.8.9" "MIT OR Zlib OR Apache-2.0" \
+        "Used under MIT. <https://github.com/Frommi/miniz_oxide>" \
+        miniz_oxide-LICENSE-MIT
+    inside "object 0.37.3" "Apache-2.0 OR MIT" \
+        "Used under MIT. <https://github.com/gimli-rs/object>" \
+        object-LICENSE-MIT
+}
+
+# The pieces of picolibc, ESP-IDF's C library, in the Secure Boot bootloaders,
+# by the maps of the three built with ESP-IDF v6.1. TO BE READ AGAIN WHEN
+# ESP-IDF CHANGES: nothing here notices. The texts in `notices/` are the
+# headers of the files named; SiFive's only name their license, so the
+# BSD-2-Clause text, SPDX's, follows them. The maps also show pieces of
+# libgcc, whose runtime library exception asks for no text.
+
+# One license of them: $1 whose and which, $2 the bootloaders and files it
+# covers, $3 its file in `notices/`.
+picolibc() {
+    kept "picolibc, $1, in the Secure Boot bootloaders" \
+        "$2
+<https://github.com/espressif/picolibc>, tag esp-1.8.10_20251204, under
+newlib/libc. Whether the plain bootloaders hold any was not looked at." \
+        "$HERE/notices/$3"
+}
+
+inside_bootloaders() {
+    picolibc "Cygnus Support's license" \
+        "In all three, string/memcmp.c; in the ESP32-S3's, string/bzero.c too." \
+        picolibc-cygnus-LICENSE
+    picolibc "Tensilica's files (MIT)" \
+        "In the ESP32-S3's, machine/xtensa/memcpy.S and machine/xtensa/memset.S." \
+        picolibc-tensilica-LICENSE
+    picolibc "SiFive's files (BSD-2-Clause)" \
+        "In both ESP32-P4's, machine/riscv/memcpy-asm.S and machine/riscv/memset.S." \
+        picolibc-sifive-LICENSE
+}
+
 # The crates compiled in: $1 the crate's folder, $2 the configuration beside
 # this script, then any of cargo's options.
 crates() {
@@ -111,12 +234,18 @@ crates() {
         -m "$ROOT/$dir/Cargo.toml" "$HERE/about.hbs"
 }
 
-# An SDK package's notices on stdout: $1 its crate's folder, $2 what it is.
+# An SDK package's notices on stdout: $1 its crate's folder, $2 what it is,
+# $3 whose standard library it holds: `browser` or `native`.
 sdk() {
     opening "$2" "$SDK_OWN"
     kept "The Rust standard library (MIT OR Apache-2.0), compiled in" \
         "Used under MIT. <https://github.com/rust-lang/rust>" \
         "$HERE/notices/rust-LICENSE-MIT"
+    case "$3" in
+        browser) inside_browser ;;
+        native) inside_native ;;
+        *) echo "sdk: browser or native, not '$3'" >&2; exit 1 ;;
+    esac
     kaspa
     crates "$1" about.toml
 }
@@ -128,6 +257,7 @@ firmware() {
     kept "The Rust standard library's core and alloc (MIT OR Apache-2.0), compiled in" \
         "Used under MIT. <https://github.com/rust-lang/rust>" \
         "$HERE/notices/rust-LICENSE-MIT"
+    inside_core
     kaspa
     kept "Lato (SIL Open Font License 1.1), drawn as the screen's text" \
         "$FONTS: Lato-Regular.ttf, Lato-Bold.ttf" \
@@ -149,19 +279,20 @@ firmware() {
 commit fff9895c82d744c7237be8847347bdd1b07c6643. The plain bootloader in
 each kassigner-<version>-<board>-full.bin is ESP-IDF's as espflash ships it." \
         "$HERE/notices/esp-idf-LICENSE"
+    inside_bootloaders
     crates "$1" about-firmware.toml --no-default-features --features "m5stack waveshare p4"
 }
 
 # One file's notices on stdout, from the arguments `notices` takes.
 made() {
     case "$1" in
-        sdk) sdk "$2" "$3" ;;
+        sdk) sdk "$2" "$3" "$4" ;;
         firmware) firmware "$2" ;;
     esac
 }
 
 # One file, written or checked: $1 sdk or firmware, $2 its crate's folder,
-# $3 for an SDK package, what it is.
+# $3 and $4 for an SDK package, what it is and `browser` or `native`.
 notices() {
     file="$ROOT/$2/THIRD_PARTY_NOTICES"
     if [ "$MODE" = "--check" ]; then
@@ -176,7 +307,9 @@ notices() {
 }
 
 status=0
-notices sdk crates/kassigner-sdk-wasm "The KasSigner SDK's browser package (kassigner_sdk)"
-notices sdk crates/kassigner-sdk-ffi "The KasSigner SDK's native library (kassigner_sdk_ffi)"
+notices sdk crates/kassigner-sdk-wasm "The KasSigner SDK's browser package (kassigner_sdk)" \
+    browser
+notices sdk crates/kassigner-sdk-ffi "The KasSigner SDK's native library (kassigner_sdk_ffi)" \
+    native
 notices firmware firmware/kassigner-signer
 exit "$status"

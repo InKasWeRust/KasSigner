@@ -68,15 +68,17 @@ pub struct Totals {
 
 /// What TX REVIEW and CONFIRM SEND? say under the totals: the inputs and
 /// outputs counted, and a multisig spend's M and N, or, `unchecked`, that no
-/// group is held to check the spend against ([`unchecked_line`]). Both
-/// screens say the same: the warning is on the last one before the
-/// signature too, and stands whether the inputs share one M of N or not.
+/// group held checks the spend: none is held, or, `held`, one is and the
+/// inputs are not matched to it ([`unchecked_line`]). Both screens say the
+/// same: the warning is on the last one before the signature too, and stands
+/// whether the inputs share one M of N or not.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Counted {
     pub inputs: usize,
     pub outputs: usize,
     pub group: Option<(usize, usize)>,
     pub unchecked: bool,
+    pub held: bool,
 }
 
 /// Whether an output is the seed's own, and where.
@@ -98,15 +100,17 @@ pub enum Change {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shown<'a> {
     /// TX REVIEW; `group`, a multisig spend's M and N, none when its inputs
-    /// share none; `unchecked` when no group is held to check its inputs and
-    /// change against, which the line under the counts then says
-    /// ([`unchecked_line`]), with the M of N or without.
+    /// share none; `unchecked` when no group held checks its inputs and
+    /// change, none being held or, `held`, the inputs not being matched to
+    /// the held one, which the line under the counts then says
+    /// ([`unchecked_line`]).
     Summary {
         totals: Totals,
         inputs: usize,
         outputs: usize,
         group: Option<(usize, usize)>,
         unchecked: bool,
+        held: bool,
     },
     /// OUTPUT n, `number` counting from 1; `value` in sompi.
     Output {
@@ -263,6 +267,7 @@ pub fn draw(
             outputs,
             group,
             unchecked,
+            held,
         } => {
             header(band, scale, kit, "TX REVIEW");
             rows(band, scale, kit, &totals, (76, 0));
@@ -271,6 +276,7 @@ pub fn draw(
                 outputs,
                 group,
                 unchecked,
+                held,
             };
             notes(band, scale, kit, &counted, (170, GROUP_BASE));
         }
@@ -531,15 +537,24 @@ const GROUP_BASE: i32 = 196;
 /// is marked CHANGE.
 pub const UNCHECKED: &str = "No Descriptor: change unchecked";
 
+/// The same when a group is held and the spend's inputs are not shown to be
+/// its. They may still be its: a file can leave out, or have wrong, the
+/// places that would show it.
+pub const NOT_MATCHED: &str = "Descriptor not matched: change unchecked";
+
 /// Room for [`unchecked_line`]: two numbers of up to three digits, " of ",
 /// ". " and [`UNCHECKED`].
 const UNCHECKED_MAX: usize = 3 + 4 + 3 + 2 + UNCHECKED.len();
 
-/// The line for a multisig spend with no group held: `M of N. ` where the
-/// inputs share one, then [`UNCHECKED`]. Inputs of more than one shape (a
-/// single key's beside a multisig's, or two thresholds) share no M of N,
-/// and the warning stands without it: it is what must not go unsaid.
-pub fn unchecked_line(shape: Option<(usize, usize)>, out: &mut [u8]) -> &str {
+/// The line for a multisig spend no group held checks. With one `held`,
+/// [`NOT_MATCHED`] alone: an M of N before it would not fit. Else `M of N. `
+/// where the inputs share one, then [`UNCHECKED`]. Inputs of more than one
+/// shape (a single key's beside a multisig's, or two thresholds) share no M
+/// of N, and the warning stands without it: it is what must not go unsaid.
+pub fn unchecked_line(shape: Option<(usize, usize)>, held: bool, out: &mut [u8]) -> &str {
+    if held {
+        return NOT_MATCHED;
+    }
     let mut k = 0;
     if let Some((m, n)) = shape {
         k = Part::Number(m).write(out, k);
@@ -559,8 +574,9 @@ const CONFIRM_GROUP: i32 = 176;
 
 /// Under the totals: the counts in gray and, at design rows
 /// `(counts, group)`, a group's M of N in orange, or in the warning's colour
-/// that no group is held ([`unchecked_line`]). Never the orange M of N for
-/// a spend no group was checked against: that is a checked group's look.
+/// that no group held checks the spend ([`unchecked_line`]). Never the
+/// orange M of N for a spend no group was checked against: that is a
+/// checked group's look.
 fn notes(
     band: &mut Band<'_>,
     scale: Scale,
@@ -573,7 +589,7 @@ fn notes(
     band.text_centered(kit.body, scale.x(160), scale.y(counts_y), TEXT_DIM, said);
     if counted.unchecked {
         let mut line = [0u8; UNCHECKED_MAX];
-        let said = unchecked_line(counted.group, &mut line);
+        let said = unchecked_line(counted.group, counted.held, &mut line);
         band.text_centered(kit.body, scale.x(160), scale.y(group_y), WARN, said);
     } else if let Some((m, n)) = counted.group {
         let mut note = [0u8; 24];

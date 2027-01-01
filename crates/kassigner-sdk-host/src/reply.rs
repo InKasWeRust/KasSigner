@@ -14,7 +14,7 @@ use kassigner_kaspa::tx::{
     EntryDetails, Outpoint, ScriptPublicKey, TransactionInput, TransactionOutput, UtxoEntry,
 };
 use kassigner_protocol::check::Signers;
-use kassigner_protocol::kspt::InputSignature;
+use kassigner_protocol::kspt::{InputSignature, SIGNATURE_LEN};
 use kassigner_sdk::node::{self, Encoding, Params};
 use kassigner_sdk::reply::{self, FinalScratch, SafeScratch, Scratch, Shape, Spend};
 
@@ -69,6 +69,10 @@ pub(crate) const SPEND: Spend<'static> = Spend {
     signatures: &[],
     bound: false,
 };
+
+/// Bytes a signature takes in a KSPT: its key's position, its sighash type
+/// and itself.
+const SIGNATURE_RECORD: usize = 2 + SIGNATURE_LEN;
 
 /// Bytes the unlocking scripts of a profile's inputs take at most.
 pub(crate) fn unlocks_len(p: &kassigner_sdk::Profile) -> usize {
@@ -179,7 +183,18 @@ fn merge(request: Option<&[u8]>, replies: &[&[u8]], profile: &Profile) -> Result
         outputs: &mut outputs,
     };
     let mut sigs = vec![InputSignature::EMPTY; p.max_inputs * p.max_sigs_per_input];
-    let mut out = vec![0u8; p.max_reassembled];
+    // The longest given and every signature that can be added to it: past
+    // `max_reassembled`, which bounds what a camera puts together, and no
+    // unit scans a merged reply. An input whose redeem script a reply
+    // supplies (KCC-3's, 34 bytes) takes one signature, so its other places
+    // cover the script.
+    let longest = request
+        .iter()
+        .chain(replies)
+        .map(|bytes| bytes.len())
+        .max()
+        .unwrap_or(0);
+    let mut out = vec![0u8; longest + sigs.len() * SIGNATURE_RECORD];
     let n = match request {
         Some(request) => reply::merge(request, replies, p, &mut scratch, &mut sigs, &mut out),
         None => reply::merge_signed(replies, p, &mut scratch, &mut sigs, &mut out),
@@ -260,8 +275,8 @@ impl Finalized {
 /// # Errors
 ///
 /// As [`read_reply`]; `Signatures { input, have, need }` for an input
-/// short of its threshold; `Unlock(..)`, `Mass`,
-/// `FeeTooLow { fee, minimum }`, `Dust { output }`.
+/// short of its threshold; `Unlock(..)`, `Budget { input }`, `Mass`,
+/// `StorageMass { mass }`, `FeeTooLow { fee, minimum }`, `Dust { output }`.
 pub fn finalize_reply(
     request: &[u8],
     reply: &[u8],

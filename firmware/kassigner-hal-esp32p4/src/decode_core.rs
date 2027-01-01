@@ -23,12 +23,13 @@
 //! atomic orders every handoff, so the plain statics behind it (buffer,
 //! result) never race: each side touches them only in the states it owns.
 //!
-//! The plane buffer, a static of 57,600 bytes in the square mode, is the
+//! The plane buffer, a static of 55,440 bytes in the square mode, is the
 //! price of decoding beside the capture rather than in the frame buffer
-//! between captures. The worker's 24 KB stack is a static too (the
-//! Waveshare S3's is 48 KB; `rqrr`'s frames are smaller on the P4), with
-//! the stack guard to say if it is short. The decode works in `SCRATCH`,
-//! its bit stream and corrected bytes, which every decode leaves wiped.
+//! between captures. The worker's 24 KB stack is a static too, as large as
+//! the M5's (the Waveshare S3's is 48 KB); `rqrr`'s frames are nearly the
+//! same size on both chips. The stack guard is there to say if it is short.
+//! The decode works in `SCRATCH`, its bit stream and corrected bytes, which
+//! every decode leaves wiped.
 //!
 //! A cancel drains the job and wipes the plane ([`cancel`]); after every job
 //! core 1 zeroes its own stack below the loop ([`core1_main`]).
@@ -119,6 +120,36 @@ pub fn fill_image(len: usize, fill: impl FnOnce(&mut [u8])) -> bool {
 pub fn probe_image() -> (usize, usize) {
     let at = core::ptr::addr_of!(IMAGE) as usize;
     (at, at + IMAGE_BYTES)
+}
+
+/// Bytes not zero in the last code's bytes and in its picture, for the wipe
+/// probe. `None`, and nothing read, unless the worker is `IDLE` and nobody
+/// is filling the image: with a job posted, running or not yet taken, either
+/// may rightly hold a code.
+#[cfg(feature = "wipe-probe")]
+pub fn probe_held() -> Option<(usize, usize)> {
+    held_at(0)
+}
+
+/// [`probe_held`] in memory itself, past the data cache.
+#[cfg(feature = "wipe-probe")]
+pub fn probe_held_in_memory() -> Option<(usize, usize)> {
+    held_at(crate::stack::UNCACHED_OFFSET)
+}
+
+/// The two counts, both buffers read `offset` above where they are: zero, or
+/// [`crate::stack::UNCACHED_OFFSET`].
+#[cfg(feature = "wipe-probe")]
+fn held_at(offset: usize) -> Option<(usize, usize)> {
+    if STATE.load(Ordering::Acquire) != IDLE || FILLING.load(Ordering::Acquire) {
+        return None;
+    }
+    let code = core::ptr::addr_of!(PAYLOAD) as usize + offset;
+    let picture = core::ptr::addr_of!(IMAGE) as usize + offset;
+    Some((
+        crate::stack::set_in(code, code + MAX_PAYLOAD),
+        crate::stack::set_in(picture, picture + IMAGE_BYTES),
+    ))
 }
 
 /// Core 0: hand the filled buffer to the worker. `false` if the job is

@@ -355,6 +355,7 @@ fn address_exported_saves_the_address() {
     f.step(key(page, keyboard::Key::Ok), &mut Live);
     job(&mut f, &mut sd, Job::Exists);
     assert_eq!(f.state(), State::KpubEncrypt, "ENCRYPT FILE? first");
+    read(&mut f);
     f.touch(answer(dialog::Target::Accept));
     job(&mut f, &mut sd, Job::Write);
     assert_eq!(f.saved_text(), "!! Address Saved !!");
@@ -364,11 +365,7 @@ fn address_exported_saves_the_address() {
     let n = read_file(&mut sd, &info, &entry, &mut out).unwrap();
     assert_eq!(&out[..n], address.as_bytes());
     first_tick(&mut f);
-    f.step(
-        Event::Tick {
-            now_us: HOME_US + card_done_us(Job::Write, Outcome::Written),
-        },
-        &mut Live,
-    );
+    let now_us = f.now_us() + card_done_us(Job::Write, Outcome::Written);
+    f.step(Event::Tick { now_us }, &mut Live);
     assert_eq!(f.state(), State::AddressDone, "back to ADDRESS EXPORTED");
 }

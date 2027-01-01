@@ -43,7 +43,8 @@ pub enum Event<'e> {
     Tap { x: u16, y: u16 },
     /// A finger is down, here; a hold is measured from it.
     Press { x: u16, y: u16 },
-    /// A finger that is down moved here.
+    /// A finger that is down moved here; to [`crate::touch::OFF_PANEL`] when
+    /// the panel could no longer be read, and then no tap follows.
     Drag { x: u16, y: u16 },
     /// A payload reassembled from its frames.
     Payload(&'e [u8]),
@@ -64,6 +65,10 @@ pub enum Event<'e> {
     /// at each read. Read alone for [`SEED_HINT_US`], it is taken for the
     /// seed, and the scan screen says how else to load it.
     LastFrameOrSeed,
+    /// The scanner read a frame of a transmission in more frames than it
+    /// holds ([`crate::scan::Step::TooLong`]): refused, the camera off. Never
+    /// a SeedQR or a kpub in one code, whose bytes the scanner tells apart.
+    TooManyFrames,
     /// A camera sample for the seed: the delta between two frames.
     CameraSample(&'e [u8]),
     /// An IMU sample for the seed.

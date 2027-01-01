@@ -28,8 +28,9 @@
 use zeroize::Zeroize;
 
 pub use rqrr::Scratch;
-/// The most bytes one code holds, the vendored decoder's limit: an `out` of
-/// [`Decoder::decode`] this long reads any code.
+/// The vendored decoder's limit on one code's bytes: an `out` of
+/// [`Decoder::decode`] this long is never too small. The codes it reads,
+/// versions 1 to 13, hold 425 bytes at most, or 1,022 digits.
 pub use rqrr::MAX_PAYLOAD_SIZE;
 
 /// The decoder over the memory it works in, held for as long as it lives.
@@ -39,7 +40,7 @@ pub struct Decoder<'a> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DecodeError {
-    /// No QR grid was found in the frame.
+    /// No QR grid was found in the frame, or only of a version past 13.
     NotFound,
     /// A grid was found but did not decode: damage, or not a QR code.
     Unreadable,
@@ -81,6 +82,10 @@ impl<'a> Decoder<'a> {
     ///
     /// The adaptive threshold's window is about `w / denom` pixels; the
     /// right `denom` depends on the optics, so the device picks it.
+    ///
+    /// Versions 1 to 13 are read: a larger code is `NotFound`. So may be a
+    /// frame of many codes: the vendored decoder tries the first 8 groups of
+    /// finder patterns, and those may be of corners of different codes.
     pub fn decode(
         &mut self,
         w: usize,

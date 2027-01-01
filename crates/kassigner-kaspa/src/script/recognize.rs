@@ -12,15 +12,18 @@
 //! The standard forms have exact byte layouts upstream defines; KCC-3's
 //! redeem script ([`kcc3_key`]) is a wallet convention kaspanet publishes,
 //! exact all the same. Nothing else belongs here: recognising a covenant
-//! means knowing a construction somebody wrote. Those render through the
-//! disassembler, as the wire format has no covenant type byte: a
-//! self-declared label comes from the party a signer exists to distrust.
+//! means knowing a construction somebody wrote. The wire format has no
+//! covenant type byte either: a self-declared label comes from the party a
+//! signer exists to distrust. No page shows such a script, so a unit refuses
+//! an output locked by one directly, and a coin of its own under one no page
+//! names. An output to a script's hash is shown as its address, whatever the
+//! script.
 //!
 //! The engine accepts more than this recognises: at the pin script numbers
 //! need not be minimal (`crypto/txscript/src/data_stack.rs`), so a redeem
 //! script with a non-minimal count runs, while [`parse_multisig`] reads
 //! counts only as `ScriptBuilder::add_i64` writes them. The safe direction:
-//! such a script is shown as it is, not named a multisig.
+//! such a script is not named a multisig, and a unit refuses it.
 
 use super::{Disassembler, Step};
 use crate::address::Version;

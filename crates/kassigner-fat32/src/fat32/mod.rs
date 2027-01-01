@@ -49,8 +49,11 @@ pub enum Fat32Error {
     /// The card does not hold a filesystem this can use; the message says
     /// what was wrong.
     Format(&'static str),
-    /// Data written over a file read back as other bytes (a worn or
-    /// counterfeit card). The file it was to replace is as it was.
+    /// Data written over a file read back as other bytes, or its space is not
+    /// marked as used: a worn card, or a counterfeit one that drops what does
+    /// not fit. The file it was to replace is as it was. A counterfeit card
+    /// that sends blocks past its real end back to its start gives back what
+    /// was written, and is not told by this.
     ReadBack,
 }
 
@@ -65,7 +68,7 @@ impl From<block::Error> for Fat32Error {
 // ═══════════════════════════════════════════════════════════════
 
 /// FAT32 Boot Sector / BPB (BIOS Parameter Block)
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Fat32Info {
     pub bytes_per_sector: u16,
     pub sectors_per_cluster: u8,
@@ -257,7 +260,7 @@ impl Fat32Info {
 }
 
 /// FAT32 directory entry (32 bytes)
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct DirEntry {
     pub name: [u8; 11],
     pub attr: u8,
@@ -267,6 +270,19 @@ pub struct DirEntry {
 }
 
 impl DirEntry {
+    /// Refuse, before the entry at `off` of a sector read again is changed,
+    /// one that is not this entry, as a walk found it.
+    ///
+    /// # Errors
+    ///
+    /// `Format("Card misread, try again")`.
+    fn still_at(&self, buf: &[u8; 512], off: usize) -> Result<(), Fat32Error> {
+        match Self::from_bytes(&buf[off..off + 32]) {
+            Some(now) if now == *self => Ok(()),
+            _ => Err(Fat32Error::Format(MISREAD)),
+        }
+    }
+
     /// Parse a FAT32 directory entry from 32 raw bytes.
     pub fn from_bytes(data: &[u8]) -> Option<Self> {
         if data.len() < 32 {
@@ -390,21 +406,32 @@ pub fn to_83_name(filename: &[u8]) -> [u8; 11] {
 // Mounting
 // ═══════════════════════════════════════════════════════════════
 
+/// What a mount says of a card with no FAT32 volume it may use.
+const NO_FAT32: Fat32Error = Fat32Error::Format("No FAT32 filesystem found");
+
 /// Mount FAT32: read BPB, return Fat32Info. Call inside a board's card session.
 /// Handles superfloppy (BPB at sector 0), MBR with FAT32 partition, and
 /// cards reformatted by macOS/Windows (which may add a partition table).
 /// Under either table, MBR or GPT, a volume larger than its partition is
-/// refused.
+/// refused, and so is one that a table of other partitions does not list, or
+/// that is under an ExFAT or NTFS file system with no table.
 pub fn mount_fat32<D: BlockDevice>(dev: &mut D) -> Result<Fat32Info, Fat32Error> {
     let mut sector = [0u8; 512];
     dev.read(0, &mut sector)?;
     // Read before the sector is reused: whether a GPT stands behind it.
     let guarded = protective(&sector);
+    // Likewise what a table lists, when it lists partitions and no FAT32.
+    let listed = other_partitions(&sector);
 
     // Strategy 1: Sector 0 is a BPB (superfloppy) — jump byte + 0x55AA
     if (sector[0] == 0xEB || sector[0] == 0xE9) && sector[510] == 0x55 && sector[511] == 0xAA {
         if let Ok(info) = Fat32Info::from_boot_sector(&sector) {
             return on_the_card(dev, 0, info);
+        }
+        // The boot sector of a file system that has the whole card: a volume
+        // found further on is an old one, under its files.
+        if matches!(&sector[3..11], b"EXFAT   " | b"NTFS    ") {
+            return Err(NO_FAT32);
         }
     }
 
@@ -440,7 +467,9 @@ pub fn mount_fat32<D: BlockDevice>(dev: &mut D) -> Result<Fat32Info, Fat32Error>
     //
     // On a GPT card the table has the last word, as the MBR has above: the
     // volume a probe finds must be a partition of it and end inside it, or
-    // its last clusters would be over whatever follows.
+    // its last clusters would be over whatever follows. A table that lists
+    // partitions and none of FAT32 has it too: a volume it does not list is
+    // an old one, under whatever took its place.
     for &probe_lba in &[2048u32, 8192, 32768, 1] {
         if dev.read(probe_lba, &mut sector).is_ok()
             && (sector[0] == 0xEB || sector[0] == 0xE9)
@@ -448,6 +477,14 @@ pub fn mount_fat32<D: BlockDevice>(dev: &mut D) -> Result<Fat32Info, Fat32Error>
             && sector[511] == 0xAA
         {
             if let Ok(info) = Fat32Info::from_boot_sector(&sector) {
+                if let Some(listed) = listed {
+                    let holds = |&(first, sectors): &(u32, u32)| {
+                        first == probe_lba && info.total_sectors <= sectors
+                    };
+                    if !listed.iter().any(holds) {
+                        continue;
+                    }
+                }
                 if guarded {
                     match gpt_partition(dev, probe_lba)? {
                         Gpt::Absent => {}
@@ -466,7 +503,28 @@ pub fn mount_fat32<D: BlockDevice>(dev: &mut D) -> Result<Fat32Info, Fat32Error>
         }
     }
 
-    Err(Fat32Error::Format("No FAT32 filesystem found"))
+    Err(NO_FAT32)
+}
+
+/// [`mount_fat32`] for a job that writes: the layout is read twice from the
+/// card, and must be the same. Every write goes where it says, so one wrong
+/// number in it, in a boot sector that still agrees with itself, would send
+/// them all over other files. Nothing is written by then.
+///
+/// # Errors
+///
+/// `Format("Card misread, try again")` for two unlike layouts, or a layout
+/// one time and none the other; as [`mount_fat32`].
+pub fn mount_to_write<D: BlockDevice>(dev: &mut D) -> Result<Fat32Info, Fat32Error> {
+    let first = mount_fat32(dev);
+    if let Err(Fat32Error::Device(e)) = first {
+        return Err(e.into());
+    }
+    match (first, mount_fat32(dev)) {
+        (_, Err(Fat32Error::Device(e))) => Err(e.into()),
+        (first, second) if first == second => first,
+        _ => Err(Fat32Error::Format(MISREAD)),
+    }
 }
 
 /// `info`, a volume `lba` sectors into the card, if it ends on the card; one
@@ -495,6 +553,34 @@ fn on_the_card<D: BlockDevice>(
 /// with no such table, is not a GPT.
 fn protective(mbr: &[u8; 512]) -> bool {
     mbr[510] == 0x55 && mbr[511] == 0xAA && (0..4).any(|i| mbr[446 + i * 16 + 4] == 0xEE)
+}
+
+/// The partitions of an MBR that lists at least one and none that is FAT32
+/// or stands for a GPT: the first sector and the sectors of each, `(0, 0)`
+/// for an entry not in use. `None` for any other sector 0: one that names
+/// a FAT32 partition, hidden or not, right or wrong, a table with nothing in it, or no
+/// table, as where a file system's own boot sector is.
+///
+/// Every entry of a table starts with 0x00 or 0x80; other bytes there are
+/// boot code.
+fn other_partitions(mbr: &[u8; 512]) -> Option<[(u32, u32); 4]> {
+    if mbr[510] != 0x55 || mbr[511] != 0xAA {
+        return None;
+    }
+    let mut listed = [(0u32, 0u32); 4];
+    for (i, slot) in listed.iter_mut().enumerate() {
+        let e = &mbr[446 + i * 16..462 + i * 16];
+        let first = u32::from_le_bytes([e[8], e[9], e[10], e[11]]);
+        let sectors = u32::from_le_bytes([e[12], e[13], e[14], e[15]]);
+        match (e[0], e[4]) {
+            // FAT32, FAT32 hidden, and the entry in front of a GPT.
+            (0x00 | 0x80, 0x0B | 0x0C | 0x1B | 0x1C | 0xEE) => return None,
+            (0x00 | 0x80, 0x00) => {}
+            (0x00 | 0x80, _) => *slot = (first, sectors),
+            _ => return None,
+        }
+    }
+    listed.iter().any(|&(_, n)| n != 0).then_some(listed)
 }
 
 /// What a card's GPT says of a volume found at `lba`.

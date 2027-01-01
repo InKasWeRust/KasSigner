@@ -14,15 +14,20 @@
 //!
 //! 1. **The photo's own,** its TIFF block copied whole so every offset
 //!    holds, with a new first directory appended: the photo's entries and
-//!    our two, in tag order. The old directory stays, unreferenced.
-//! 2. **A software-export block,** for a photo with none. It names a
-//!    program rather than a camera, which would not match a messaging app's
-//!    quantization tables; program and date come from the caller's random
-//!    bytes.
+//!    our two, in tag order. The old directory stays, unreferenced, its
+//!    own two of ours and their values zeroed: the metadata keeps nothing
+//!    of the backup it replaces. The picture is the other carrier's.
+//! 2. **A software-export block,** for a photo with none, or with one too
+//!    large or too damaged to carry forward: then only the photo's
+//!    orientation is taken from it. It names a program rather than a
+//!    camera, which would not match a messaging app's quantization tables;
+//!    program and date come from the caller's random bytes.
 //! 3. **Two entries,** when the frame's size cannot be read: findable, but
 //!    a backup that opens beats none.
 //!
 //! Each is read back before use; one that fails drops to the next.
+
+use core::ops::Range;
 
 use kassigner_jpeg::exif::{tag, Field, Kind, Tiff, Writer, USER_COMMENT_CHARSET};
 use kassigner_jpeg::segment;
@@ -86,7 +91,8 @@ pub fn read_descriptor(file: &[u8]) -> Option<&[u8]> {
 }
 
 /// Build the block for `file` into `out`: the photo's own carried forward,
-/// else the software-export one (named and dated from `random`), else the
+/// else the software-export one (named and dated from `random`, turned as
+/// the photo's own block says), else the
 /// minimal one, each read back first. Returns the block's length.
 ///
 /// # Errors
@@ -114,8 +120,9 @@ pub fn build(
     if out.len() < APP1_TEMPLATE_MAX {
         return Err(ExifError::BufferTooSmall);
     }
-    if let Some((w, h)) = segment::dimensions(file) {
-        if let Ok(n) = template(descriptor, payload, w, h, random, out) {
+    if let Some(size) = segment::dimensions(file) {
+        let turned = orientation(file);
+        if let Ok(n) = template(descriptor, payload, size, turned, random, out) {
             if reads_back(&out[..n], descriptor, payload) {
                 return Ok(n);
             }
@@ -140,7 +147,7 @@ fn reads_back(app1: &[u8], descriptor: &[u8], payload: &[u8]) -> bool {
 /// Put `app1` after the leading APP0s of the JPEG in `buf[..len]`, every
 /// old EXIF block taken out, and return the new length. In place, since for
 /// Both `buf` already holds the re-encoded photo. `buf` holds at least
-/// `len + app1.len()`.
+/// `len + app1.len()`; what the photo leaves past its new length is zeroed.
 pub fn place(buf: &mut [u8], len: usize, app1: &[u8]) -> Result<usize, ExifError> {
     if len > buf.len() || buf.len() - len < app1.len() {
         return Err(ExifError::BufferTooSmall);
@@ -148,16 +155,8 @@ pub fn place(buf: &mut [u8], len: usize, app1: &[u8]) -> Result<usize, ExifError
     if !segment::is_jpeg(&buf[..len]) {
         return Err(ExifError::Jpeg(JpegError::NotJpeg));
     }
-    // Take out every EXIF block, last first, so earlier offsets hold.
-    let mut len = len;
-    loop {
-        let last = segment::segments(&buf[..len])
-            .filter(|s| segment::is_exif(&buf[..len], s))
-            .last();
-        let Some(seg) = last else { break };
-        buf.copy_within(seg.end..len, seg.start);
-        len -= seg.end - seg.start;
-    }
+    let before = len;
+    let len = take_out(buf, len, &mut 0);
     // Where ours goes: after the leading APP0s.
     let at = segment::segments(&buf[..len])
         .find(|s| s.marker != segment::APP0)
@@ -167,7 +166,65 @@ pub fn place(buf: &mut [u8], len: usize, app1: &[u8]) -> Result<usize, ExifError
     }
     buf.copy_within(at..len, at + app1.len());
     buf[at..at + app1.len()].copy_from_slice(app1);
-    Ok(len + app1.len())
+    let len = len + app1.len();
+    // A photo made shorter leaves its old end past the length, where a
+    // caller that wipes the photo it was given does not reach.
+    if len < before {
+        buf[len..before].fill(0);
+    }
+    Ok(len)
+}
+
+/// Take every EXIF block out of `buf[..len]`, and return the new length. One
+/// walk of the header, and each byte that stays is moved once at most: a photo
+/// made with thousands of blocks, taken out one at a time, could outlast a
+/// unit's watchdog. `work` goes up by the segments looked at, and the bytes
+/// passed between them and moved.
+fn take_out(buf: &mut [u8], len: usize, work: &mut usize) -> usize {
+    // What stays is in place up to `to`; still to come are `fills` fill
+    // bytes, and then all from `from` on.
+    let (mut to, mut fills, mut from) = (0, 0, 0);
+    let mut at = 2;
+    while let Some(seg) = segment::segment_from(&buf[..len], at) {
+        let passed = &buf[at..seg.start];
+        *work += 1 + passed.len();
+        if segment::is_exif(&buf[..len], &seg) {
+            let before = passed.iter().rev().take_while(|&&b| b == 0xFF).count();
+            let keep = from..seg.start - before;
+            if !keep.is_empty() {
+                to = settle(buf, to, fills, keep, work);
+                fills = 0;
+            }
+            fills += before;
+            from = seg.end;
+            // The last fill byte now comes just before what follows the
+            // block, and is read again with it.
+            if fills > 0 {
+                fills -= 1;
+                from -= 1;
+                buf[from] = 0xFF;
+            }
+            at = from;
+        } else if seg.marker == segment::SOS {
+            break;
+        } else {
+            at = seg.end;
+        }
+    }
+    settle(buf, to, fills, from..len, work)
+}
+
+/// Put `fills` fill bytes at `to` and `buf[part]` after them, and return
+/// where they end. `work` goes up by the bytes written.
+fn settle(buf: &mut [u8], to: usize, fills: usize, part: Range<usize>, work: &mut usize) -> usize {
+    let start = to + fills;
+    let end = start + part.len();
+    if part.start != start {
+        buf[to..start].fill(0xFF);
+        buf.copy_within(part, start);
+        *work += end - to;
+    }
+    end
 }
 
 /// Builder 1: the host's block carried forward with our two entries.
@@ -190,6 +247,16 @@ fn carry_forward(
     let mut w = Writer::new(out, t.little_endian)?;
     // The host block after its header, where it sat: its offsets hold.
     w.put(&block[8..])?;
+    // But not what ours replace: a backup's sealed seed and descriptor,
+    // which would stay readable in the file. Value first, then entry.
+    for e in t.entries(ifd0).filter(|e| OURS.contains(&e.tag)) {
+        if let (Some(len), Some(at)) = (e.value_len(), t.u32_at(e.at + 8)) {
+            if let (true, Ok(at)) = (len > 4, usize::try_from(at)) {
+                w.erase(at, len);
+            }
+        }
+        w.erase(e.at, e.raw.len());
+    }
     w.align()?;
     let new_ifd0 = w.offset();
     let desc_store = descriptor.len() + 1;
@@ -302,12 +369,28 @@ pub fn date_time(random: &[u8; RANDOM]) -> [u8; 19] {
     out
 }
 
+/// Which way up the photo's own block says it is, 1 to 8: upright, 1, with
+/// no block, or one that cannot be read or says anything else. For a block
+/// built in its place: a photo taken on its side would show on its side.
+fn orientation(file: &[u8]) -> u16 {
+    let said = || {
+        let seg = segment::exif_app1(file)?;
+        let t = Tiff::of_app1(&file[seg.start..seg.end])?;
+        let e = t.find(t.ifd0()?, tag::ORIENTATION)?;
+        if e.kind() != Some(Kind::Short) || e.count != 1 {
+            return None;
+        }
+        u16::try_from(t.field_u32(&e)?).ok()
+    };
+    said().filter(|o| (1..=8).contains(o)).unwrap_or(1)
+}
+
 /// Builder 2: a software-export block, little-endian.
 fn template(
     descriptor: &[u8],
     payload: &[u8],
-    width: u16,
-    height: u16,
+    (width, height): (u16, u16),
+    orientation: u16,
     random: &[u8; RANDOM],
     out: &mut [u8],
 ) -> Result<usize, ExifError> {
@@ -335,7 +418,7 @@ fn template(
 
     w.ifd(N0)?;
     write_description(&mut w, descriptor, desc_at)?;
-    w.short(tag::ORIENTATION, 1)?;
+    w.short(tag::ORIENTATION, orientation)?;
     w.entry(
         tag::X_RESOLUTION,
         Kind::Rational,
@@ -426,4 +509,122 @@ fn minimal(descriptor: &[u8], payload: &[u8], out: &mut [u8]) -> Result<usize, E
     w.put(payload)?;
     w.set_ifd0(ifd0 as u32);
     Ok(w.finish()?)
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+
+    use super::*;
+    use std::vec;
+
+    /// A photo in pieces.
+    type Pieces<'a> = &'a [&'a [u8]];
+
+    const SOI: &[u8] = b"\xFF\xD8";
+    const APP0: &[u8] = b"\xFF\xE0\0\x04JF";
+    /// An APP1 that is no EXIF.
+    const XMP: &[u8] = b"\xFF\xE1\0\x06http";
+    const OLD: &[u8] = b"\xFF\xE1\0\x0CExif\0\0abcd";
+    /// The smallest an EXIF block can be.
+    const EMPTY: &[u8] = b"\xFF\xE1\0\x08Exif\0\0";
+    const NEW: &[u8] = b"\xFF\xE1\0\x0BExif\0\0new";
+    const DQT: &[u8] = b"\xFF\xDB\0\x05qqq";
+    /// The scan and the end, with what looks like a block inside: past the
+    /// header, so no block.
+    const SCAN: &[u8] = b"\xFF\xDA\0\x03sdata\xFF\xE1\0\x08Exif\0\0\xFF\xD9";
+    const FILL: &[u8] = b"\xFF";
+
+    /// **Every old block goes, ours comes after the leading APP0s, and the
+    /// rest stays as it was, in order.** With none, one or several, together,
+    /// between other segments, after fill bytes, and thousands. What a
+    /// shorter photo leaves past its end is zeros, and no more is touched.
+    #[test]
+    fn old_blocks_go_and_the_rest_stays_in_order() {
+        let many = vec![EMPTY; 5_000];
+        let mut thousands = vec![SOI, APP0];
+        thousands.extend(&many);
+        thousands.push(XMP);
+        thousands.extend(&many);
+        thousands.extend([DQT, SCAN]);
+        let cases: [(&str, Pieces<'_>, Pieces<'_>); 9] = [
+            (
+                "none",
+                &[SOI, APP0, DQT, SCAN],
+                &[SOI, APP0, NEW, DQT, SCAN],
+            ),
+            ("one", &[SOI, OLD, DQT, SCAN], &[SOI, NEW, DQT, SCAN]),
+            (
+                "one, not first",
+                &[SOI, APP0, DQT, OLD, SCAN],
+                &[SOI, APP0, NEW, DQT, SCAN],
+            ),
+            (
+                "several together",
+                &[SOI, APP0, OLD, EMPTY, OLD, DQT, SCAN],
+                &[SOI, APP0, NEW, DQT, SCAN],
+            ),
+            (
+                "between others",
+                &[SOI, OLD, APP0, EMPTY, APP0, OLD, XMP, OLD, DQT, EMPTY, SCAN],
+                &[SOI, APP0, APP0, NEW, XMP, DQT, SCAN],
+            ),
+            (
+                "after fill bytes",
+                &[
+                    SOI, APP0, FILL, OLD, FILL, FILL, EMPTY, DQT, FILL, OLD, SCAN,
+                ],
+                &[SOI, APP0, FILL, FILL, FILL, NEW, DQT, FILL, SCAN],
+            ),
+            // The fill byte and what follows the block read as a segment, of
+            // a kind no program writes.
+            (
+                "a fill byte, then no marker",
+                &[SOI, FILL, OLD, b"\x20\0\x04zz", OLD, DQT, SCAN],
+                &[SOI, NEW, FILL, b"\x20\0\x04zz", DQT, SCAN],
+            ),
+            // Each fill byte joins a block cut off from its marker's first
+            // byte, once the block between them is gone.
+            (
+                "fill bytes, then blocks cut",
+                &[SOI, &[0xFF; 3], OLD, &EMPTY[1..], &OLD[1..], DQT, SCAN],
+                &[SOI, FILL, NEW, DQT, SCAN],
+            ),
+            ("thousands", &thousands, &[SOI, APP0, NEW, XMP, DQT, SCAN]),
+        ];
+        for (what, photo, expected) in cases {
+            let (photo, expected) = (photo.concat(), expected.concat());
+            let mut buf = photo.clone();
+            buf.extend([0xEE; 40]);
+            let n = place(&mut buf, photo.len(), NEW).unwrap();
+            assert!(buf[..n] == expected, "{what}");
+            let before = photo.len().max(n);
+            assert!(buf[n..before].iter().all(|&b| b == 0), "{what}: zeros");
+            assert!(buf[before..].iter().all(|&b| b == 0xEE), "{what}: past it");
+        }
+    }
+
+    /// **The work grows with the photo and not with its blocks times it**:
+    /// counted, each byte passed over or moved once at most, fill bytes too.
+    /// Taken out one at a time from the start, these blocks moved the photo
+    /// behind them thousands of times, past a unit's watchdog.
+    #[test]
+    fn a_photo_of_thousands_of_blocks_is_gone_through_once() {
+        for blocks in [0, 1, 100, 5_000] {
+            for fills in [0, 3] {
+                let mut photo = [SOI, &vec![0xFF; fills * 10_000]].concat();
+                for _ in 0..blocks {
+                    photo.extend(&vec![0xFF; fills]);
+                    photo.extend(EMPTY);
+                    photo.extend(&EMPTY[1..]);
+                    photo.extend(XMP);
+                }
+                photo.extend([DQT, SCAN, &[0x55; 200_000]].concat());
+                let len = photo.len();
+                let mut work = 0;
+                take_out(&mut photo, len, &mut work);
+                assert!(work <= 2 * len, "{blocks} blocks, {fills}: {work}");
+            }
+        }
+    }
 }

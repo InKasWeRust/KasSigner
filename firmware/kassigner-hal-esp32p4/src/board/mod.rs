@@ -36,10 +36,10 @@ use crate::drivers::{
 use esp_hal::{
     delay::Delay,
     gpio::{Flex, Level, Output, OutputConfig},
-    i2c::master::{Config as I2cConfig, I2c},
+    i2c::master::{Config as I2cConfig, I2c, SoftwareTimeout},
     peripherals::{Peripherals, GPIO28, GPIO54},
     spi::master::{Config as SpiConfig, Spi},
-    time::Rate,
+    time::{Duration, Rate},
 };
 
 /// Panel is 480x320 landscape, as the board is held (`MADCTL_DEFAULT`).
@@ -49,6 +49,15 @@ pub const LCD_H: u16 = 320;
 
 /// Shared I2C bus. Camera SCCB, touch, PMIC and audio codec all sit here.
 pub const I2C_HZ: u32 = 100_000;
+
+/// The longest a transaction on that bus may take. The longest made here is
+/// a touch read, eight bytes on the wire (the FT6336's address, register,
+/// address and five bytes; the GT911's point, the same): 0.75 ms at 100 kHz.
+/// By default esp-hal sets only the controller's two timers, which end one
+/// whose state machine stands still: one they miss would hold the main loop
+/// until the watchdog reset the unit. One that is cut ends as an error, and
+/// esp-hal resets the controller and frees the bus.
+pub const I2C_TIMEOUT: Duration = Duration::from_millis(10);
 
 /// 80 MHz, what the board is rated for. At 40 MHz, sending a full redraw's
 /// 307,200 bytes took 84 ms.
@@ -201,7 +210,9 @@ pub fn init(p: Peripherals) -> Result<Board<'static>, &'static str> {
     // ── Shared I2C ──────────────────────────────────────────────────────
     let bus = I2c::new(
         p.I2C0,
-        I2cConfig::default().with_frequency(Rate::from_hz(I2C_HZ)),
+        I2cConfig::default()
+            .with_frequency(Rate::from_hz(I2C_HZ))
+            .with_software_timeout(SoftwareTimeout::Transaction(I2C_TIMEOUT)),
     )
     .map_err(|_| "I2C0")?
     .with_sda(p.GPIO7)

@@ -32,7 +32,7 @@ fn descriptor_page<const N: usize>(f: &Flow<'_, N>) -> u8 {
 }
 
 /// Type `text` on IMAGE DESCRIPTOR's keyboard, turning its pages as needed.
-fn descriptor_type<const N: usize>(f: &mut Flow<'_, N>, text: &[u8]) {
+pub(crate) fn descriptor_type<const N: usize>(f: &mut Flow<'_, N>, text: &[u8]) {
     for &c in text {
         let k = if c == b' ' {
             keyboard::Key::Space
@@ -54,19 +54,19 @@ fn descriptor_type<const N: usize>(f: &mut Flow<'_, N>, text: &[u8]) {
 }
 
 /// OK on IMAGE DESCRIPTOR's keyboard.
-fn descriptor_ok<const N: usize>(f: &mut Flow<'_, N>) -> kassigner_fw::flow::Output {
+pub(crate) fn descriptor_ok<const N: usize>(f: &mut Flow<'_, N>) -> kassigner_fw::flow::Output {
     let page = descriptor_page(f);
     f.step(key(page, keyboard::Key::Ok), &mut Live)
 }
 
 /// A tap on a STEGANOGRAPHY card.
-fn carrier(i: usize) -> Event<'static> {
+pub(crate) fn carrier(i: usize) -> Event<'static> {
     use kassigner_fw::ui::stego;
     tap_in(stego::zone(SCALE, stego::Target::Carrier(i)).expect("a carrier card"))
 }
 
 /// Export → Steganography, with a seed in use: the carrier screen.
-fn to_stego(f: &mut Flow<'_, 6>) {
+pub(crate) fn to_stego(f: &mut Flow<'_, 6>) {
     f.step(card(2), &mut Live);
     f.step(item(&menu::TOOLS, 1), &mut Live);
     f.step(
@@ -296,8 +296,8 @@ fn caption_file(f: &mut Flow<'_, 6>, sd: &mut Sd, name: &[u8; 11]) -> kassigner_
 }
 
 /// A descriptor from a `.TXT` is its first line, trimmed; a sealed file, a
-/// long line and non-ASCII bytes are refused by name, back to the source
-/// menu.
+/// long line, non-ASCII bytes and two spaces together are refused by name,
+/// back to the source menu.
 #[test]
 fn a_descriptor_is_read_from_a_text_file() {
     const COLOR: &[u8] =
@@ -342,6 +342,7 @@ fn a_descriptor_is_read_from_a_text_file() {
         (b"UTF8    TXT", "caf\u{e9} au lait".as_bytes()),
         (b"SEALED  TXT", &sealed),
         (b"EMPTY   TXT", b"\n\n"),
+        (b"TWICE   TXT", b"Rocky at the beach with  Ana 2024\n"),
         (b"SD0001  KAS", &backup),
     ]);
     let mut m = Memory::new();
@@ -381,6 +382,7 @@ fn a_descriptor_is_read_from_a_text_file() {
         (b"UTF8    TXT", "Not plain ASCII text"),
         (b"SEALED  TXT", "Not a text file"),
         (b"EMPTY   TXT", "Empty file"),
+        (b"TWICE   TXT", "Two spaces together"),
     ]
     .into_iter()
     .enumerate()
@@ -557,32 +559,9 @@ fn a_card_with_no_photos_says_so() {
     assert_eq!(f.state(), State::StegoCarrier);
 }
 
-/// A photo larger than the unit holds is not offered.
-#[test]
-fn a_photo_past_the_cap_is_not_listed() {
-    let big = vec![0xFFu8; kassigner_fw::limits::PHOTO_MAX + 1];
-    let mut names = [[0u8; 11]; 4];
-    let mut sd = card_with(&[
-        (b"BIG     JPG", &big),
-        (b"SMALL   JPG", b"\xff\xd8\xff\xd9"),
-    ]);
-    let mut long = [0u8; 4 * card::LONG_SLOT];
-    let (n, extra) = card::list_photos(
-        &mut sd,
-        kassigner_fw::limits::PHOTO_MAX,
-        &mut names,
-        &mut long,
-    )
-    .unwrap();
-    assert_eq!((n, extra), (1, 0));
-    assert_eq!(&names[0], b"SMALL   JPG");
-    assert_eq!(card::long_name(&long, 0), Some("SMALL.JPG"));
-    assert_eq!(card::long_name(&long, 1), None);
-}
-
 /// CONFIRM on HIDE BACKUP?, then every tick and the write to the result:
 /// the photo on `sd` afterwards.
-fn hide_backup(f: &mut Flow<'_, 6>, sd: &mut Sd) -> kassigner_fw::flow::Output {
+pub(crate) fn hide_backup(f: &mut Flow<'_, 6>, sd: &mut Sd) -> kassigner_fw::flow::Output {
     let out = f.touch(answer(dialog::Target::Accept));
     assert_eq!(f.state(), State::StegoSealing { done: 0 });
     assert!(matches!(out.screen, Screen::BackupSealing { done: 0, .. }));
@@ -601,8 +580,14 @@ fn hide_backup(f: &mut Flow<'_, 6>, sd: &mut Sd) -> kassigner_fw::flow::Output {
     // The photo was read when chosen: straight on to the embedding.
     assert_eq!(out.command, None);
     assert_eq!(out.screen, Screen::StegoEmbedding);
-    now += 50_000;
-    let out = f.step(Event::Tick { now_us: now }, &mut Live);
+    // Three passes over the photo, a tick each.
+    let mut out = out;
+    while matches!(f.state(), State::StegoEmbedding { .. }) {
+        now += 50_000;
+        out = f.step(Event::Tick { now_us: now }, &mut Live);
+        ticks += 1;
+        assert!(ticks < 45, "embedding never ends");
+    }
     if out.command != Some(Command::Card(Job::Write)) {
         return out;
     }
@@ -710,6 +695,221 @@ fn a_backup_is_hidden_in_a_photo_and_opens_back() {
                 menu: MenuId::Export,
                 page: 0
             }
+        );
+    }
+}
+
+/// The descriptor IMAGE DESCRIPTOR's preview shows on a panel of `size`,
+/// read line by line as a person does, without the line under it that says
+/// what it is.
+fn previewed(size: Size, descriptor: &str) -> String {
+    use kassigner_fw::ui::scale::{LARGE, SMALL};
+    let kit = if size.height > 240 { &LARGE } else { &SMALL };
+    let d = kassigner_fw::ui::stego::preview(kit, Scale::for_panel(size), descriptor);
+    d.lines
+        .iter()
+        .map(|(line, _)| *line)
+        .filter(|line| *line != "This caption is the password")
+        .collect()
+}
+
+/// **What the preview shows opens the photo, or the descriptor is refused**,
+/// on both panels. Spaces at the ends are left out, as from a caption file;
+/// two together are refused with the text kept on its page of the keyboard,
+/// to fix in place; a descriptor of nothing but spaces is none.
+#[test]
+fn what_the_preview_shows_opens_the_photo() {
+    const COLOR: &[u8] =
+        include_bytes!("../../../../crates/kassigner-jpeg/tests/fixtures/color_rst.jpg");
+    let x = "x".repeat(24);
+    let long = format!("a {x} b {x} cccccccccc");
+    let wide = "M".repeat(64);
+    for (typed, kept) in [
+        ("Rocky 2024 ", "Rocky 2024"),
+        ("  Rocky 2024  ", "Rocky 2024"),
+        ("Rocky at the beach with  Ana 2024", ""),
+        (long.as_str(), long.as_str()),
+        (wide.as_str(), wide.as_str()),
+    ] {
+        let mut sd = card_with(&[(b"ROCKY   JPG", COLOR)]);
+        let mut m = Memory::new();
+        let mut f: Flow<'_, 6> = seeded(&mut m);
+        to_source(&mut f, &mut sd, 1);
+        f.step(item(&menu::DESCRIPTOR_SOURCE, 0), &mut Live);
+        // Spaces alone: as nothing typed.
+        descriptor_type(&mut f, b"  ");
+        descriptor_ok(&mut f);
+        assert_eq!(f.state(), State::StegoDescriptor { page: 0 });
+        for _ in 0..2 {
+            f.step(key(0, keyboard::Key::Delete), &mut Live);
+        }
+
+        descriptor_type(&mut f, typed.as_bytes());
+        let out = descriptor_ok(&mut f);
+        let kept = if kept.is_empty() {
+            assert_eq!(out.screen, Screen::Refused(Refusal::TwoSpaces));
+            assert_eq!(
+                Refusal::TwoSpaces.words(),
+                ("Two spaces together", "Use one between words")
+            );
+            assert_eq!(f.descriptor(), "", "nothing taken");
+            // The digits' page, where OK was tapped, and all that was typed.
+            assert_eq!(refusal_over(&mut f), State::StegoDescriptor { page: 2 });
+            assert_eq!(f.typed(), (typed, typed.len()));
+            for _ in 0..8 {
+                f.step(key(2, keyboard::Key::Left), &mut Live);
+            }
+            f.step(key(2, keyboard::Key::Delete), &mut Live);
+            let out = descriptor_ok(&mut f);
+            assert_eq!(out.screen, Screen::StegoPreview);
+            "Rocky at the beach with Ana 2024"
+        } else {
+            assert_eq!(out.screen, Screen::StegoPreview, "{typed:?}");
+            kept
+        };
+        assert_eq!(f.descriptor(), kept);
+        assert_eq!(f.typed().0, "", "the keyboard is cleared");
+        let shown =
+            [Size::new(320, 240), Size::new(480, 320)].map(|size| previewed(size, f.descriptor()));
+
+        f.touch(answer(dialog::Target::Accept));
+        f.touch(answer(dialog::Target::Cancel));
+        assert_eq!(hide_backup(&mut f, &mut sd).screen, Screen::StegoDone);
+        let photo = on_card(&mut sd, b"ROCKY   JPG");
+        for shown in shown {
+            assert!(
+                opened_photo(&photo, shown.as_bytes()).0.is_some(),
+                "{typed:?} shown as {shown:?}"
+            );
+        }
+    }
+}
+
+/// After a descriptor refused for its spaces, a later error does what it
+/// always did: a caption file that does not read leaves the photo to hide
+/// the backup in.
+#[test]
+fn a_card_error_after_a_refused_descriptor_keeps_the_photo() {
+    const COLOR: &[u8] =
+        include_bytes!("../../../../crates/kassigner-jpeg/tests/fixtures/color_rst.jpg");
+    let mut sd = card_with(&[(b"ROCKY   JPG", COLOR), (b"CAPTION TXT", b"Rocky 2024")]);
+    let mut m = Memory::new();
+    let mut f: Flow<'_, 6> = seeded(&mut m);
+    to_source(&mut f, &mut sd, 1);
+    f.step(item(&menu::DESCRIPTOR_SOURCE, 0), &mut Live);
+    descriptor_type(&mut f, b"a  b");
+    descriptor_ok(&mut f);
+    assert_eq!(refusal_over(&mut f), State::StegoDescriptor { page: 0 });
+    // Back to the source menu, and the card out as the caption is read.
+    f.step(back_button(), &mut Live);
+    assert_eq!(f.typed().0, "", "dropped");
+    f.step(item(&menu::DESCRIPTOR_SOURCE, 1), &mut Live);
+    let outcome = card::run(
+        Job::ListText,
+        Kind::SdV2High,
+        &mut sd,
+        &mut f.card_request(),
+    );
+    f.step(Event::Card(outcome), &mut Live);
+    f.step(
+        tap_in(
+            kassigner_fw::ui::backup::pick_zone_in(
+                SCALE,
+                1,
+                0,
+                false,
+                kassigner_fw::ui::backup::Pick::Row(0),
+            )
+            .unwrap(),
+        ),
+        &mut Live,
+    );
+    let absent = card::Error::Device(kassigner_fat32::block::Error::NotPresent);
+    f.step(Event::Card(Outcome::Failed(absent)), &mut Live);
+    assert!(
+        matches!(f.state(), State::CardDone { .. }),
+        "{:?}",
+        f.state()
+    );
+    assert_eq!(
+        refusal_over(&mut f),
+        State::Menu {
+            menu: MenuId::StegoSource,
+            page: 0
+        }
+    );
+    // The photo is still held: typed right, the backup is hidden in it.
+    f.step(item(&menu::DESCRIPTOR_SOURCE, 0), &mut Live);
+    descriptor_type(&mut f, b"a b");
+    descriptor_ok(&mut f);
+    f.touch(answer(dialog::Target::Accept));
+    f.touch(answer(dialog::Target::Cancel));
+    assert_eq!(hide_backup(&mut f, &mut sd).screen, Screen::StegoDone);
+}
+
+/// **A photo sealed under a descriptor with a space at its end, or two
+/// together, still opens**: what is typed to open one, and the old
+/// descriptor asked before an overwrite, are taken as typed, be it nothing
+/// but spaces. From a caption file two spaces together are kept too, its ends
+/// trimmed as ever.
+#[test]
+fn a_photo_under_a_descriptor_with_odd_spaces_still_opens() {
+    use kassigner_protocol::stego::Carrier;
+    const COLOR: &[u8] =
+        include_bytes!("../../../../crates/kassigner-jpeg/tests/fixtures/color_rst.jpg");
+    for descriptor in [&b"Rocky 2024 "[..], b"Rocky  2024", b" Rocky  2024 ", b"  "] {
+        let payload = sealed_payload(&mnemonic(), b"", descriptor);
+        for carrier in [Carrier::Picture, Carrier::Descriptor] {
+            let photo = hidden(COLOR, carrier, descriptor, &payload);
+            let mut sd = card_with(&[(b"ROCKY   JPG", &photo), (b"CAPTION TXT", descriptor)]);
+            let mut m = Memory::new();
+            let mut f: Flow<'_, 6> = booted(&mut m, &[]);
+            to_unhide(&mut f, &mut sd, b"ROCKY   JPG");
+            f.step(item(&menu::DESCRIPTOR_SOURCE, 0), &mut Live);
+            descriptor_type(&mut f, descriptor);
+            assert_eq!(f.typed().0.as_bytes(), descriptor);
+            let out = unhide(&mut f, &mut sd);
+            assert_eq!(
+                out.screen,
+                Screen::StegoFound {
+                    words: 12,
+                    carrier,
+                    two: false
+                }
+            );
+
+            // From its caption file, onto the keyboard; none of nothing but
+            // spaces.
+            if descriptor.trim_ascii().is_empty() {
+                continue;
+            }
+            let mut m = Memory::new();
+            let mut f: Flow<'_, 6> = booted(&mut m, &[]);
+            to_unhide(&mut f, &mut sd, b"ROCKY   JPG");
+            caption_file(&mut f, &mut sd, b"CAPTION TXT");
+            assert_eq!(f.state(), State::StegoKey { page: 0 });
+            assert_eq!(f.typed().0.as_bytes(), descriptor.trim_ascii());
+        }
+
+        // The old descriptor, before an overwrite.
+        let photo = hidden(COLOR, Carrier::Descriptor, descriptor, &payload);
+        let mut sd = card_with(&[(b"META    JPG", &photo)]);
+        let mut m = Memory::new();
+        let mut f: Flow<'_, 6> = seeded(&mut m);
+        at_overwrite(&mut f, &mut sd, 0);
+        read(&mut f);
+        f.touch(answer(dialog::Target::Accept));
+        assert_eq!(f.state(), State::StegoOldKey { page: 0 });
+        descriptor_type(&mut f, descriptor);
+        descriptor_ok(&mut f);
+        opening_over(&mut f);
+        assert_eq!(
+            f.state(),
+            State::Menu {
+                menu: MenuId::StegoSource,
+                page: 0
+            },
+            "{descriptor:?}"
         );
     }
 }
@@ -860,9 +1060,97 @@ fn hidden(
     out
 }
 
+/// A photo's metadata segment, its marker and length first.
+fn metadata(photo: &[u8]) -> &[u8] {
+    let at = photo
+        .windows(6)
+        .position(|w| w == b"Exif\0\0")
+        .expect("metadata")
+        - 4;
+    let len = usize::from(u16::from_be_bytes([photo[at + 2], photo[at + 3]]));
+    &photo[at..at + 2 + len]
+}
+
+/// A backup hidden under `old`, then another seed's written over it under
+/// `new`, by Descriptor and by Both, in a photo with metadata of its own in
+/// either byte order: the metadata holds nothing of the first backup, neither
+/// its payload nor its descriptor, and the second opens with its own.
+fn a_backup_written_over(old: &[u8], new: &[u8]) {
+    use kassigner_protocol::stego::Carrier;
+    // The one fixture with room in its picture for a second backup, given
+    // the metadata of the two that have some.
+    const COLOR: &[u8] =
+        include_bytes!("../../../../crates/kassigner-jpeg/tests/fixtures/color_rst.jpg");
+    const BIG_ENDIAN: &[u8] =
+        include_bytes!("../../../../crates/kassigner-jpeg/tests/fixtures/exif_pil.jpg");
+    const LITTLE_ENDIAN: &[u8] =
+        include_bytes!("../../../../crates/kassigner-jpeg/tests/fixtures/exif_le.jpg");
+    let holds = |bytes: &[u8], what: &[u8]| bytes.windows(what.len()).any(|w| w == what);
+    let abandon = bip39::from_words(ABANDON12.split(' ')).unwrap();
+    let first = sealed_payload(&abandon, b"", old);
+    let second = sealed_payload(&mnemonic(), b"", new);
+    let words: Vec<&str> = (0..mnemonic().len())
+        .map(|i| mnemonic().word(i).unwrap())
+        .collect();
+    let opens = Some(format!("{}|", words.join(" ")));
+
+    for (donor, order, camera) in [
+        (BIG_ENDIAN, b"MM", &b"Fixture\0"[..]),
+        (LITTLE_ENDIAN, b"II", b"IICamera\0"),
+    ] {
+        let own = metadata(donor);
+        let mut photo = COLOR.to_vec();
+        photo.resize(COLOR.len() + own.len(), 0);
+        let n = kassigner_protocol::stego::exif::place(&mut photo, COLOR.len(), own).expect("room");
+        assert_eq!(n, photo.len());
+
+        for carrier in [Carrier::Descriptor, Carrier::Both] {
+            let what = format!("{carrier:?}, {}", core::str::from_utf8(order).unwrap());
+            let before = hidden(&photo, carrier, old, &first);
+            assert!(holds(metadata(&before), &first), "{what}: set up");
+            assert!(holds(metadata(&before), old), "{what}: set up");
+
+            let after = hidden(&before, carrier, new, &second);
+            let left = metadata(&after);
+            // The photo's own block, carried forward, and not a fresh one.
+            assert_eq!(&left[10..12], order, "{what}: the byte order");
+            assert!(holds(left, camera), "{what}: the photo's own entries");
+            // In pieces, so half of one left would show too; the two share
+            // the pieces of their salt and nonce, fixed here.
+            for piece in first.chunks_exact(8).filter(|p| !holds(&second, p)) {
+                assert!(!holds(left, piece), "{what}: the first payload is left");
+            }
+            for piece in old.chunks(8).filter(|p| p.len() > 2) {
+                assert!(!holds(left, piece), "{what}: the first descriptor is left");
+            }
+
+            let picture = (carrier == Carrier::Both).then(|| opens.clone()).flatten();
+            assert_eq!(
+                opened_photo(&after, new),
+                (picture, opens.clone()),
+                "{what}"
+            );
+        }
+    }
+}
+
+/// [`a_backup_written_over`], the first descriptor a long one: its text is
+/// among the block's values.
+#[test]
+fn a_backup_with_a_long_descriptor_written_over_is_gone() {
+    a_backup_written_over(b"The old caption, spring 2019", b"Rocky 2024");
+}
+
+/// [`a_backup_written_over`], the first descriptor three characters: its
+/// text is inside its entry, with no value of its own to erase.
+#[test]
+fn a_backup_with_a_short_descriptor_written_over_is_gone() {
+    a_backup_written_over(b"Zq#", b"Rocky 2024");
+}
+
 /// Tools → Import / Export → Import → Stego Import: the card's photos
 /// listed from `sd` and `name` chosen, to the descriptor's source.
-fn to_unhide<const N: usize>(f: &mut Flow<'_, N>, sd: &mut Sd, name: &[u8; 11]) {
+pub(crate) fn to_unhide<const N: usize>(f: &mut Flow<'_, N>, sd: &mut Sd, name: &[u8; 11]) {
     use kassigner_fw::ui::backup::{pick_zone_in, zone, Pick, Target};
     f.step(card(2), &mut Live);
     f.step(item(&menu::TOOLS, 1), &mut Live);
@@ -889,7 +1177,10 @@ fn to_unhide<const N: usize>(f: &mut Flow<'_, N>, sd: &mut Sd, name: &[u8; 11]) 
 
 /// OK on the import's keyboard, then the photo's read and every tick, to
 /// where the import stops: LOAD SEED?, or a refusal.
-fn unhide<const N: usize>(f: &mut Flow<'_, N>, sd: &mut Sd) -> kassigner_fw::flow::Output {
+pub(crate) fn unhide<const N: usize>(
+    f: &mut Flow<'_, N>,
+    sd: &mut Sd,
+) -> kassigner_fw::flow::Output {
     let out = descriptor_ok(f);
     assert_eq!(out.command, Some(Command::Card(Job::Read)));
     let outcome = card::run(Job::Read, Kind::SdV2High, sd, &mut f.card_request());
@@ -900,7 +1191,7 @@ fn unhide<const N: usize>(f: &mut Flow<'_, N>, sd: &mut Sd) -> kassigner_fw::flo
 
 /// Every tick a stego opening takes, under DECRYPTING and its bar, to where
 /// it stops.
-fn opening_over<const N: usize>(f: &mut Flow<'_, N>) -> kassigner_fw::flow::Output {
+pub(crate) fn opening_over<const N: usize>(f: &mut Flow<'_, N>) -> kassigner_fw::flow::Output {
     let mut now = f.now_us();
     let mut ticks = 0;
     loop {
@@ -1060,7 +1351,7 @@ fn a_wrong_descriptor_is_refused_and_fixed_in_place() {
     }
 }
 
-/// Standard base64, padded: how v1.0.5 and v1.0.6 wrote a payload.
+/// Standard base64, padded: how v1.0.0 to v1.0.4 wrote a payload.
 fn base64(bytes: &[u8]) -> Vec<u8> {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = Vec::new();
@@ -1082,13 +1373,14 @@ fn base64(bytes: &[u8]) -> Vec<u8> {
     out
 }
 
-/// v1.0.7 and v1.0.6 photos open, from the metadata and the picture: seed
+/// v1.0.5 to v1.0.7 photos open, from the metadata and the picture: seed
 /// and hint, each sealed apart under its own salt and derived in turn.
 /// v1.0.7's seed and hint containers from the corpus, both under `abc`,
-/// laid as v1.0.7 laid them, each from its length byte on, one after the
-/// other; and as v1.0.6 did, whole, in base64, a `|` between. A v1.0.5
-/// payload, under the fixed salt every unit then shared, is refused by
-/// name: v1.1.0 does not open those containers.
+/// laid as those releases laid them, each from its length byte on, one
+/// after the other; and whole, in base64, a `|` between, which no release
+/// wrote around these containers. A v1.0.4 payload, base64 around one under
+/// the fixed salt every unit then shared, is refused by name: v1.1.0 does
+/// not open those containers.
 #[test]
 fn a_v107_photo_opens_its_seed_and_its_hint() {
     use kassigner_protocol::stego::Carrier;
@@ -1136,18 +1428,54 @@ fn a_v107_photo_opens_its_seed_and_its_hint() {
         assert_eq!(f.fingerprint(), Some(fingerprint_of(ABANDON12)));
     }
 
-    // v1.0.5's: a `KAS\x01` seed container, in base64.
+    // v1.0.4's: a `KAS\x01` seed container, in base64.
     let mut old = b"KAS\x01".to_vec();
     old.extend_from_slice(&[0x5A; 72]);
     let photo = hidden(COLOR, Carrier::Descriptor, b"abc", &base64(&old));
-    let mut sd = card_with(&[(b"V105    JPG", &photo)]);
+    let mut sd = card_with(&[(b"V104    JPG", &photo)]);
     let mut m = Memory::new();
     let mut f: Flow<'_, 6> = booted(&mut m, &[]);
-    to_unhide(&mut f, &mut sd, b"V105    JPG");
+    to_unhide(&mut f, &mut sd, b"V104    JPG");
     f.step(item(&menu::DESCRIPTOR_SOURCE, 0), &mut Live);
     descriptor_type(&mut f, b"abc");
     let out = unhide(&mut f, &mut sd);
     assert_eq!(out.screen, Screen::Refused(Refusal::UnknownFormat));
+}
+
+/// **A v1.0.4 backup in a photo's metadata is not written over**, by
+/// Descriptor or by Both, even under its own descriptor: this unit does not
+/// open it, so it cannot tell. The ERROR screen says how old it may be, and
+/// the photo on the card is as it was.
+#[test]
+fn a_v104_backup_in_the_metadata_is_not_overwritten() {
+    use kassigner_protocol::stego::Carrier;
+    const COLOR: &[u8] =
+        include_bytes!("../../../../crates/kassigner-jpeg/tests/fixtures/color_rst.jpg");
+    let mut old = b"KAS\x01".to_vec();
+    old.extend_from_slice(&[0x5A; 72]);
+    let photo = hidden(COLOR, Carrier::Descriptor, b"abc", &base64(&old));
+    for (which, carrier) in Carrier::ALL.iter().enumerate() {
+        if *carrier == Carrier::Picture {
+            continue;
+        }
+        let mut sd = card_with(&[(b"ROCKY   JPG", &photo)]);
+        let mut m = Memory::new();
+        let mut f: Flow<'_, 6> = seeded(&mut m);
+        at_overwrite(&mut f, &mut sd, which);
+        read(&mut f);
+        f.touch(answer(dialog::Target::Accept));
+        descriptor_type(&mut f, b"abc");
+        let out = descriptor_ok(&mut f);
+        let why = Refusal::UnknownFormat;
+        assert_eq!(out.screen, Screen::Refused(why), "{carrier:?}");
+        assert_eq!(
+            why.words(),
+            ("Unknown format", "May be from 1.0.4 or earlier")
+        );
+        assert_eq!(out.command, None, "{carrier:?}");
+        assert_eq!(refusal_over(&mut f), State::RestoreList { page: 0 });
+        assert_eq!(on_card(&mut sd, b"ROCKY   JPG"), photo, "{carrier:?}");
+    }
 }
 
 /// A photo holding two different backups restores the picture's and says
@@ -1413,7 +1741,9 @@ fn a_backup_in_the_metadata_is_overwritten_only_under_its_descriptor() {
             &mut Live,
         );
         assert_eq!(out.command, Some(Command::Card(Job::Read)));
-        photo_read(f, sd)
+        let out = photo_read(f, sd);
+        read(f);
+        out
     };
     let list = |f: &mut Flow<'_, 6>, sd: &mut Sd| {
         let outcome = card::run(Job::ListPhotos, Kind::SdV2High, sd, &mut f.card_request());
@@ -1450,6 +1780,7 @@ fn a_backup_in_the_metadata_is_overwritten_only_under_its_descriptor() {
     f.step(back_button(), &mut Live);
     assert_eq!(f.state(), State::StegoOverwrite);
     assert_eq!(f.descriptor(), "");
+    read(&mut f);
 
     // A wrong one: refused, nothing written, back to the list.
     f.touch(answer(dialog::Target::Accept));
@@ -1620,7 +1951,7 @@ fn the_idle_wipe_lets_a_stego_export_finish_first() {
     let mut ticks = 0;
     while matches!(
         f.state(),
-        State::StegoSealing { .. } | State::StegoEmbedding
+        State::StegoSealing { .. } | State::StegoEmbedding { .. }
     ) {
         f.step(Event::Tick { now_us: late }, &mut Live);
         ticks += 1;
@@ -1638,6 +1969,108 @@ fn the_idle_wipe_lets_a_stego_export_finish_first() {
     f.step(Event::Tick { now_us: late + 1 }, &mut Live);
     assert_eq!(f.state(), State::Home);
     assert_eq!(f.seed_count(), 0);
+}
+
+/// **Nothing comes between the passes of an export.** One tick runs one pass,
+/// under the same screen, and between two of them no touch, drag, scan,
+/// answer from a card or four idle minutes changes where it is or asks for
+/// anything. The photo it then writes opens, and nothing the job held is
+/// left.
+#[test]
+fn nothing_comes_between_the_passes_of_an_export() {
+    use kassigner_fw::flow::Pass;
+    use kassigner_protocol::stego::Carrier;
+    for (which, carrier) in Carrier::ALL.into_iter().enumerate() {
+        let mut sd = card_with(&[(b"ROCKY   JPG", COLOR)]);
+        let mut m = Memory::new();
+        let mut f: Flow<'_, 6> = seeded(&mut m);
+        at_preview(&mut f, &mut sd, which, b"Rocky 2024");
+        f.touch(answer(dialog::Target::Accept));
+        f.touch(answer(dialog::Target::Cancel));
+        f.touch(answer(dialog::Target::Accept));
+        let mut now_us = f.now_us();
+        while matches!(f.state(), State::StegoSealing { .. }) {
+            now_us += 50_000;
+            f.step(Event::Tick { now_us }, &mut Live);
+        }
+        for next in [Pass::Choose, Pass::Write, Pass::Check] {
+            let here = State::StegoEmbedding { next };
+            assert_eq!(f.state(), here, "{carrier:?}");
+            for (x, y) in [(5, 5), (160, 120), (80, 200), (240, 200), (315, 5)] {
+                for event in [
+                    Event::Press { x, y },
+                    Event::Drag { x, y },
+                    Event::Tap { x, y },
+                    Event::Payload(b"KSPT"),
+                    Event::Card(Outcome::Written),
+                    Event::Card(Outcome::Absent),
+                    Event::Card(Outcome::Read(4)),
+                ] {
+                    let out = f.step(event, &mut Live);
+                    assert_eq!(out.command, None, "{carrier:?}, before {next:?}");
+                    assert_eq!(out.screen, Screen::StegoEmbedding);
+                    assert_eq!(f.state(), here, "{carrier:?}");
+                }
+            }
+            now_us += IDLE_WIPE_US + 1;
+            f.step(Event::Tick { now_us }, &mut Live);
+            assert_eq!(f.seed_count(), 1, "{carrier:?}: not wiped after {next:?}");
+        }
+        assert_eq!(f.state(), State::CardBusy(Job::Write), "{carrier:?}");
+        let outcome = card::run(Job::Write, Kind::SdV2High, &mut sd, &mut f.card_request());
+        f.step(Event::Card(outcome), &mut Live);
+        assert_eq!(f.state(), State::StegoDone);
+        let photo = on_card(&mut sd, b"ROCKY   JPG");
+        let (picture, metadata) = opened_photo(&photo, b"Rocky 2024");
+        assert!(picture.or(metadata).is_some(), "{carrier:?} opens");
+        drop(f);
+        export_left_nothing(&m);
+    }
+}
+
+/// **A photo with the largest metadata block there can be takes a backup.**
+/// The block, 65,535 bytes after its marker, goes through the unit's own
+/// scratch: one byte short, the photo was refused. It leaves no room for a
+/// backup beside it, so it is replaced, and the photo's orientation kept.
+/// Every buffer is left as zeros.
+#[test]
+fn a_photo_with_the_largest_metadata_block_takes_a_backup() {
+    // The marker, its length, `Exif`, and a little-endian directory with one
+    // entry: an orientation of 6. The rest is a maker's notes.
+    let mut photo = COLOR[..2].to_vec();
+    photo.extend([0xFF, 0xE1, 0xFF, 0xFF]);
+    photo.extend(b"Exif\0\0II\x2A\0\x08\0\0\0");
+    photo.extend([1, 0, 0x12, 0x01, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0]);
+    photo.resize(2 + 65_537, 0x4E);
+    photo.extend(&COLOR[2..]);
+
+    for which in [0, 2] {
+        let mut sd = card_with(&[(b"ROCKY   JPG", &photo)]);
+        let mut m = Memory::new();
+        let mut f: Flow<'_, 6> = seeded(&mut m);
+        at_preview(&mut f, &mut sd, which, b"Rocky 2024");
+        f.touch(answer(dialog::Target::Accept));
+        f.touch(answer(dialog::Target::Cancel));
+        let out = hide_backup(&mut f, &mut sd);
+        assert_eq!(out.screen, Screen::StegoDone);
+        let hidden = on_card(&mut sd, b"ROCKY   JPG");
+        assert!(opened_photo(&hidden, b"Rocky 2024").1.is_some(), "it opens");
+        assert!(hidden.len() < photo.len() - 60_000, "the block replaced");
+        // The orientation's entry: its tag, type, count and value.
+        let turned = [0x12, 0x01, 3, 0, 1, 0, 0, 0, 6, 0];
+        assert!(hidden.windows(10).any(|w| w == turned), "still 6");
+        drop(f);
+        export_left_nothing(&m);
+    }
+}
+
+/// Every buffer a stego export works in holds zeros.
+pub(crate) fn export_left_nothing(m: &Memory) {
+    assert!(m.photo.iter().all(|&b| b == 0), "the photo");
+    assert!(m.photo_out.iter().all(|&b| b == 0), "its copy");
+    assert!(m.window.iter().all(|&v| v == 0), "the window");
+    assert!(m.window_bits.iter().all(|&b| b == 0), "its bitmaps");
+    assert!(m.app1.iter().all(|&b| b == 0), "the metadata");
 }
 
 /// OTHER opens the photo's other backup under the same descriptor, so each
@@ -1790,4 +2223,459 @@ fn a_read_that_fails_halfway_leaves_nothing() {
     read_failing_at_the_end(&mut f, &mut sd);
     drop(f);
     assert!(m.request.iter().all(|&b| b == 0), "nothing of the caption");
+}
+
+// ── What the screens leave behind ───────────────────────────────────────────
+
+/// The fixture the kassigner-jpeg tests use too: a colour photo both carriers
+/// take.
+pub(crate) const COLOR: &[u8] =
+    include_bytes!("../../../../crates/kassigner-jpeg/tests/fixtures/color_rst.jpg");
+
+/// A backup's photo chosen and `descriptor` typed for it, at its preview.
+pub(crate) fn at_preview(f: &mut Flow<'_, 6>, sd: &mut Sd, which: usize, descriptor: &[u8]) {
+    to_source(f, sd, which);
+    f.step(item(&menu::DESCRIPTOR_SOURCE, 0), &mut Live);
+    descriptor_type(f, descriptor);
+    descriptor_ok(f);
+    assert_eq!(f.state(), State::StegoPreview);
+}
+
+/// A custom hint typed from the preview, to HIDE BACKUP?.
+fn hint_typed(f: &mut Flow<'_, 6>, hint: &[u8]) {
+    use kassigner_fw::ui::stego::{hint_zone, HintTarget};
+    f.touch(answer(dialog::Target::Accept));
+    f.touch(answer(dialog::Target::Accept));
+    f.step(
+        tap_in(hint_zone(SCALE, HintTarget::Row(3)).unwrap()),
+        &mut Live,
+    );
+    for &c in hint {
+        f.step(key(0, keyboard::Key::Char(c)), &mut Live);
+    }
+    f.step(key(0, keyboard::Key::Ok), &mut Live);
+    assert_eq!(f.state(), State::StegoConfirm);
+}
+
+/// The seed in the first slot deleted, from Home.
+fn delete_seed(f: &mut Flow<'_, 6>) {
+    f.step(card(1), &mut Live);
+    f.step(
+        crate::seed_slots::on_seeds(f, seeds::Target::Delete(0)),
+        &mut Live,
+    );
+    f.touch(answer(dialog::Target::Accept));
+    let (x, y) = point(answer(dialog::Target::Accept));
+    f.step(Event::Press { x, y }, &mut Live);
+    let now_us = f.now_us() + HOLD_US;
+    f.step(Event::Tick { now_us }, &mut Live);
+    assert_eq!(f.seed_count(), 0, "deleted");
+}
+
+/// **Home from any steganography screen keeps nothing of it**: the
+/// descriptor, the hint and the photo go, whichever way Home is reached:
+/// EDIT, then Back, then Home; Back twice from a hint, then Home; and Home
+/// from each screen on the way. Only the seed is held after, and once it is
+/// deleted, nothing.
+#[test]
+fn home_from_steganography_keeps_nothing_of_it() {
+    type Leave = fn(&mut Flow<'_, 6>);
+    let ways: [(&str, Leave); 8] = [
+        ("EDIT, Back, Home", |f| {
+            f.touch(answer(dialog::Target::Cancel));
+            f.step(back_button(), &mut Live);
+            assert_eq!(f.descriptor(), "Rocky 2024", "kept while choosing");
+        }),
+        ("EDIT, Home", |f| {
+            f.touch(answer(dialog::Target::Cancel));
+        }),
+        ("the preview", |_| ()),
+        ("ADD HINT?", |f| {
+            f.touch(answer(dialog::Target::Accept));
+            assert_eq!(f.state(), State::StegoHintAsk);
+        }),
+        ("RECOVERY HINT", |f| {
+            f.touch(answer(dialog::Target::Accept));
+            f.touch(answer(dialog::Target::Accept));
+            assert_eq!(f.state(), State::StegoHint);
+        }),
+        ("HIDE BACKUP?", |f| hint_typed(f, b"dog")),
+        ("a hint, Back, Back", |f| {
+            hint_typed(f, b"dog");
+            f.touch(back_button());
+            f.touch(back_button());
+            assert_eq!(f.state(), State::StegoPreview);
+            assert_eq!(f.hint(), "dog", "kept while choosing");
+        }),
+        ("a hint, Back, ADD HINT?", |f| {
+            hint_typed(f, b"dog");
+            f.touch(back_button());
+            assert_eq!(f.state(), State::StegoHintAsk);
+        }),
+    ];
+    for (how, leave) in ways {
+        let mut sd = card_with(&[(b"ROCKY   JPG", COLOR)]);
+        let mut m = Memory::new();
+        let mut f: Flow<'_, 6> = seeded(&mut m);
+        at_preview(&mut f, &mut sd, 1, b"Rocky 2024");
+        leave(&mut f);
+        f.touch(home_button());
+        assert_eq!(f.state(), State::Home, "{how}");
+        assert_eq!((f.descriptor(), f.hint()), ("", ""), "{how}");
+        assert_eq!(f.typed().0, "", "{how}");
+        delete_seed(&mut f);
+        assert!(!f.holds_secret(), "{how}: nothing held with no seed");
+        drop(f);
+        assert!(m.photo.iter().all(|&b| b == 0), "{how}: the photo");
+    }
+}
+
+/// **Back from the carriers to Export keeps nothing of an earlier choice**:
+/// a descriptor and a hint, then back through the source, the photos and the
+/// carriers.
+#[test]
+fn back_from_the_carriers_to_export_keeps_nothing() {
+    let mut sd = card_with(&[(b"ROCKY   JPG", COLOR)]);
+    let mut m = Memory::new();
+    let mut f: Flow<'_, 6> = seeded(&mut m);
+    at_preview(&mut f, &mut sd, 1, b"Rocky 2024");
+    hint_typed(&mut f, b"dog");
+    f.touch(back_button());
+    f.touch(back_button());
+    f.touch(back_button());
+    f.step(back_button(), &mut Live);
+    f.step(back_button(), &mut Live);
+    run_job(&mut f, &mut sd, Job::ListPhotos);
+    f.step(back_button(), &mut Live);
+    assert_eq!(f.state(), State::StegoCarrier);
+    f.step(back_button(), &mut Live);
+    assert_eq!(
+        f.state(),
+        State::Menu {
+            menu: MenuId::Export,
+            page: 0
+        }
+    );
+    assert_eq!((f.descriptor(), f.hint()), ("", ""));
+    drop(f);
+    assert!(m.photo.iter().all(|&b| b == 0), "the photo");
+}
+
+/// A card with META, a photo holding a backup in its metadata under `Rocky
+/// 2024`.
+pub(crate) fn meta_card() -> Sd {
+    use kassigner_protocol::stego::Carrier;
+    let abandon = bip39::from_words(ABANDON12.split(' ')).unwrap();
+    let old = sealed_payload(&abandon, b"", b"Rocky 2024");
+    let meta = hidden(COLOR, Carrier::Descriptor, b"Rocky 2024", &old);
+    card_with(&[(b"META    JPG", &meta)])
+}
+
+/// Steganography by carrier `which`, META chosen: OVERWRITE?.
+pub(crate) fn at_overwrite(f: &mut Flow<'_, 6>, sd: &mut Sd, which: usize) {
+    use kassigner_fw::ui::backup::{pick_zone_in, Pick};
+    to_stego(f);
+    f.step(carrier(which), &mut Live);
+    run_job(f, sd, Job::ListPhotos);
+    f.step(
+        tap_in(pick_zone_in(SCALE, 1, 0, false, Pick::Row(0)).unwrap()),
+        &mut Live,
+    );
+    photo_read(f, sd);
+}
+
+/// A wrong old descriptor refused, then Home from the photo list.
+fn wrong_then_home(f: &mut Flow<'_, 6>, sd: &mut Sd) {
+    at_overwrite(f, sd, 0);
+    assert_eq!(f.state(), State::StegoOverwrite);
+    read(f);
+    f.touch(answer(dialog::Target::Accept));
+    descriptor_type(f, b"Rocky 2023");
+    descriptor_ok(f);
+    let out = opening_over(f);
+    assert_eq!(out.screen, Screen::Refused(Refusal::WrongDescriptor));
+    assert_eq!(refusal_over(f), State::RestoreList { page: 0 });
+    f.step(home_button(), &mut Live);
+    assert_eq!(f.state(), State::Home);
+}
+
+/// **After a wrong old descriptor and Home, a refusal goes back where it
+/// should**: a stray code scanned, home; a code that is no key, scanned for
+/// a multisig group, to KEY 1/N.
+#[test]
+fn a_refusal_after_steganography_goes_back_where_it_should() {
+    let mut sd = meta_card();
+    let mut m = Memory::new();
+    let mut f: Flow<'_, 6> = seeded(&mut m);
+    wrong_then_home(&mut f, &mut sd);
+    f.step(scan(), &mut Live);
+    f.step(Event::Code(b"https://example.com"), &mut Live);
+    assert_eq!(f.state(), State::Refused(Refusal::NotRecognised));
+    assert_eq!(refusal_over(&mut f), State::Home);
+
+    wrong_then_home(&mut f, &mut sd);
+    crate::multisig::create_group(&mut f, 2, 3);
+    let out = crate::multisig::scan_cosigner(&mut f, b"nonsense");
+    assert_eq!(out, Screen::Refused(Refusal::NotAKpub));
+    assert_eq!(refusal_over(&mut f), State::AddKey);
+}
+
+/// **A signed transaction comes back to SIGNED TX after a refused save**,
+/// steganography used before it or not: the generator dies as the file is
+/// sealed, and the reply is still there to be shown.
+#[test]
+fn a_signed_transaction_survives_a_refused_save_after_steganography() {
+    for after_stego in [false, true] {
+        let mut sd = meta_card();
+        let mut m = Memory::new();
+        let mut f: Flow<'_, 6> = seeded(&mut m);
+        if after_stego {
+            wrong_then_home(&mut f, &mut sd);
+        }
+        f.step(scan(), &mut Live);
+        let out = deliver(&mut f, &ours());
+        let Screen::Page { pages, .. } = out.screen else {
+            panic!("{:?}", out.screen);
+        };
+        for _ in 1..pages {
+            arrow(&mut f, RIGHT);
+        }
+        confirmed(&mut f);
+        let reply = f.reply().to_vec();
+        assert!(!reply.is_empty(), "signed");
+        f.step(reply_card(Card::Wallet), &mut Live);
+        if f.state() == State::ReplyMode {
+            f.touch(answer(dialog::Target::Cancel));
+        }
+        f.touch(LEFT);
+        assert_eq!(f.state(), State::ReplyDone);
+        f.touch(answer(dialog::Target::Cancel));
+        run_job(&mut f, &mut sd, Job::NextName);
+        press(&mut f, keyboard::Key::Ok);
+        run_job(&mut f, &mut sd, Job::Exists);
+        encrypt_yes(&mut f);
+        restore_type_password(&mut f, b"Correct-Horse-9", false);
+        restore_type_password(&mut f, b"Correct-Horse-9", true);
+        let now_us = f.now_us();
+        f.step(Event::Tick { now_us }, &mut Dead);
+        assert_eq!(f.state(), State::Refused(Refusal::NoEntropy));
+        assert_eq!(refusal_over(&mut f), State::ReplyDone, "{after_stego}");
+        assert_eq!(f.reply(), reply, "the reply, whole");
+        // Back to QR shows it again.
+        f.touch(answer(dialog::Target::Accept));
+        assert!(matches!(f.state(), State::Showing { .. }));
+    }
+}
+
+/// **Both asks before it writes over a backup in the metadata**, as
+/// Descriptor does; Picture, which leaves the metadata, does not.
+#[test]
+fn descriptor_and_both_ask_before_an_overwrite() {
+    for (which, asks) in [(0, true), (1, false), (2, true)] {
+        let mut sd = meta_card();
+        let mut m = Memory::new();
+        let mut f: Flow<'_, 6> = seeded(&mut m);
+        at_overwrite(&mut f, &mut sd, which);
+        let next = if asks {
+            State::StegoOverwrite
+        } else {
+            State::Menu {
+                menu: MenuId::StegoSource,
+                page: 0,
+            }
+        };
+        assert_eq!(f.state(), next, "carrier {which}");
+    }
+}
+
+/// A generator that answers `left` times, then dies.
+struct Dying {
+    left: usize,
+}
+
+impl Entropy for Dying {
+    fn fill(&mut self, out: &mut [u8]) -> Result<(), entropy::Error> {
+        if self.left == 0 {
+            return Dead.fill(out);
+        }
+        self.left -= 1;
+        Live.fill(out)
+    }
+}
+
+/// **A dead generator hides no backup**: dying at the salt, at the nonce or
+/// at the photo's own random bytes, the export is refused and the photo on
+/// the card is as it was.
+#[test]
+fn a_dead_generator_hides_no_backup() {
+    for left in 0..3 {
+        let mut sd = card_with(&[(b"ROCKY   JPG", COLOR)]);
+        let mut m = Memory::new();
+        let mut f: Flow<'_, 6> = seeded(&mut m);
+        at_preview(&mut f, &mut sd, 0, b"Rocky 2024");
+        f.touch(answer(dialog::Target::Accept));
+        f.touch(answer(dialog::Target::Cancel));
+        f.touch(answer(dialog::Target::Accept));
+        assert_eq!(f.state(), State::StegoSealing { done: 0 });
+        let mut rng = Dying { left };
+        let mut now_us = f.now_us();
+        while matches!(
+            f.state(),
+            State::StegoSealing { .. } | State::StegoEmbedding { .. }
+        ) {
+            now_us += 50_000;
+            let out = f.step(Event::Tick { now_us }, &mut rng);
+            assert_eq!(out.command, None, "nothing written, {left} answers");
+        }
+        assert_eq!(
+            f.state(),
+            State::Refused(Refusal::NoEntropy),
+            "{left} answers"
+        );
+        assert_eq!(on_card(&mut sd, b"ROCKY   JPG"), COLOR);
+    }
+}
+
+/// **A failed export leaves nothing of the photo.** The fixture is a grey
+/// photo of 200 by 150, noise over a chequered board, with optimised Huffman
+/// tables, as some programs save them, that lack a code the hidden backup
+/// needs: the export stops with part of the photo already in the output
+/// buffer, and is refused as too small.
+#[test]
+fn a_failed_export_leaves_nothing_of_the_photo() {
+    use kassigner_protocol::stego::StegoError;
+    const LEAN: &[u8] = include_bytes!("../fixtures/lean_tables.jpg");
+    for which in [1, 2] {
+        let mut sd = card_with(&[(b"ROCKY   JPG", LEAN)]);
+        let mut m = Memory::new();
+        let mut f: Flow<'_, 6> = seeded(&mut m);
+        at_preview(&mut f, &mut sd, which, b"Rocky 2024");
+        f.touch(answer(dialog::Target::Accept));
+        f.touch(answer(dialog::Target::Cancel));
+        let out = hide_backup(&mut f, &mut sd);
+        assert_eq!(
+            out.screen,
+            Screen::Refused(Refusal::Stego(StegoError::TooSmall))
+        );
+        assert_eq!(on_card(&mut sd, b"ROCKY   JPG"), LEAN, "nothing written");
+        drop(f);
+        export_left_nothing(&m);
+    }
+}
+
+/// **A caption file is wiped once read**, taken or refused: its line is the
+/// descriptor, and the buffer it was read into outlives a reset.
+#[test]
+fn a_caption_file_is_wiped_taken_or_refused() {
+    let long = [b'x'; 65];
+    for (caption, taken) in [
+        (&b"Rocky at the beach\nsecond line\n"[..], true),
+        (&long, false),
+    ] {
+        let mut sd = card_with(&[(b"ROCKY   JPG", COLOR), (b"CAPTION TXT", caption)]);
+        let mut m = Memory::new();
+        let mut f: Flow<'_, 6> = seeded(&mut m);
+        to_source(&mut f, &mut sd, 0);
+        caption_file(&mut f, &mut sd, b"CAPTION TXT");
+        assert_eq!(f.state() == State::StegoPreview, taken);
+        assert_eq!(f.descriptor().is_empty(), !taken);
+        drop(f);
+        assert!(m.request.iter().all(|&b| b == 0), "taken {taken}");
+    }
+}
+
+/// **CANCEL on LOAD SEED? holds nothing**, nor does Home: the seed the photo
+/// gave up goes, and with no seed loaded the unit holds no secret.
+#[test]
+fn a_seed_found_in_a_photo_and_dropped_is_not_held() {
+    use kassigner_protocol::stego::Carrier;
+    let payload = sealed_payload(&mnemonic(), b"", b"Rocky 2024");
+    let photo = hidden(COLOR, Carrier::Descriptor, b"Rocky 2024", &payload);
+    for exit in [answer(dialog::Target::Cancel), home_button()] {
+        let mut sd = card_with(&[(b"ROCKY   JPG", &photo)]);
+        let mut m = Memory::new();
+        let mut f: Flow<'_, 6> = booted(&mut m, &[]);
+        to_unhide(&mut f, &mut sd, b"ROCKY   JPG");
+        f.step(item(&menu::DESCRIPTOR_SOURCE, 0), &mut Live);
+        descriptor_type(&mut f, b"Rocky 2024");
+        unhide(&mut f, &mut sd);
+        assert_eq!(f.state(), State::StegoFound);
+        assert!(f.holds_secret(), "a seed waits");
+        f.touch(exit);
+        assert!(!f.holds_secret(), "and is gone");
+    }
+}
+
+/// **The idle wipe takes the backups a photo gave up**: with two in it, both
+/// stay in the lent buffer while LOAD SEED? is up, for OTHER.
+#[test]
+fn the_idle_wipe_takes_a_photos_two_backups() {
+    use kassigner_protocol::stego::Carrier;
+    let abandon = bip39::from_words(ABANDON12.split(' ')).unwrap();
+    let mine = sealed_payload(&mnemonic(), b"", b"Rocky 2024");
+    let other = sealed_payload(&abandon, b"", b"Rocky 2024");
+    let two = hidden(
+        &hidden(COLOR, Carrier::Picture, b"Rocky 2024", &mine),
+        Carrier::Descriptor,
+        b"Rocky 2024",
+        &other,
+    );
+    let mut sd = card_with(&[(b"TWO     JPG", &two)]);
+    let mut m = Memory::new();
+    let mut f: Flow<'_, 6> = booted(&mut m, &[]);
+    to_unhide(&mut f, &mut sd, b"TWO     JPG");
+    f.step(item(&menu::DESCRIPTOR_SOURCE, 0), &mut Live);
+    descriptor_type(&mut f, b"Rocky 2024");
+    unhide(&mut f, &mut sd);
+    assert!(matches!(
+        f.step(Event::Tick { now_us: f.now_us() }, &mut Live).screen,
+        Screen::StegoFound { two: true, .. }
+    ));
+    let now_us = f.now_us() + IDLE_WIPE_US;
+    f.step(Event::Tick { now_us }, &mut Live);
+    assert_eq!(f.state(), State::Home);
+    assert!(!f.holds_secret());
+    drop(f);
+    let kept = 2 * kassigner_protocol::stego::PAYLOAD_MAX;
+    assert!(m.photo_out[..kept].iter().all(|&b| b == 0));
+}
+
+/// **Home keeps no name of the photos listed**, with nothing chosen, typed
+/// or read yet: from the list itself, and from Stego Import's keyboard,
+/// before and after a caption list took the photos' place.
+#[test]
+fn home_keeps_no_photo_name_listed() {
+    type Leave = fn(&mut Flow<'_, 6>, &mut Sd);
+    let ways: [(&str, Leave); 4] = [
+        ("the list", |f, sd| {
+            to_stego(f);
+            f.step(carrier(0), &mut Live);
+            run_job(f, sd, Job::ListPhotos);
+            assert_eq!(f.state(), State::RestoreList { page: 0 });
+        }),
+        ("the import's source", |f, sd| {
+            to_unhide(f, sd, b"ROCKY   JPG");
+        }),
+        ("the import's empty keyboard", |f, sd| {
+            to_unhide(f, sd, b"ROCKY   JPG");
+            f.step(item(&menu::DESCRIPTOR_SOURCE, 0), &mut Live);
+            assert_eq!(f.state(), State::StegoKey { page: 0 });
+        }),
+        ("a caption list", |f, sd| {
+            to_unhide(f, sd, b"ROCKY   JPG");
+            f.step(item(&menu::DESCRIPTOR_SOURCE, 1), &mut Live);
+            run_job(f, sd, Job::ListText);
+            assert_eq!(f.list_title(), "SELECT FILE");
+        }),
+    ];
+    for (how, leave) in ways {
+        let mut sd = card_with(&[(b"ROCKY   JPG", COLOR), (b"CAPTION TXT", b"Rocky 2024")]);
+        let mut m = Memory::new();
+        let mut f: Flow<'_, 6> = seeded(&mut m);
+        leave(&mut f, &mut sd);
+        f.touch(home_button());
+        assert_eq!(f.state(), State::Home, "{how}");
+        drop(f);
+        assert!(m.photo_out.iter().all(|&b| b == 0), "{how}");
+    }
 }

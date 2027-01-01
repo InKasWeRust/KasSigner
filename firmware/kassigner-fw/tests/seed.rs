@@ -537,3 +537,15 @@ fn a_large_imu_chunk_is_not_dead_by_arithmetic() {
         assert_eq!(c.absorb_imu(&frozen), Verdict::Dead, "{len} bytes");
     }
 }
+
+/// **The credits are the ones measured for**, written out here: the other
+/// tests take them from the code and would follow a change. The comments in
+/// `limits.rs` say what each was measured at.
+#[test]
+fn the_credits_are_the_ones_measured() {
+    assert_eq!(limits::SEED_MIN_BITS, 256);
+    assert_eq!(limits::CAMERA_BYTES_PER_BIT, 160);
+    assert_eq!(limits::IMU_BYTES_PER_BIT, 2);
+    assert_eq!(limits::TOUCH_EVENTS_PER_BIT, 2);
+    assert_eq!(limits::DICE_BITS_PER_ROLL, 2);
+}

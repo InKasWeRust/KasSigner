@@ -7,7 +7,8 @@
 
 //! A rusty-kaspa bundle (PSKB) through a unit:
 //! [`kassigner_sdk_host::bundle`] over the C ABI. An envelope is passed as
-//! the bytes of its text.
+//! the bytes of its text. Every function here that takes one refuses it over
+//! 1 MiB, `TooLong { len, limit }`, before anything else.
 
 use std::sync::Mutex;
 
@@ -99,7 +100,8 @@ impl From<host::Prepared> for Prepared {
 ///
 /// # Errors
 ///
-/// The SDK's `BundleError`: `NotOneTransaction { count }`, `Check(...)`,
+/// `TooLong { len, limit }` for an envelope over 1 MiB; then the SDK's
+/// `BundleError`: `NotOneTransaction { count }`, `Check(...)`,
 /// `Multisig(...)`, `Hint { input }`...
 #[uniffi::export]
 pub fn prepare_bundle(
@@ -115,7 +117,8 @@ pub fn prepare_bundle(
 ///
 /// # Errors
 ///
-/// `NotTheRequest`, `Check(BadSignature { input })`...
+/// `TooLong { len, limit }` for an envelope over 1 MiB, `NotTheRequest`,
+/// `Check(BadSignature { input })`...
 #[uniffi::export]
 pub fn read_bundle(request: Vec<u8>, reply: Vec<u8>, profile: &Profile) -> Result<Checked, Fault> {
     Ok(host::read_bundle(&request, &reply, profile.inner())?.into())
@@ -139,7 +142,8 @@ pub fn read_signed_bundle(signed_tx: Vec<u8>, profile: &Profile) -> Result<Check
 /// # Errors
 ///
 /// `Check(BadSignature { input })` for a member of a copy of another
-/// transaction; as [`read_signed_bundle`].
+/// transaction; as [`read_signed_bundle`]. A copy with no signature is not
+/// refused for its transaction.
 #[uniffi::export]
 pub fn merge_signed_bundles(copies: Vec<Vec<u8>>, profile: &Profile) -> Result<Vec<u8>, Fault> {
     let refs: Vec<&[u8]> = copies.iter().map(|r| r.as_slice()).collect();
@@ -170,7 +174,8 @@ pub fn finalize_signed_bundle(
 ///
 /// # Errors
 ///
-/// What is not a bundle of one transaction.
+/// `TooLong { len, limit }` for an envelope over 1 MiB; what is not a bundle
+/// of one transaction.
 #[uniffi::export]
 pub fn bundle_summary(envelope: Vec<u8>, profile: &Profile) -> Result<Summary, Fault> {
     Ok(host::bundle_summary(&envelope, profile.inner())?.into())
@@ -181,7 +186,10 @@ pub fn bundle_summary(envelope: Vec<u8>, profile: &Profile) -> Result<Summary, F
 ///
 /// # Errors
 ///
-/// As [`read_bundle`]; `Edit(SameKeyTwice)` for one key signing twice.
+/// As [`read_bundle`], but `Check(BadSignature { input })`, not
+/// `NotTheRequest`, for a signed reply to another transaction;
+/// `Edit(SameKeyTwice)` for one key signing twice. A bundle with no signature
+/// is not refused for its transaction: it adds no signature.
 #[uniffi::export]
 pub fn merge_bundles(
     request: Vec<u8>,
@@ -197,7 +205,8 @@ pub fn merge_bundles(
 ///
 /// # Errors
 ///
-/// `NotTheRequest`, `Check(BadSignature { input })`,
+/// `TooLong { len, limit }` for an envelope over 1 MiB, `NotTheRequest`,
+/// `Check(BadSignature { input })`,
 /// `Finish(Signatures { .. })`, `Finish(FeeTooLow { .. })`...
 #[uniffi::export]
 pub fn finalize_bundle(

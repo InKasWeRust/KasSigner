@@ -63,8 +63,17 @@ fn every_card_failure_fits_its_screen() {
         ] {
             assert!(kit.title.width(title) <= room, "{title:?} at {size:?}");
         }
-        let line = kassigner_fw::card::NO_CARD;
-        assert!(kit.body.width(line) <= room, "{line:?} at {size:?}");
+        let title = sd_card::NOT_ERASED;
+        assert!(kit.title.width(title) <= room, "{title:?} at {size:?}");
+        let refused = [
+            kassigner_fw::card::NO_CARD,
+            "Damaged card, not written",
+            "Card misread, try again",
+            "Name already in use",
+        ];
+        for line in refused.into_iter().chain(sd_card::NOT_ERASED_LINES) {
+            assert!(kit.body.width(line) <= room, "{line:?} at {size:?}");
+        }
     }
 }
 
@@ -501,29 +510,40 @@ fn the_fee_turns_red_over_one_kas() {
     assert_eq!(review::fee_ink(u64::MAX), RED);
 }
 
-/// The line for a multisig spend with no group held says its M of N and
-/// that the change is unchecked; for inputs that share no M of N it says
-/// the warning alone, never nothing. It fits within 300 design pixels on
-/// both panels at a group's widest numbers.
+/// The line for a multisig spend no group held checks says that the change is
+/// unchecked. With no group held, "No Descriptor" after its M of N, or alone
+/// for inputs that share none, never nothing. With one held that the inputs
+/// are not shown to be, "Descriptor not matched", with no M of N. Each fits
+/// within 300 design pixels on both panels at a group's widest numbers.
 #[test]
 fn the_unchecked_line_fits() {
     let mut out = [0u8; 48];
     assert_eq!(
-        review::unchecked_line(Some((2, 3)), &mut out),
+        review::unchecked_line(Some((2, 3)), false, &mut out),
         "2 of 3. No Descriptor: change unchecked"
     );
     assert_eq!(
-        review::unchecked_line(None, &mut out),
+        review::unchecked_line(None, false, &mut out),
         "No Descriptor: change unchecked"
+    );
+    assert_eq!(
+        review::unchecked_line(Some((2, 3)), true, &mut out),
+        "Descriptor not matched: change unchecked"
+    );
+    assert_eq!(
+        review::unchecked_line(None, true, &mut out),
+        "Descriptor not matched: change unchecked"
     );
     for size in SIZES {
         let (scale, kit) = (Scale::for_panel(size), kit(size));
-        let mut out = [0u8; 48];
-        let line = review::unchecked_line(Some((5, 5)), &mut out);
-        assert!(
-            kit.body.width(line) <= scale.len(300),
-            "{line:?} at {size:?}"
-        );
+        for held in [false, true] {
+            let mut out = [0u8; 48];
+            let line = review::unchecked_line(Some((5, 5)), held, &mut out);
+            assert!(
+                kit.body.width(line) <= scale.len(300),
+                "{line:?} at {size:?}"
+            );
+        }
     }
 }
 
@@ -699,6 +719,24 @@ fn the_covenant_lines_say_what_becomes_of_it_and_fit() {
             assert!(
                 kit.body.width(text) <= scale.len(300),
                 "{text:?} at {size:?}"
+            );
+        }
+    }
+}
+
+/// The search's question is true with some inputs placed as with none: it
+/// says an input is not among the addresses checked, never that none is. Its
+/// lines fit both panels, at the most addresses a search checks.
+#[test]
+fn the_searchs_question_speaks_of_an_input_and_fits() {
+    let d = dialog::search("first 2000 addresses.");
+    assert_eq!(d.lines[0].0, "An input is not in this seed's");
+    for size in SIZES {
+        let (scale, kit) = (Scale::for_panel(size), kit(size));
+        for (line, _) in d.lines {
+            assert!(
+                kit.body.width(line) <= scale.len(320 - 2 * 8),
+                "{line:?} at {size:?}"
             );
         }
     }

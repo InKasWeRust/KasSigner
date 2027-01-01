@@ -29,7 +29,7 @@ pub mod exif;
 pub mod picture;
 pub mod walk;
 
-pub use carrier::{export, extract, Carrier, Export, Extracted, StegoError};
+pub use carrier::{check, choose, export, extract, write, Carrier, Export, Extracted, StegoError};
 
 /// Whether `c` may be in a descriptor: printable ASCII, as the passphrase
 /// keyboard offers.

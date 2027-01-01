@@ -195,9 +195,51 @@ pub(super) fn sdhost_wait_not_busy() -> Result<(), &'static str> {
 // SD Native Protocol — Card Initialization
 // ═══════════════════════════════════════════════════════════════
 
-/// Full SD card initialization using SDHOST in native SD mode.
-/// Returns card type on success.
+/// The CSD did not come, or says nothing this understands: the card is
+/// started again.
+const CSD_UNREAD: &str = "CSD not read";
+
+/// The CSD's bytes, first to last, out of `words`, RESP0 to RESP3. They start
+/// in RESP3, which holds a long response's bits 127:96 (TRM chapter 34).
+fn csd_bytes(words: [u32; 4]) -> [u8; 16] {
+    let mut csd = [0u8; 16];
+    for (bytes, w) in csd.chunks_exact_mut(4).zip(words.iter().rev()) {
+        bytes.copy_from_slice(&w.to_be_bytes());
+    }
+    csd
+}
+
+/// Full SD card initialization using SDHOST in native SD mode, again if the
+/// CSD does not come ([`start_up`]). Keeps the card's type, address and size
+/// for the sessions after it, or on failure none of the three: what was known
+/// before is forgotten first.
 pub(super) fn sdhost_init_card(delay: &mut SysTimer) -> Result<Kind, &'static str> {
+    use core::sync::atomic::Ordering::Relaxed;
+    // SAFETY: a write of `BOOT_CARD_TYPE` on the single-threaded SD path,
+    // sound as its declaration says.
+    unsafe {
+        BOOT_CARD_TYPE = None;
+    }
+    CARD_RCA.store(0, Relaxed);
+    CARD_SECTORS.store(0, Relaxed);
+
+    let (kind, rca, sectors) = start_up(delay, sdhost_start_card, |e| *e == CSD_UNREAD)?;
+
+    CARD_RCA.store(rca, Relaxed);
+    CARD_SECTORS.store(sectors, Relaxed);
+    // SAFETY: as the write above.
+    unsafe {
+        BOOT_CARD_TYPE = Some(kind);
+    }
+    Ok(kind)
+}
+
+/// One start of the card, from the controller's reset: its type, its address
+/// and its size, zero for unknown.
+fn sdhost_start_card(
+    delay: &mut SysTimer,
+    deadline: Deadline,
+) -> Result<(Kind, u16, u32), &'static str> {
     log!("[SDHOST] Initializing...");
 
     // Read hardware version for sanity
@@ -260,22 +302,14 @@ pub(super) fn sdhost_init_card(delay: &mut SysTimer) -> Result<Kind, &'static st
                 break;
             }
         }
+        if deadline.expired(delay) {
+            break;
+        }
         delay.delay_ms(10);
     }
     if !ready {
         return Err("ACMD41 timeout");
     }
-
-    // Determine card type from OCR
-    let card_type = if sd_v2 {
-        if ocr & (1 << 30) != 0 {
-            Kind::SdV2High
-        } else {
-            Kind::SdV2Standard
-        }
-    } else {
-        Kind::SdV1
-    };
 
     // CMD2: ALL_SEND_CID
     sdhost_send_cmd(2, 0, CMD_RESP_EXPECT | CMD_RESP_LONG | CMD_CHECK_RESP_CRC)?;
@@ -283,64 +317,44 @@ pub(super) fn sdhost_init_card(delay: &mut SysTimer) -> Result<Kind, &'static st
     // CMD3: SEND_RELATIVE_ADDR
     let resp3 = sdhost_send_cmd(3, 0, CMD_RESP_EXPECT | CMD_CHECK_RESP_CRC)?;
     let rca = (resp3 >> 16) as u16;
-    CARD_RCA.store(rca, core::sync::atomic::Ordering::Relaxed);
 
     // CMD9: SEND_CSD, while the card is still in stand-by. After CMD7 below
     // it is in transfer state and CMD9 is refused.
-    CARD_SECTORS.store(0, core::sync::atomic::Ordering::Relaxed);
-    if sdhost_send_cmd(
+    sdhost_send_cmd(
         9,
         (rca as u32) << 16,
         CMD_RESP_EXPECT | CMD_RESP_LONG | CMD_CHECK_RESP_CRC,
     )
-    .is_ok()
-    {
-        // SAFETY: reads SDHOST's four response registers, with no side
-        // effect, after the command that filled them completed.
-        let (r0, r1, r2, r3) = unsafe {
-            (
+    .map_err(|_| CSD_UNREAD)?;
+    // SAFETY: reads SDHOST's raw interrupt status and its four response
+    // registers, with no side effect, after the command that filled them
+    // completed.
+    let (status, words) = unsafe {
+        (
+            reg_read(SDHOST_RINTSTS),
+            [
                 reg_read(SDHOST_RESP0),
                 reg_read(SDHOST_RESP1),
                 reg_read(SDHOST_RESP2),
                 reg_read(SDHOST_RESP3),
-            )
-        };
-        log!(
-            "[SDHOST] CSD regs {:08x} {:08x} {:08x} {:08x}",
-            r0,
-            r1,
-            r2,
-            r3
-        );
-        // Which end of the response lands in RESP0 is a controller property,
-        // so both orders are parsed and the believable one wins.
-        let mut csd = [0u8; 16];
-        for (i, w) in [r3, r2, r1, r0].iter().enumerate() {
-            csd[i * 4..i * 4 + 4].copy_from_slice(&w.to_be_bytes());
-        }
-        let mut found = match csd_sectors(&csd) {
-            Ok(n) if csd_plausible(n) => n,
-            _ => 0,
-        };
-        if found == 0 {
-            for (i, w) in [r0, r1, r2, r3].iter().enumerate() {
-                csd[i * 4..i * 4 + 4].copy_from_slice(&w.to_be_bytes());
-            }
-            if let Ok(n) = csd_sectors(&csd) {
-                if csd_plausible(n) {
-                    found = n;
-                }
-            }
-        }
-        if found != 0 {
-            log!("[SDHOST] Card capacity {} sectors", found);
-        } else {
-            log!("[SDHOST] CSD not understood");
-        }
-        CARD_SECTORS.store(found, core::sync::atomic::Ordering::Relaxed);
-    } else {
-        log!("[SDHOST] CMD9 failed");
+            ],
+        )
+    };
+    // A malformed reply, which `sdhost_send_cmd` does not look for. esp-hal's
+    // driver of the same controller refuses it too.
+    if status & INT_RE != 0 {
+        return Err(CSD_UNREAD);
     }
+    // The OCR beside it: a bench log shows whether the two disagree.
+    log!("[SDHOST] OCR {:08x}, CSD regs {:08x?}", ocr, words);
+    let csd = csd_bytes(words);
+    let kind = Kind::new(sd_v2, csd_by_block(&csd).map_err(|_| CSD_UNREAD)?);
+    // A size no FAT32 volume could have is left unknown.
+    let sectors = match csd_sectors(&csd) {
+        Ok(n) if csd_plausible(n) => n,
+        _ => 0,
+    };
+    log!("[SDHOST] Card capacity {} sectors", sectors);
 
     // CMD7: SELECT_CARD
     sdhost_send_cmd(7, (rca as u32) << 16, CMD_RESP_EXPECT | CMD_CHECK_RESP_CRC)?;
@@ -353,6 +367,27 @@ pub(super) fn sdhost_init_card(delay: &mut SysTimer) -> Result<Kind, &'static st
     sdhost_set_clock(2)?;
     log!("[SDHOST] Clock set to 20MHz for data transfers");
 
-    log!("[SDHOST] SD card init complete: {:?}", card_type);
-    Ok(card_type)
+    log!("[SDHOST] SD card init complete: {:?}", kind);
+    Ok((kind, rca, sectors))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An 8 GB SDHC card's CSD as the registers hold it. Taken from the other
+    /// end it reads as a byte-addressed card's, with nothing wrong in it.
+    #[test]
+    fn the_csd_starts_in_the_last_register() {
+        let words = [0x0A40_4001, 0x3B39_7F80, 0x5B59_0000, 0x400E_0032];
+        let mut other_end = words;
+        other_end.reverse();
+        assert_eq!(csd_by_block(&csd_bytes(other_end)), Ok(false));
+
+        let csd = csd_bytes(words);
+        assert_eq!(csd[..4], [0x40, 0x0E, 0x00, 0x32]);
+        assert_eq!(csd[12..], [0x0A, 0x40, 0x40, 0x01]);
+        assert_eq!(csd_by_block(&csd), Ok(true));
+        assert_eq!(csd_sectors(&csd), Ok(15_525_888));
+    }
 }

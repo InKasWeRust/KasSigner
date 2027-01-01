@@ -7,7 +7,8 @@
 //
 // The browser package under Node.js, run by `build.sh`: the native
 // binding's `check.py` round over the SDK's vectors and a node's wRPC over
-// the node vectors, every value as an app passes and gets it.
+// the node vectors, every value as an app passes and gets it, and the numbers
+// JavaScript would turn into others refused.
 //
 //   node check.mjs <the package's dir> <spec/vectors/v110>
 
@@ -289,6 +290,233 @@ throws(() => goOn.build(100n, rates, p), "BadBinding { output: 0 }");
 // A refusal, by the SDK's name.
 throws(() => new sdk.RequestBuilder().build(100n, rates, p), "Empty");
 
+// ── Numbers from JavaScript ──────────────────────────────────────────────────
+
+// A `u32` takes a whole `Number` in range and a `u64` a `BigInt` in range.
+// Anything else is refused by the argument's name: none of these turns into
+// another number.
+const NOT_U32 = [undefined, null, NaN, Infinity, 1.5, -1, 2 ** 32, 2 ** 32 + 5, "3", "x", "", true, {}, [4], 5n];
+const NOT_U64 = [undefined, null, 5, 1.5, "5", true, {}, -1n, 2n ** 64n, 2n ** 64n + KAS];
+const badNumber = (argument, values, f) => {
+  for (const value of values) throws(() => f(value), `BadNumber { argument: "${argument}" }`);
+};
+const id = "01".repeat(32);
+const kcc3 = sdk.Kcc3Address.read("kaspa:pq02dzckvs0g6hhl9s9c484fv0wsd93sltwct9symfad4yw062w5y4v4mtlxa");
+badNumber("chain", NOT_U32, (x) => a.address(x, 0));
+badNumber("index", NOT_U32, (x) => a.address(0, x));
+badNumber("index", NOT_U32, (x) => new sdk.Coin(id, x, KAS));
+badNumber("amount", NOT_U64, (x) => new sdk.Coin(id, 0, x));
+badNumber("block_daa_score", NOT_U64, (x) => sdk.Coin.withEntry(id, 0, KAS, x, false));
+badNumber("daa_score", NOT_U64, (x) => entered(1, KAS).spendableAt(x));
+badNumber("minute", NOT_U32, (x) => sdk.Card.savings(receive0, undefined, 1, 1, 2030, 12, x));
+badNumber("depth", NOT_U32, (x) => card.signer(a, x));
+badNumber("slot", NOT_U32, (x) => new sdk.Reader(p, x));
+badNumber("index", NOT_U32, (x) => c.bytes(x));
+badNumber("module", NOT_U32, (x) => c.svg(0, x));
+badNumber("module", NOT_U32, (x) => c.matrix(0).svg(x));
+badNumber("width", NOT_U32, (x) => sdk.decodeQr(new Uint8Array(100), x, 10, 8));
+badNumber("input", NOT_U32, (x) => new sdk.Hints().account(x, a, 0, 0, undefined));
+badNumber("id", NOT_U32, (x) => new sdk.Node("json").getServerInfo(x));
+
+// On a builder a refused call changes nothing: it builds the same bytes. A
+// number left out of `spendKcc3` is left out, and any other is checked.
+const kept = () => {
+  const k = new sdk.RequestBuilder();
+  // A block's reward: a DAA score that stayed behind would refuse it.
+  k.spendAccount(a, 0, 0, sdk.Coin.withEntry(id, 1, 9n * KAS, 90000001n, true));
+  k.pay(receive0, KAS);
+  k.changeToAccount(a, 1, 4);
+  return k;
+};
+const keptBytes = kept().build(100n, rates, p).bytes;
+const one = entered(3, KAS);
+const given = NOT_U32.filter((x) => x !== undefined && x !== null);
+for (const [argument, values, call] of [
+  ["index", NOT_U32, (k, x) => k.spendAccount(a, 0, x, one)],
+  ["cosigner", NOT_U32, (k, x) => k.spendGroup(g, x, 0, 0, one)],
+  ["index", NOT_U32, (k, x) => k.spendGroupOneOfOne(g, 0, 0, x, one)],
+  ["chain", given, (k, x) => k.spendKcc3(kcc3, one, x, 0)],
+  ["index", given, (k, x) => k.spendKcc3(kcc3, one, 0, x)],
+  ["index", NOT_U32, (k, x) => k.spendCardAs(card, one, a, x)],
+  ["amount", NOT_U64, (k, x) => k.pay(receive0, x)],
+  ["amount", NOT_U64, (k, x) => k.payScript(a.script(0, 0), x)],
+  ["index", NOT_U32, (k, x) => k.payAccount(a, x, KAS)],
+  ["output", NOT_U32, (k, x) => k.continueCovenant(x, 0)],
+  ["coin", NOT_U32, (k, x) => k.startCovenant(0, x)],
+  ["index", NOT_U32, (k, x) => k.changeToAccount(a, 1, x)],
+  ["chain", NOT_U32, (k, x) => k.changeToGroup(g, 0, x, 0)],
+  ["index", NOT_U32, (k, x) => k.sweepToAccount(a, 1, x)],
+  ["cosigner", NOT_U32, (k, x) => k.sweepToGroup(g, x, 0, 0)],
+  ["daa_score", NOT_U64, (k, x) => k.atDaaScore(x)],
+  ["lock_time", NOT_U64, (k, x) => k.lockUntil(x)],
+  ["fee_rate", NOT_U64, (k, x) => k.build(x, rates, p)],
+  ["fee_rate", NOT_U64, (k, x) => k.buildBundle(x, rates, p)],
+  ["fee_rate", NOT_U64, (k, x) => k.buildSafeJson(x, rates, p)],
+]) {
+  const k = kept();
+  badNumber(argument, values, (x) => call(k, x));
+  check(same(k.build(100n, rates, p).bytes, keptBytes), `the builder as it was after a refused ${argument}`);
+}
+
+// The largest of each type goes through whole, as do zero and the largest
+// index an address has.
+const U32_MAX = 2 ** 32 - 1, U64_MAX = 2n ** 64n - 1n;
+const most = sdk.Coin.withEntry(id, U32_MAX, U64_MAX, U64_MAX, true);
+check(most.index === U32_MAX && most.amount === U64_MAX && most.blockDaaScore === U64_MAX, "the largest numbers");
+check(new sdk.Coin(id, 0, 0n).amount === 0n && a.address(0, -0) === receive0, "zero");
+check(a.address(0, 2 ** 31 - 1).startsWith("kaspa:q"), "the last index with an address");
+throws(() => a.address(0, U32_MAX), "Derivation(HardenedFromPublic)");
+const latest = kept();
+latest.lockUntil(U64_MAX);
+check(sdk.summary(latest.build(100n, rates, p).bytes, p).lockTime === U64_MAX, "the largest lock time");
+
+// A module outside the code is light, at any whole number.
+const m0 = c.matrix(0);
+check(m0.dark(0, 0) && m0.dark(m0.size - 1, 0), "the corners of a code are dark");
+for (const far of [m0.size, 255, 256, 256 + m0.size - 1, 2 ** 32, 2 ** 60, -1, -256])
+  check(!m0.dark(far, 0) && !m0.dark(0, far), `light at ${far}`);
+badNumber("x", [undefined, null, NaN, Infinity, 0.5, "0", 0n], (x) => m0.dark(x, 0));
+badNumber("y", [undefined, null, NaN, Infinity, 0.5, "0", 0n], (y) => m0.dark(0, y));
+
+// ── What the wrappers pass on, held to values they do not make ───────────────
+
+const hex = (bytes) => Buffer.from(bytes).toString("hex");
+const text = (bytes) => new TextDecoder().decode(bytes);
+
+// A reply to another request is refused by every function that takes both.
+const other = v("pskb_multisig.request");
+throws(() => sdk.readBundle(other, brep, p), "NotTheRequest");
+throws(() => sdk.finalizeBundle(other, brep, false, rates, p), "NotTheRequest");
+throws(() => sdk.mergeBundles(other, [brep], p), "Check(BadSignature { input: 0 })");
+throws(() => sdk.mergeReplies(v("sweep.request"), [rep], p), "NotTheRequest");
+throws(() => sdk.finalizeSafeJson(text(v("multisig.safe.json")), signedJson, false, rates, p), "NotTheRequest");
+
+// A signed message is held to the text and the address asked for, and its
+// parts are the record's.
+const signedBy = "kaspa:qqd6e65yefepe9wk0m9vuxdufxd80sphy67gwwd0vdaumzdt4tc9s3qt0lqeh";
+throws(() => sdk.verifyMessageAgainst(record, "kassigner.org logout", signedBy), "OtherText");
+throws(() => sdk.verifyMessageAgainst(record, "kassigner.org login", a.address(0, 1)), "OtherAddress");
+check(ver.record.address === signedBy, "the address that signed");
+check(ver.record.signature === text(record).split("\n")[4], "its signature");
+check(ver.key === "1bacea84ca721c95d67ecace19bc499a77c03726bc8739af637bcd89abaaf058", "its key");
+const heard = sdk.readImport(record).signedMessage;
+check(heard.text === "kassigner.org login" && heard.address === signedBy, "an imported record's parts");
+
+// A group's places, cosigner, chain and index three different numbers, as
+// rusty-kaspa's own wallet makes their addresses.
+const groups = JSON.parse(readFileSync(join(vectors, "multisig", "groups.json"), "utf8"));
+const trio = groups.groups.find((x) => x.required === 2 && x.members.length === 3);
+const place = (cosigner, chain, index) =>
+  trio.wallets.find((x) => x.cosigner_index === cosigner)[chain === 0 ? "receive" : "change"][index];
+const t = sdk.Group.fromDescriptor(`multi_hd45(2,${trio.stored_order_kpub.join(",")})`);
+const REDEEM =
+  "52207e9755880bc1a629ecb05cd64ce2eb1c979527329084ab06bdb7c0011ed04af6" +
+  "207293a97b1ba04ca6723d3bdc6b49e22bb1b022eac3645c21228331831ffa0148" +
+  "20744b63efec399259e620f61eca757b8ae4379e599aa14be32a5c21504d50a65353ae";
+check(t.address(2, 0, 1) === place(2, 0, 1) && t.address(0, 1, 2) === place(0, 1, 2), "a group's addresses");
+check(same(t.script(2, 0, 1), sdk.scriptOfAddress(place(2, 0, 1))), "its script");
+check(hex(t.redeem(2, 0, 1)) === REDEEM, "its redeem script");
+check(t.required === 2 && t.total === 3 && !t.paysAKey, "its threshold");
+const paid = (request, k) => sdk.summary(request.bytes, p).outputs[k].address;
+const tb = new sdk.RequestBuilder();
+tb.spendGroup(t, 2, 0, 1, entered(1, 5n * KAS));
+tb.pay(receive0, KAS);
+tb.changeToGroup(t, 0, 1, 2);
+const tr = tb.build(100n, rates, p);
+check(hex(tr.bytes).includes(REDEEM), "a group's coin, by its place");
+check(paid(tr, 1) === place(0, 1, 2), "the change to its place");
+check(tr.fee === 100n * tr.mass && tr.mass !== tr.fee, "the mass the fee is over");
+const ts = new sdk.RequestBuilder();
+ts.spendAccount(a, 1, 7, entered(1, 5n * KAS));
+ts.sweepToGroup(t, 2, 0, 1);
+check(paid(ts.build(100n, rates, p), 0) === place(2, 0, 1), "a sweep to its place");
+
+// A group of one key, and the 1-of-1 address older releases gave its places.
+const single1 = sdk.Group.fromDescriptor(`multi_hd45(1,${groups.account_kpubs[0]})`);
+const older = groups.one_of_one_script_addresses.find((x) => x.mnemonic === 0).change[2];
+check(single1.paysAKey && single1.oneOfOneAddress(0, 1, 2) === older, "a 1-of-1 address");
+const ob = new sdk.RequestBuilder();
+ob.spendGroupOneOfOne(single1, 0, 1, 2, entered(1, 5n * KAS));
+ob.sweepTo(receive0);
+check(hex(ob.build(100n, rates, p).bytes).includes(hex(sdk.scriptOfAddress(older))), "a 1-of-1 coin, by its place");
+
+// An account's places: change 4, which the single request pays.
+check(a.address(1, 4) === s.outputs[1].address, "an account's address");
+check(hex(a.script(1, 4)) === `20${a.publicKey(1, 4)}ac`, "its key");
+// A `22'` coin's hint: its record, the input, the chain and the index.
+const kb = new sdk.RequestBuilder();
+kb.spendKcc3(kcc3, entered(1, 5n * KAS), 1, 7);
+kb.sweepTo(receive0);
+const placed = kb.build(100n, rates, p).bytes;
+const RECORD = 10; // the hint's bytes, the request's last
+check(hex(placed).endsWith("46000100000007000000"), "a 22' coin's place");
+for (const none of [undefined, null]) {
+  const nb = new sdk.RequestBuilder();
+  nb.spendKcc3(kcc3, entered(1, 5n * KAS), none, none);
+  nb.sweepTo(receive0);
+  check(same(nb.build(100n, rates, p).bytes, placed.slice(0, -RECORD)), "a 22' coin with no place");
+}
+throws(() => new sdk.RequestBuilder().spendKcc3(kcc3, one, undefined, 7), "a hint is a chain and an index");
+
+// The hints of a bundle: each key's path, with its seed's fingerprint.
+const hinted = (request, hint) => {
+  const h = new sdk.Hints();
+  hint(h);
+  const made = sdk.prepareBundle(request.bytes, h, p);
+  check(made.inputs === 1 && made.text === text(made.bytes), "one input, and its text");
+  return [made.signatures, Buffer.from(made.text.slice(4), "hex").toString()];
+};
+const path = (print, at) => `"keyFingerprint":"${print}","derivationPath":"${at}"`;
+const [needs, group] = hinted(tb.buildBundle(100n, rates, p), (h) => h.group(0, t, 2, 0, 1, ["01020304", "", "0a0b0c0d"]));
+check(needs === 2, "two signatures of three keys");
+for (const print of ["01020304", "00000000", "0a0b0c0d"])
+  check(group.includes(path(print, "m/45'/111111'/0'/2/0/1")), `a group's hint, ${print}`);
+const [, alone] = hinted(ts.buildBundle(100n, rates, p), (h) => h.account(0, a, 1, 7, "0a0b0c0d"));
+check(alone.includes(path("0a0b0c0d", "m/44'/111111'/0'/1/7")), "an account's hint");
+// A refused hint is not kept: the bundle is the one with the good hint alone.
+const [, still] = hinted(ts.buildBundle(100n, rates, p), (h) => {
+  h.account(0, a, 1, 7, "0a0b0c0d");
+  badNumber("index", NOT_U32, (x) => h.account(0, a, 1, x, "01020304"));
+  badNumber("cosigner", NOT_U32, (x) => h.group(0, t, x, 0, 1, []));
+});
+check(still === alone, "the hints as they were after a refused one");
+
+// Every way to finish says whether the node may hold an orphan.
+const complete = [
+  ["finalizeReply", (o) => sdk.finalizeReply(single, rep, o, rates, p)],
+  ["finalizeSignedReply", (o) => sdk.finalizeSignedReply(rep, o, rates, p)],
+  ["finalizeSafeJson", (o) => sdk.finalizeSafeJson(rs.text, signedJson, o, rates, p)],
+  ["finalizeBundle", (o) => sdk.finalizeBundle(rb.bytes, brep, o, rates, p)],
+  ["finalizeSignedBundle", (o) => sdk.finalizeSignedBundle(brep, o, rates, p)],
+];
+for (const [name, finish] of complete)
+  for (const orphan of [true, false])
+    check(finish(orphan).submitJson.includes(`"allowOrphan":${orphan}`), `${name}, an orphan ${orphan}`);
+
+// The fields of a summary and of a finished transaction.
+check(s.totalOut === s.outputs[0].value + s.outputs[1].value && s.fee === s.totalIn - s.totalOut, "the sums");
+check(s.outpoints.join() === `${"01".repeat(32)}:1,${"02".repeat(32)}:2`, "the coins spent");
+check(s.signatures === 0 && sdk.summary(rep, p).signatures === 2, "the signatures carried");
+check(sdk.bundleSummary(brep, p).signatures === 2 && sdk.bundleSummary(brep, p).fee === s.fee, "and a bundle's");
+check(f.computeMass === 3154n && f.storageMass === 4212n, "the masses");
+
+// What an import gives, by its kind.
+const imported = (from) => sdk.readImport(new TextEncoder().encode(from));
+const cosigner = imported(`[73c5da0a/45'/111111'/0']${groups.account_kpubs[0]}`);
+check(cosigner.kind === "cosigner" && cosigner.fingerprint === "73c5da0a", "a cosigner's fingerprint");
+check(cosigner.account.address(0, 1) === sdk.Account.fromKpub(groups.account_kpubs[0]).address(0, 1), "its key");
+const text1 = `multi_hd45(2,${trio.stored_order_kpub.join(",")})`;
+const described = imported(`# a group\n${text1}\n`);
+check(described.kind === "descriptor" && described.descriptor === text1, "a descriptor's line");
+check(described.group.address(2, 0, 1) === place(2, 0, 1), "its group");
+const met = imported(kcc3.text);
+check(met.kind === "kcc3Address" && met.kcc3Address.text === kcc3.text, "a 22' address");
+check(
+  [cosigner.group, cosigner.descriptor, described.account, described.fingerprint, met.account, met.signedMessage]
+    .every((x) => x === undefined),
+  "nothing of another kind",
+);
+
 // ── A node ───────────────────────────────────────────────────────────────────
 
 const n = (name) => vector("node", name);
@@ -302,7 +530,6 @@ check(borsh.defaultPort() === 17110 && json.defaultPort() === 18110, "ports");
 throws(() => new sdk.Node("grpc"), "no wRPC encoding");
 
 // Requests: bytes for Borsh, text for JSON, each the vector.
-const text = (bytes) => new TextDecoder().decode(bytes);
 for (const [node, ext, as] of [[borsh, "borsh", (x) => x], [json, "json", text]]) {
   const want = (name) => as(n(`${name}.request.${ext}`));
   const eq = (got, w) => (typeof w === "string" ? got === w : got instanceof Uint8Array && same(got, w));
@@ -338,6 +565,59 @@ for (const [node, ext] of [[borsh, "borsh"], [json, "json"]]) {
   const refused = node.read(n(`submit.error.${ext}`));
   check(refused.kind === "error" && refused.error.includes("is an orphan where orphan is disallowed"), `refused, ${ext}`);
 }
+// Every field of a coin, of the node's state and of its fee rates; where the
+// vectors hold the same number in two of them, one is changed first.
+const told = (name, from, to) => {
+  const reply = text(n(name));
+  check(reply.includes(from), `${name} has ${from}`);
+  return json.read(reply.replace(from, to));
+};
+const [u0, u1, u2] = told("utxos.reply.json", '"scriptPublicKey":"00002121', '"scriptPublicKey":"00012121').utxos;
+check(u0.transactionId === "01".repeat(32) && u0.index === 1 && u0.amount === 123456789n, "the coin");
+check(u0.scriptVersion === 1 && u1.scriptVersion === 0, "its script's version");
+check(hex(u0.script) === "21".repeat(34) && hex(u1.script) === "22".repeat(34), "its script");
+check(u0.blockDaaScore === 1001n && u1.blockDaaScore === 1002n && u2.blockDaaScore === 1003n, "its score");
+check(!u0.isCoinbase && !u1.isCoinbase && u2.isCoinbase, "a coinbase's");
+check(u0.covenantId === undefined && u1.covenantId === "c0".repeat(32), "its covenant");
+const spent = u2.coin();
+check(spent.blockDaaScore === 1003n && spent.isCoinbase && u1.coin().covenantId === "c0".repeat(32), "all in its coin");
+const state = told("server_info.reply.json", '"rpcApiRevision":1', '"rpcApiRevision":9').serverInfo;
+check(state.rpcApiVersion === 1 && state.rpcApiRevision === 9, "the version and its revision");
+check(state.hasUtxoIndex && !state.isSynced && state.virtualDaaScore === 475165565n, "the node's state");
+const rated = json.read(text(n("fee_estimate.reply.json"))).feeEstimate;
+check(rated.priority.feerate === 1.0000001 && rated.priority.estimatedSeconds === 0.004, "a rate and its time");
+check(rated.normal[1].estimatedSeconds === 12.25 && rated.normal[1].feeRate === 1n, "the next");
+
+// A covenant's coins, in pages: the request as the vector, and the cursor of
+// one answer the next request's.
+for (const [node, ext, as] of [[borsh, "borsh", (x) => x], [json, "json", text]]) {
+  const read = (name) => node.read(n(`${name}.${ext}`));
+  const [from, to] = [1001n, 2n ** 64n - 1n];
+  const covenants = ["c0".repeat(32), "c1".repeat(32)];
+  const kept = [new Uint8Array(34).fill(0x21)];
+  const want = as(n(`covenant_utxos.request.${ext}`));
+  const eq = (got, w) => (typeof w === "string" ? got === w : got instanceof Uint8Array && same(got, w));
+  const page = read("covenant_utxos.reply");
+  check(page.call === "getUtxosByCovenantIds" && page.utxos.length === 6 && page.missingIndex === undefined, `a page, ${ext}`);
+  check(eq(node.getUtxosByCovenantIds(7, covenants, kept, from, to, page.nextCursor, 250), want), `the next page, ${ext}`);
+  const last = read("covenant_utxos_last.reply");
+  check(last.utxos.length === 6 && last.nextCursor === undefined, `the last page, ${ext}`);
+  const empty = read("covenant_utxos_empty.reply");
+  check(empty.utxos.length === 0 && empty.error === undefined && empty.missingIndex === undefined, `an empty page, ${ext}`);
+  check(empty.nextCursor === page.nextCursor, `more after it, ${ext}`);
+  const lacks = read("covenant_utxos_no_index.error");
+  check(lacks.kind === "error" && lacks.missingIndex === "covenant" && lacks.utxos === undefined, `no covenant index, ${ext}`);
+  check(read("covenant_utxos_no_utxoindex.error").missingIndex === "utxo", `no UTXO index, ${ext}`);
+  check(read("submit.error").missingIndex === undefined, `another error, ${ext}`);
+  // Options left out, by a shorter call, `undefined` or `null`.
+  const first = node.getUtxosByCovenantIds(7, covenants, []);
+  for (const none of [undefined, null])
+    check(eq(node.getUtxosByCovenantIds(7, covenants, [], none, none, none, none), first), `options left out, ${ext}`);
+  throws(() => node.getUtxosByCovenantIds(7, covenants, [], from, to, "{}"), "Malformed { at: ");
+  throws(() => node.getUtxosByCovenantIds(7, covenants, [], from, to, undefined, 5001), "TooLong");
+  throws(() => node.getUtxosByCovenantIds(7, ["c0"], []), "expected 32 bytes of hex");
+}
+
 throws(() => borsh.read(n("utxos.reply.json")), "Malformed { at: ");
 
 console.log("kassigner_sdk", sdk.version(), "through JavaScript: the round holds");

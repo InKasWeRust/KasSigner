@@ -91,8 +91,10 @@ pub const DEFAULT_BRIGHTNESS: u8 = 102;
 pub type Device = RefCellDevice<'static, Recovering<I2c<'static, Blocking>>>;
 
 /// Bytes of stack the decode worker gets on the second core: 24 KB. The
-/// same worker on the Waveshare peaked at 16,112, and its flood fill queues
-/// on the heap, so the depth does not grow with the picture. The bytes come
+/// same worker on the Waveshare peaked at 16,112 when measured. The depth
+/// does not grow with the picture: the decoder's lists and its flood fill's
+/// queue are on the heap, and nothing in it calls itself, the sort that ranks
+/// finder patterns included (`sort_flat` in `vendor/rqrr`). The bytes come
 /// out of the main stack's room (peak 78,608 of 140,888 on the M5).
 pub const CORE1_STACK_BYTES: usize = 24_576;
 
@@ -283,7 +285,7 @@ pub fn quiesce() {
         pins::I2C[0].gpio,
         pins::I2C[1].gpio,
     );
-    let _ = pmu::set_rails(&mut i2c, pmu::BACKLIGHT, false);
+    pmu::rails_off_at_panic(&mut i2c, pmu::BACKLIGHT);
 }
 
 /// What [`quiesce`] clears besides the decoder's buffers, each named with
@@ -341,8 +343,8 @@ pub fn bring_up(
     //
     // Arbitration check on, so a device driving SDA against a transfer ends
     // it with an error, not data; wrapped, so a device holding SDA is freed
-    // first. A read of the PMU's rails that came back `Ok` with wrong bits
-    // would be written back (`i2c_bus`).
+    // first: such a read comes back `Ok`, the same wrong value twice perhaps,
+    // and the rails' would be written back (`i2c_bus`).
     let i2c0 = I2c::new(
         p.I2C0,
         I2cConfig::default()

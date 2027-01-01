@@ -24,6 +24,9 @@
 //! length field is eight bits ([`capacity::MAX_VERSION`]); the standard goes
 //! to 40. A matrix is two 352-byte bitmaps, its modules and which of them
 //! are function patterns; at version 40 each would be about 3.9 KB.
+//!
+//! The decoder reads versions 1 to 13, at every level: up to 425 bytes, or
+//! 1,022 digits. A larger code is not found, however clear.
 
 #![no_std]
 #![forbid(unsafe_code)]

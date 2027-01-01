@@ -20,8 +20,8 @@
 
 KasSigner is an air-gapped offline signing device that handles cryptographic
 keys and transaction signing. It is NOT a hardware wallet. It has no secure
-element and no key storage on the unit. All keys exist in RAM only and are
-destroyed on power-off. Security is the project's highest priority.
+element and no key storage on the unit. All keys exist in RAM only and are lost
+when the power goes. Security is the project's highest priority.
 
 ## Reporting a vulnerability
 
@@ -49,22 +49,22 @@ Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5 (chip revision 1.3 or 3.2). Mainnet only.
 
 ## The security model
 
-Security is not a single feature. It is a series of independent walls, and an
-attacker has to get through all of them.
+Security is not a single feature. It is a set of walls, each against a
+different attack.
 
 | Wall | What it does |
 | --- | --- |
-| Air gap | No network stack. Switching the radio off is the first thing the firmware does at boot; on the P4 board, its separate Wi-Fi chip is held powered down. Data moves only as QR codes on a screen or files on an SD card, never across a cable. A unit not locked with Secure Boot (below) keeps its USB port open for flashing and logs, and runs whatever anyone flashes to it: it is for testing only. Locking is the owner's choice, and theirs to do: lock a unit before trusting it with a seed. |
-| Memory only | Nothing is ever written to flash, settings included. Seeds and keys live in RAM. A loaded seed stays until you delete it; a private key shown by Signing Keys is wiped when its screen is left. Seeds, keys and everything typed are wiped on a 6-second hold of the logo, after 4 idle minutes, on a crash and at power-off. |
+| Air gap | No network stack. Switching the radio off is one of the first things the firmware does at boot; on the P4 board, its separate Wi-Fi chip is held powered down. Data moves only as QR codes on a screen or files on an SD card, never across a cable. A unit not locked with Secure Boot (below) keeps its USB port open for flashing and logs, and runs whatever anyone flashes to it: it is for testing only. Locking is the owner's choice, and theirs to do: lock a unit before trusting it with a seed. |
+| Memory only | Nothing is ever written to flash, settings included. Seeds and keys live in RAM. A loaded seed stays until you delete it; a private key shown by Signing Keys is wiped when its screen is left. Seeds, private keys and everything typed are wiped on a 6-second hold of the logo, after 4 idle minutes and on a crash, and lost when the power goes. |
 | Boot self-tests | At every boot the unit checks its arithmetic, its memory and its cryptography against known answers, Kaspa's sighash among them. Any failure stops it. |
-| Secure Boot, your key | An owner can lock a unit to firmware signed with their own key. The release is built with no key of any kind, and no project key is ever trusted on a unit. The boot screen names every hole left open: a free key slot, JTAG, download mode. |
+| Secure Boot, your key | An owner can lock a unit to firmware signed with their own key. The release is built with no key of any kind, and no project key is ever trusted on a unit. The boot screen names every hole left open: a key slot someone could still take, JTAG, download mode. With none open, it says when the unit trusts more than one key. |
 | Image hash on screen | At every boot the unit hashes its own firmware and shows the hash's first and last 8 characters, to compare with the release's signed list ([REPRODUCIBLE.md](REPRODUCIBLE.md)). The hash is the firmware's own report: it confirms a flash you made yourself, and says nothing for firmware someone else wrote. |
 | Full review | Every output, amount and fee is shown before you sign. An output is labelled CHANGE or YOURS only when the unit works out the address itself. A request it cannot show or sign in full is refused on arrival. |
-| Checked twice | The request's bytes are checked against the ones reviewed, at confirm and at signing. Each reply is read back, and every signature verified, before it is shown. |
+| Checked twice | The request's bytes are checked against the ones reviewed, at confirm, before signing and after it. A message is checked against the text shown, before signing it and after. Each signed transaction is read back, and every signature verified, before it is shown. |
 | Rust, no OS | 100% Rust, `no_std`, on bare metal. `unsafe` lives only in the two board crates, each block with a `// SAFETY:` comment that a lint requires; every other crate of ours a unit runs forbids it, the vendored QR decoder included. Overflow checks stay on in release builds. |
 | Fresh seeds | Every entropy source the unit has must give its share, each credited well under what was measured for it. The chip's own generator is mixed in and counted as nothing ([docs/ENTROPY.md](docs/ENTROPY.md)). |
-| Encrypted backups | AES-256-GCM, with a fresh salt and nonce for every file. The key comes from PBKDF2-HMAC-SHA256, 100,000 rounds, on the S3 units, and from Argon2id, 16 MiB and 4 passes, on the P4. A weak password is refused. Only a seed opened with a passphrase may be saved with no password, past a warning: that file opens for anyone holding the card, and the passphrase alone protects the funds. |
-| Hidden backups | A sealed seed can hide inside an ordinary JPEG photo ([docs/STEGANOGRAPHY.md](docs/STEGANOGRAPHY.md)). |
+| Encrypted backups | AES-256-GCM, with a fresh salt and nonce for every file. The key comes from PBKDF2-HMAC-SHA256, 100,000 rounds, on the S3 units, and from Argon2id, 16 MiB and 4 passes, on the P4. A weak password is refused. After a seed's backup under a password, the P4 offers to open it from the card and compare its words with the seed's; the S3 units do not. Any seed may be saved with no password, past a warning: that file opens for anyone holding the card. If the seed has a passphrase, it alone then protects the funds; with none, whoever holds the card has them. |
+| Hidden backups | A sealed seed can hide inside an ordinary JPEG photo, always under PBKDF2, on the P4 too. The password is the descriptor you give the photo. With Descriptor and Both it is the photo's caption, in plain sight; with Picture it is not in the file. The BIP39 passphrase is what protects the funds ([docs/STEGANOGRAPHY.md](docs/STEGANOGRAPHY.md)). |
 | BIP39 passphrase | Never stored, on the unit or in any backup it writes. Someone with your words and not the passphrase opens a different wallet. |
 
 Two things are absent by decision, not by oversight. There is no flash
@@ -105,7 +105,9 @@ payment you have already signed, stop and find out why.
   likes, hash and fuse line included. The boot screen cannot vouch for a unit
   that has been out of your hands. An unlocked unit runs whatever was last
   flashed to it, which is why it is for testing only; a locked one runs only
-  what its owner's key signed. Nothing tells a lookalike from the real unit.
+  what the keys burned in it signed, the owner's alone if no other was burned
+  before ([docs/LOCKING.md](docs/LOCKING.md), step 7). Nothing tells a
+  lookalike from the real unit.
 - **A hostile SD card.** On the two S3 units the card's socket shares the
   display's clock and data wires. An ordinary card ignores them while it is
   not being read. A device built to look like a card could record what the
@@ -115,6 +117,11 @@ payment you have already signed, stop and find out why.
   card out when the job is done. At every start, on the screen after the
   verification screen, the unit says the short of it: nothing is saved on
   it, SD cards only for backups, only ones you trust.
+- **A touch screen that reports touches nobody made.** We have seen it on a
+  Waveshare ESP32-S3. A filter stops most of them, not all; one it lets through
+  starts the 4 idle minutes again. Check the unit before you trust it with a
+  seed ([docs/INSTALL.md](docs/INSTALL.md), step 3), and switch it off after
+  use.
 - **A compromised build.** A backdoored toolchain or dependency would end up in
   the binary. Rebuild the release and compare.
 - **A leaked signing key.** Whoever holds an owner's Secure Boot key can sign
@@ -123,10 +130,10 @@ payment you have already signed, stop and find out why.
   further firmware.
 - **Firmware bugs.** v1.0.x went through several outside security reviews.
   v1.1.0 is all new code: it has been through several full reviews of the
-  whole tree and was fuzzed against rusty-kaspa 2.1.0, each finding checked
-  against the source. KasSigner has not been reviewed by an independent
-  professional security firm; a formal third-party audit is a goal for a
-  future release.
+  whole tree, and was fuzzed against rusty-kaspa 2.1.0 and, for v1.1.3,
+  against 2.3.0, each finding checked against the source. KasSigner has not
+  been reviewed by an independent professional security firm; a formal
+  third-party audit is a goal for a future release.
 - **Social engineering.** If you reveal your seed backup or your BIP39
   passphrase, the unit cannot protect you. Neither can it if someone finds
   them.
@@ -134,8 +141,8 @@ payment you have already signed, stop and find out why.
 ## Check it yourself
 
 Everything that does not touch the hardware builds and tests on any computer
-with Rust 1.95: no board and no ESP toolchain needed
-([CONTRIBUTING.md](CONTRIBUTING.md)). The tests run the same known-answer
+with Rust 1.95, after the setup in [CONTRIBUTING.md](CONTRIBUTING.md): no board
+and no ESP toolchain needed. The tests run the same known-answer
 checks a unit runs at boot, and compare the Kaspa crate against rusty-kaspa
 2.3.0 itself.
 
@@ -153,7 +160,7 @@ is ever in a release, and each runs on your own unit:
 
 | Build | What it checks |
 | --- | --- |
-| Wipe probe | After the last seed is deleted and after a wipe, the unit searches its own memory for a published test seed's values. It runs on a locked unit, whose memory nothing reads over USB, through JTAG or download mode |
+| Wipe probe | After the last seed is deleted and after a wipe, the unit searches its own memory for the values of a published test seed, with and without a passphrase, and for the passphrase. It runs on a locked unit, whose memory nothing reads over USB, through JTAG or download mode |
 | Seed probe | Deriving keys leaves no copy of the seed on the stack or in the 256 KB of PSRAM it searches |
 | Panic probe | A crash clears a marker planted in the regions it checks |
 | Watchdog probe | A unit that stops answering is reset |

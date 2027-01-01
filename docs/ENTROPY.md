@@ -32,17 +32,18 @@ Two things are kept apart here, because they are not the same:
 
 Nothing here is a certification. The gaps are listed at the end.
 
-## Two kinds of randomness
+## Where the randomness comes from
 
 | What | Made from | Used for |
 |---|---|---|
 | A new seed | The camera, the touch screen and the motion sensor, hashed together, with the chip's generator mixed in and counted as nothing | The seed words |
 | A dice seed | The rolls you type, and nothing else | The seed words |
-| The generator | The chip's hardware random number source, through a ChaCha20 generator | Signature randomness, backup salts and nonces, the random bytes of a hidden backup, the backup check's draws |
+| Words you typed | Calc Last Word: the words you type, and the last one you pick from those that fit | The seed words |
+| The generator | The chip's hardware random number source, through a ChaCha20 generator | Signatures, encrypted files, hidden backups, the backup check |
 
 A seed never rests on the chip's generator: nobody can inspect that silicon.
 The generator never rests on the camera or a finger: it has to work with
-nobody there.
+nobody there. A BIP85 child draws nothing new: it comes from its parent seed.
 
 ## How a seed is made
 
@@ -73,14 +74,15 @@ The unit counts what it was fed
 | Waveshare ESP32-S3-Touch-LCD-2 | Camera, touch, motion sensor (QMI8658) | 86 bits |
 | Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5 | Camera, touch | 128 bits |
 
-An S3 unit whose motion sensor does not answer at boot asks the other two
-for 128 bits each.
+An S3 unit whose motion sensor does not start asks the other two for 128 bits
+each, until the next start.
 
 ## What each source is credited, against what was measured
 
-The credit is what the unit counts. The measured figure is the worst one
-found for that source, over every condition tried. All numbers are in
+The credit is what the unit counts; its numbers are in
 [`firmware/kassigner-fw/src/limits.rs`](../firmware/kassigner-fw/src/limits.rs).
+The measured figure is the worst one found for that source. Only the M5's camera
+with its lens covered is left out: it gave nothing, and the unit refuses it.
 
 | Source | Credit | Worst measured, M5Stack | Worst measured, Waveshare S3 | P4, revision 1.3 | P4, revision 3.2 |
 |---|---|---|---|---|---|
@@ -103,8 +105,8 @@ all three units.
 
 Taken in September and October 2026 on this tree, with the capture builds
 described under [Reproducing](#reproducing); the touch figures and the P4's
-camera in November 2026, after the release; a P4 at chip revision 3.2 on 13
-and 14 December 2026. Unless a section says
+camera in November 2026, after v1.1.0's release; a P4 at chip revision 3.2 on 13
+and 14 December 2026. None was repeated for v1.1.4. Unless a section says
 otherwise the tool is NIST's SP 800-90B `ea_non_iid`, the figure is the
 lowest of its estimators, and the unit is bits per byte.
 
@@ -122,10 +124,12 @@ consecutive frames, the bytes spread across the whole sensor. A seed takes
 | Bright bulb in view | 0.013 | 0.883 | 1.095 | 1.374 |
 | Lens covered | 0.000 | 0.310 | 0.781 | 0.774 |
 
-- Bright light is the weak case on all three: where the picture saturates, bytes
-  stop changing, and the tool counts those runs as predictable.
-- Moving the unit does not help. Motion is structure, and structure is
-  predictable. Holding still in ordinary light measured best.
+- With the lens open, bright light is the weak case on all three: where the
+  picture saturates, bytes stop changing, and the tool counts those runs as
+  predictable.
+- Moving the unit did not help on the Waveshare, the one unit where it was
+  tried. Motion is structure, and structure is predictable. Holding still in
+  ordinary light measured best on all three.
 - The M5 with its lens covered gives nothing at all, while the sensor looks
   busy. The liveness check exists for that capture, and refuses it.
 - The Waveshare's sensor settings were changed after these runs, and the
@@ -161,11 +165,12 @@ motion is different every time.
 ### Touch
 
 Measured inside the signer itself, on the screen that makes a seed, so the
-events are the ones a seed is fed. The unit reads the panel once in each
-pass of its main loop. One event is where the finger is and the microseconds
+events are the ones a seed is fed: one read of the panel in each pass of the
+main loop. One event is where the finger is and the microseconds
 since the pass before, counted only when the finger is somewhere new. Each
 run is 2,048 such events; position and timing were estimated apart, in bits
-per event.
+per event. Each went to the tool as one byte: the low byte of the time, and the
+low byte of the change of place, across and down.
 
 | Unit | Hand | Timing | Position, across | Position, down |
 |---|---|---|---|---|
@@ -183,7 +188,7 @@ per event.
 | P4, revision 3.2 | Very fast | 4.59 | 4.74 | 4.56 |
 
 - **The timing is the unit, not the person.** On the seed screen a pass
-  takes a steady 100 ms on the M5, 125 ms on the Waveshare and 113 ms on the
+  took a steady 100 ms on the M5, 125 ms on the Waveshare and 113 ms on the
   P4 (112 on revision 3.2), each a little different from the last. The
   figure is that jitter in the microsecond count. It is real and it is in
   every event, but a finger does not make it.
@@ -201,7 +206,16 @@ per event.
   in either direction.
 
 2,048 events is far fewer samples than the tool is designed for, so these
-are rough figures.
+are rough figures. The main loop has changed since, and neither they nor the
+times of a pass were measured again.
+
+**On a Waveshare S3 whose touch screen reports touches nobody made, those count
+too.** A seed takes its reads before the touch filter, and each new place such a
+touch reports is credited like a finger's. In two logs of one unit, 20 of them
+gave 113 places: at most 56 bits of the 86 touch must give, or of the 128 with no
+motion sensor. The seed screen reads the panel less often, so it should see
+fewer; that was not measured. They carry the timing, not a person. The camera,
+and the motion sensor if it started, must still give their own shares.
 
 v1.1.0 was released on touch figures from a capture that read the panel in
 a tight loop and timed only changes of position (2.80 an event on the M5,
@@ -246,8 +260,8 @@ figures were replaced by the ones above.
 |---|---|---|
 | Camera sample | At least 256 bytes, at least 16 distinct values, at least one byte in eight changed, and not the same as any of the eight samples before | Not absorbed, not credited |
 | Motion sample | At least 48 bytes; on each of the three axes, 60% of the values tested are distinct; not the same as any of the eight samples before | Not absorbed, not credited |
-| Touch | The finger moved since the last event | Not counted |
-| S3 generator, every 32 words drawn | No word repeated, all distinct, no bit position stuck, not a counter, set bits within 30% to 70% | The draw is zeroed and refused |
+| Touch | A place other than the last one read | Not counted |
+| S3 generator, every 32 words drawn | No word repeated, all distinct, no bit position stuck, not a counter, set bits within 30% to 70% | The generator refuses until the unit restarts |
 | P4 generator, either revision, every byte | SP 800-90B's two continuous tests: the same byte 4 times in a row, or a window's first byte 16 times in 512 | The generator refuses until the unit restarts |
 
 On every unit the flow draws from a ChaCha20 generator seeded from the
@@ -270,7 +284,8 @@ short needs: a finger moved, the camera moved, the unit moved.
   as said under [Camera](#camera).
 - **The checks are not measurements.** A source that is alive and weak
   passes them. What stands against that is the credit, set under the worst
-  figure measured, and the rule that every source gives its share.
+  figure measured in a sample the checks accept, and the rule that every source
+  gives its share.
 - **The repeat check looks eight samples back.** It compares a sample with
   the last eight from the same source, which catches a source taking turns
   between a few buffers, but not a longer cycle.
@@ -282,7 +297,13 @@ short needs: a finger moved, the camera moved, the unit moved.
 ## Dice
 
 A person who trusts none of this hardware uses Dice Seed. The seed is
-SHA-256 over the digits as typed, so it can be checked with any other tool.
+SHA-256 over the digits as typed, all of it for twenty-four words and its first
+half for twelve. A tool that does the same gives the same words. Ian Coleman's
+BIP39 page does with its entropy type set to Base 10 and its mnemonic length to
+12 or 24 words. Left on raw entropy it gives a longer phrase, and with Dice other
+words, as it turns each 6 into a 0. Check it with rolls you will not use, or on a
+computer that is never online: whoever sees the rolls has the seed.
+
 The unit asks for 99 rolls for twelve words and 198 for twenty-four. A fair
 roll carries 2.585 bits, so 99 rolls carry 255.9.
 
@@ -292,31 +313,33 @@ of the rolls.
 
 ## Reproducing
 
-The capture builds write a source out raw, as hex between markers, so a
-capture can be cut out of a terminal log:
+The capture builds write a source out raw between markers, so a capture can be
+cut out of a terminal log. The touch ones write a line of numbers for each read,
+between markers that say `KASSIGNER TOUCH RAW`; the others write hex:
 
 ```text
 -----BEGIN KASSIGNER CAPTURE cam 8192 32-----
 -----END KASSIGNER CAPTURE-----
 ```
 
-They are behind the `capture` feature and never in a release image.
+None of them is in a release image.
 
 | Unit | From | Cargo aliases |
 |---|---|---|
-| M5Stack | `firmware/kassigner-hal-esp32s3` | `m5-capture-cam`, `m5-capture-rng`, `m5-capture-touch`, `m5-capture-imu` |
-| Waveshare S3 | `firmware/kassigner-hal-esp32s3` | `ws-capture-cam`, `ws-capture-rng`, `ws-capture-touch`, `ws-capture-imu` |
-| P4, chip revision 1.3 | `firmware/kassigner-hal-esp32p4` | `p4-entropy` |
-| P4, chip revision 3.2 | `firmware/kassigner-hal-esp32p4` | `p4v3-entropy` |
+| M5Stack | `firmware/kassigner-hal-esp32s3` | `m5-capture-cam`, `m5-capture-rng`, `m5-capture-imu` |
+| Waveshare S3 | `firmware/kassigner-hal-esp32s3` | `ws-capture-cam`, `ws-capture-rng`, `ws-capture-imu` |
+| P4, chip revision 1.3 | `firmware/kassigner-hal-esp32p4` | `p4-entropy`; the camera, `p4-capture-build` |
+| P4, chip revision 3.2 | `firmware/kassigner-hal-esp32p4` | `p4v3-entropy`; the camera, `p4v3-capture-build` |
+| Touch, S3 units | `firmware/kassigner-signer` | `m5-touchcap`, `ws-touchcap` |
+| Touch, P4 | `firmware/kassigner-signer` | Revision 1.3: `p4-touchcap`, `p4-touchcap-build`; revision 3.2: `p4v3-touchcap-build` |
 
-The touch runs used a `touchcap` build of `kassigner-signer`, and the P4's
-camera a `p4_capture` example of `kassigner-hal-esp32p4`. Both were written
-after the `v1.1.0` tag: they are in this tree, not in v1.1.0's.
-`p4v3-entropy` captures the revision 3.2's block; its ADC figure was
-captured before the `p4v3` build moved to the block. On the locked revision
-3.2, the camera and touch builds were `p4v3-capture-build` and
-`p4v3-touchcap-build`, each signed with the unit's key and written over its
-firmware.
+The names that end in `-build` only build: for a locked unit, the image is signed
+with its key and written over its firmware. The touch builds and the P4's camera
+one were written after the `v1.1.0` tag, so they are not in v1.1.0's tree.
+`m5-capture-touch` and `ws-capture-touch` are the older touch captures, whose
+figures were replaced. The Waveshare's motion captures were longer than
+`ws-capture-imu` now makes them. `p4v3-entropy` captures the revision 3.2's
+block; its ADC figure was captured before the `p4v3` build moved to the block.
 
 One condition per run. The analysis is done on a computer with
 [NIST's SP 800-90B tools](https://github.com/usnistgov/SP800-90B_EntropyAssessment),

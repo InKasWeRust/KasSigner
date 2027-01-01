@@ -405,6 +405,17 @@ impl<'o> Writer<'o> {
         self.u32(offset)
     }
 
+    /// Zero `len` bytes at `at`, block-relative, of what is written so far
+    /// past the TIFF header; whatever falls outside that is left alone. For
+    /// a copied block that holds a value the new one replaces.
+    pub fn erase(&mut self, at: usize, len: usize) {
+        let from = at.max(8);
+        let to = at.saturating_add(len).min(self.offset());
+        if from < to {
+            self.out[TIFF_START + from..TIFF_START + to].fill(0);
+        }
+    }
+
     /// Point the header at the first directory.
     pub fn set_ifd0(&mut self, offset: u32) {
         let b = if self.little_endian {

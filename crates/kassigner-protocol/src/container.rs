@@ -115,7 +115,7 @@ impl Kdf {
 
 /// Which layout a container uses.
 ///
-/// `KAS\x01` and `KAS\x02`, the seed and xprv backups of v1.0.5 and
+/// `KAS\x01` and `KAS\x02`, the seed and xprv backups of v1.0.4 and
 /// earlier under one fixed salt, are refused as [`ContainerError::BadMagic`].
 /// Such a card is opened on v1.0.7 and saved again, or its seed restored
 /// from its words.

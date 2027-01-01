@@ -5,9 +5,12 @@
 # LEVEL 4. The program that ships, the only crate that may depend on both a
 # board crate and the portable flow: wiring them together is its job. As a
 # binary, nothing can use it; it owns `main`, the panic handler, and the
-# settings in `.cargo/config.toml`. It decides nothing: every rule lives in a
-# crate below, tested without a board, where here it could only be tested on
-# a unit.
+# settings in `.cargo/config.toml`. No Kaspa rule, format, key handling or
+# meaning of a tap is here: those live in the crates below, tested without a
+# board. What is decided here is the loop's own: when the stack is scrubbed,
+# what a wipe clears around the flow, when a screen the panel refused is
+# reported and the backlight put out. No test on a computer builds it, so it
+# is checked by reading and on a unit.
 
 [package]
 name = "kassigner-signer"
@@ -123,13 +126,14 @@ wdtprobe = []
 # `p4-touchcap` and, for a locked P4, `p4-touchcap-build`; never shipped.
 touchcap = []
 # The wipe probe: the unit searches its own memory for a published test
-# seed's values, with that seed held, after it is deleted and after a wipe,
-# and says the counts on the console, which stays open. For a locked unit,
-# whose memory nothing reads over USB, through JTAG or download mode.
+# seed's values, with and without a passphrase: with the seed held, after it
+# is deleted and after a wipe, and says the counts on the console, which
+# stays open. For a locked unit, whose memory nothing reads over USB, through
+# JTAG or download mode.
 # `m5-wipeprobe`, `ws-af-wipeprobe`,
 # `ws-ff-wipeprobe` and, built to be signed, the same ending in `-build`,
 # `p4-wipeprobe-build` and `p4v3-wipeprobe-build`; never shipped, and only
-# ever with that seed.
+# ever with those two seeds.
 wipeprobe = [
     "kassigner-fw/wipe-probe",
     "kassigner-hal-esp32s3?/wipe-probe",

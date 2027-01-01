@@ -22,21 +22,31 @@
 //! `espefuse`. A state not read (the Waveshare's key data locks) takes the
 //! worse value, so no pass rests on a guess in the unit's favour.
 
+use std::cell::Cell;
+
 use kassigner_hal::provisioning::{
     Holes, KeyBlock, Line, Provisioning, Reading, Slot, Verdict, Weight, DIGEST_SLOTS,
-    FILLABLE_BELOW, KEY_BLOCKS, LINES, PURPOSE_DIGEST,
+    FILLABLE_BELOW, KEY_BLOCKS, LINES, LOOKS, PURPOSE_DIGEST,
 };
 
 /// The bits a digest has set, on average: half of its 256.
 const DIGEST_BITS: u32 = 128;
 
-/// A key block holding a digest for slot `k`, written, both locks burned.
+/// Three different keys' digests, each with [`DIGEST_BITS`] set, so nothing
+/// but the whole digest tells them apart.
+const OWNER: [u32; 8] = [0x5555_5555; 8];
+const STRANGER: [u32; 8] = [0x3333_3333; 8];
+const THIRD: [u32; 8] = [0x0F0F_0F0F; 8];
+
+/// A key block holding the owner's digest for slot `k`, written, both locks
+/// burned.
 fn digest(k: u8) -> KeyBlock {
     KeyBlock {
         purpose: PURPOSE_DIGEST + k,
         purpose_locked: true,
         bits: DIGEST_BITS,
         locked: true,
+        data: OWNER,
     }
 }
 
@@ -47,6 +57,7 @@ fn spare() -> KeyBlock {
         purpose_locked: true,
         bits: 0,
         locked: false,
+        data: [0; 8],
     }
 }
 
@@ -91,6 +102,7 @@ fn untouched() -> KeyBlock {
         purpose_locked: false,
         bits: 0,
         locked: false,
+        data: [0; 8],
     }
 }
 
@@ -429,22 +441,236 @@ fn stray_bits_in_an_unlocked_block_are_a_door() {
     );
 }
 
-/// A writable purpose over written data is no door: the ROM would check
-/// that data, which nobody can make their own.
+/// **A written block that can still be pointed at a slot is a door**: its
+/// digest may be someone else's, burned before the unit was locked, and one
+/// more burn has the ROM check it. The data's lock changes nothing.
 #[test]
-fn a_writable_purpose_over_written_data_is_no_door() {
-    let mut r = provisioned();
-    r.revoked = [false; DIGEST_SLOTS];
+fn a_writable_purpose_over_written_data_is_a_door() {
+    for locked in [true, false] {
+        let waiting = KeyBlock {
+            purpose: 0,
+            purpose_locked: false,
+            bits: DIGEST_BITS,
+            locked,
+            data: STRANGER,
+        };
+        // Before the owner's block, it takes the owner's slot.
+        let mut r = m5();
+        r.keys = [spare(); KEY_BLOCKS];
+        r.keys[0] = waiting;
+        r.keys[1] = digest(0);
+        assert_eq!(r.slot(0), Slot::Open(0));
+        assert_eq!(r.verdict().line(), "Open: key slot");
+        // After it, that slot is held for good and the others are revoked.
+        r.keys.swap(0, 1);
+        assert_eq!(r.slot(0), Slot::Held(0));
+        assert_eq!(r.verdict(), Verdict::Provisioned);
+        // Or it takes a slot nothing holds, once that is not revoked.
+        r.revoked[2] = false;
+        assert_eq!(r.slot(2), Slot::Open(1));
+        // With its purpose locked it reaches nothing.
+        r.keys[1].purpose_locked = true;
+        assert_eq!(r.slot(2), Slot::Unused);
+        assert_eq!(r.verdict(), Verdict::Provisioned);
+    }
+}
+
+/// **The first block naming a slot is the one that holds it**, as the ROM
+/// checks no other, whether or not a later one has its purpose locked.
+#[test]
+fn the_first_block_naming_a_slot_holds_it() {
+    let mut r = m5();
+    r.keys = [spare(); KEY_BLOCKS];
+    r.keys[0] = digest(0);
+    r.keys[0].purpose_locked = false;
+    r.keys[1] = digest(0);
+    assert_eq!(r.slot(0), Slot::Held(0));
+    assert_eq!(r.slot(0).to_string(), "held by KEY0");
+    assert_eq!(r.verdict(), Verdict::Provisioned);
+}
+
+/// **A second key waiting behind a movable first one is a door**: both name
+/// the slot, and one burn moves the first's purpose on and has the ROM check
+/// the second. The same key there changes nothing; one that cannot be read,
+/// on either side, is not known to be the same.
+#[test]
+fn another_key_behind_a_movable_holder_is_a_door() {
+    let unread = KeyBlock {
+        bits: 0,
+        data: [0; 8],
+        ..digest(0)
+    };
+    let stranger = KeyBlock {
+        data: STRANGER,
+        ..digest(0)
+    };
+    for (first, second, door) in [
+        (digest(0), digest(0), false),
+        (digest(0), stranger, true),
+        (digest(0), unread, true),
+        (unread, digest(0), true),
+        (unread, unread, true),
+    ] {
+        for second_locked in [true, false] {
+            let mut r = m5();
+            r.keys = [spare(); KEY_BLOCKS];
+            r.keys[0] = KeyBlock {
+                purpose_locked: false,
+                ..first
+            };
+            r.keys[2] = KeyBlock {
+                purpose_locked: second_locked,
+                ..second
+            };
+            if door {
+                assert_eq!(r.slot(0), Slot::Open(2));
+                assert_eq!(r.verdict().line(), "Open: key slot");
+            } else {
+                assert_eq!(r.slot(0), Slot::Held(0));
+                assert_eq!(r.verdict(), Verdict::Provisioned);
+            }
+            // With the first's purpose locked, the second is never checked.
+            r.keys[0].purpose_locked = true;
+            assert_eq!(r.slot(0), Slot::Held(0));
+            assert_eq!(r.verdict(), Verdict::Provisioned);
+        }
+    }
+    // Past one with the same key, still movable, the next counts too; past
+    // a locked one, nothing does.
+    let mut r = m5();
+    r.keys = [spare(); KEY_BLOCKS];
+    r.keys[0] = digest(0);
+    r.keys[1] = digest(0);
+    r.keys[2] = stranger;
+    r.keys[0].purpose_locked = false;
+    assert_eq!(r.slot(0), Slot::Held(0));
+    r.keys[1].purpose_locked = false;
+    assert_eq!(r.slot(0), Slot::Open(2));
+}
+
+// ── The keys trusted ────────────────────────────────────────────────────────
+
+/// A unit closed in everything, slot `k` held by key block `k` with this
+/// digest, or revoked.
+fn trusting(slots: [Option<[u32; 8]>; DIGEST_SLOTS]) -> Reading {
+    let mut r = Reading {
+        revoked: slots.map(|s| s.is_none()),
+        ..provisioned()
+    };
+    r.keys = [spare(); KEY_BLOCKS];
+    for (k, slot) in slots.into_iter().enumerate() {
+        if let Some(data) = slot {
+            r.keys[k] = KeyBlock {
+                bits: data.iter().map(|w| w.count_ones()).sum(),
+                data,
+                ..digest(k as u8)
+            };
+        }
+    }
+    r
+}
+
+/// **A unit that trusts more than one key says how many.** The same key in
+/// two or three slots is one key, as on the provisioned Waveshare.
+#[test]
+fn different_keys_are_counted_and_the_same_one_is_not() {
+    let (own, other, third) = (Some(OWNER), Some(STRANGER), Some(THIRD));
+    // One bit moved in one word, whichever: the same count, another key.
+    let bits = |d: [u32; 8]| d.iter().map(|w| w.count_ones()).sum::<u32>();
+    assert_eq!([OWNER, STRANGER, THIRD].map(bits), [DIGEST_BITS; 3]);
+    for word in 0..8 {
+        let mut near = OWNER;
+        near[word] = 0x5555_5556;
+        assert_eq!(bits(near), DIGEST_BITS);
+        let r = trusting([own, Some(near), None]);
+        assert_eq!(r.verdict(), Verdict::Keys(2), "word {word}");
+    }
+
+    for (slots, verdict, line) in [
+        // As the guide leaves a unit.
+        (
+            [own, None, None],
+            Verdict::Provisioned,
+            "eFuse: provisioned",
+        ),
+        ([own, own, None], Verdict::Provisioned, "eFuse: provisioned"),
+        ([own, own, own], Verdict::Provisioned, "eFuse: provisioned"),
+        (
+            [own, other, None],
+            Verdict::Keys(2),
+            "eFuse: 2 keys trusted",
+        ),
+        (
+            [None, own, other],
+            Verdict::Keys(2),
+            "eFuse: 2 keys trusted",
+        ),
+        ([own, own, other], Verdict::Keys(2), "eFuse: 2 keys trusted"),
+        ([own, other, own], Verdict::Keys(2), "eFuse: 2 keys trusted"),
+        ([other, own, own], Verdict::Keys(2), "eFuse: 2 keys trusted"),
+        (
+            [own, other, third],
+            Verdict::Keys(3),
+            "eFuse: 3 keys trusted",
+        ),
+    ] {
+        let r = trusting(slots);
+        assert_eq!(r.verdict(), verdict, "{slots:x?}");
+        assert_eq!(r.verdict().line(), line, "{slots:x?}");
+        assert!(r.verdict().is_provisioned() && r.verdict().is_closed());
+        assert!(!r.holes().any());
+    }
+}
+
+/// **A key no slot trusts does not count**: one in a revoked slot, one that
+/// names no slot, one after the block the ROM checks.
+#[test]
+fn a_key_nothing_trusts_does_not_count() {
+    let mut r = trusting([Some(OWNER), Some(STRANGER), Some(THIRD)]);
+    r.revoked = [false, true, true];
+    assert_eq!(r.verdict(), Verdict::Provisioned);
+    r.revoked = [false, false, true];
+    assert_eq!(r.verdict(), Verdict::Keys(2));
+
+    let mut r = trusting([Some(OWNER), None, None]);
     r.keys[3] = KeyBlock {
         purpose: 0,
-        purpose_locked: false,
-        bits: DIGEST_BITS,
-        locked: false,
+        data: STRANGER,
+        ..digest(0)
     };
-    assert_eq!(r.slot(0), Slot::Held(0));
-    assert_eq!(r.slot(1), Slot::Held(1));
-    assert_eq!(r.slot(2), Slot::Unused);
-    assert!(!r.digest_slot_open());
+    r.keys[4] = KeyBlock {
+        data: STRANGER,
+        ..digest(0)
+    };
+    assert_eq!(r.verdict(), Verdict::Provisioned);
+}
+
+/// **A digest that cannot be read is nobody's known key**: a read-protected
+/// block reads as zeros, so it is never taken for the key of another slot,
+/// not even of another that cannot be read. Alone, it is one key.
+#[test]
+fn a_digest_that_cannot_be_read_counts_as_another_key() {
+    let (own, hidden) = (Some(OWNER), Some([0; 8]));
+    for (slots, verdict) in [
+        ([own, hidden, None], Verdict::Keys(2)),
+        ([hidden, own, None], Verdict::Keys(2)),
+        ([hidden, hidden, None], Verdict::Keys(2)),
+        ([own, own, hidden], Verdict::Keys(2)),
+        ([own, hidden, hidden], Verdict::Keys(3)),
+        ([hidden, None, None], Verdict::Provisioned),
+    ] {
+        assert_eq!(trusting(slots).verdict(), verdict, "{slots:x?}");
+    }
+}
+
+/// A hole, or Secure Boot off, is said before any count of keys.
+#[test]
+fn holes_and_blank_come_before_the_keys() {
+    let mut r = trusting([Some(OWNER), Some(STRANGER), None]);
+    r.secure_download = false;
+    assert_eq!(r.verdict(), Verdict::Holes(DOWNLOAD));
+    r.secure_boot = false;
+    assert_eq!(r.verdict(), Verdict::Blank);
 }
 
 /// **A purpose only gains bits.** From 2 a block reaches digest 1 and 2 (10
@@ -459,6 +685,7 @@ fn a_purpose_reaches_only_its_supersets() {
             purpose_locked: false,
             bits: 0,
             locked: false,
+            data: [0; 8],
         };
         [0, 1, 2].map(|k| r.slot(k) == Slot::Open(2))
     };
@@ -482,6 +709,7 @@ fn a_locked_purpose_reaches_only_its_own_slot() {
         purpose_locked: true,
         bits: 0,
         locked: false,
+        data: [0; 8],
     };
     assert_eq!(r.slot(0), Slot::Unused);
     assert_eq!(r.slot(1), Slot::Unused);
@@ -500,6 +728,7 @@ fn a_fifth_purpose_bit_names_no_slot() {
             purpose_locked,
             bits: 0,
             locked: false,
+            data: [0; 8],
         };
         for k in 0..DIGEST_SLOTS {
             assert_eq!(r.slot(k), Slot::Unused);
@@ -528,10 +757,17 @@ fn a_slot_past_the_last_is_revoked() {
 // ── What the console shows ──────────────────────────────────────────────────
 
 /// **Every verdict's line is distinct and fits the screen's 30
-/// characters**: all eight hole sets, blank and provisioned.
+/// characters**: all eight hole sets, blank, provisioned, and two and three
+/// keys.
 #[test]
 fn every_verdict_line_fits() {
-    let mut lines = vec![Verdict::Blank.line(), Verdict::Provisioned.line()];
+    let mut lines = vec![
+        Verdict::Blank.line(),
+        Verdict::Provisioned.line(),
+        Verdict::Keys(2).line(),
+        Verdict::Keys(3).line(),
+        Verdict::Misread.line(),
+    ];
     for bits in 1u8..8 {
         let holes = Holes {
             key_slot: bits & 1 != 0,
@@ -564,7 +800,8 @@ fn every_verdict_line_fits() {
 fn the_lines_agree_with_the_verdict() {
     let mut jtag = provisioned();
     jtag.pad_jtag_off = false;
-    for r in [blank(), waveshare(), m5(), provisioned(), jtag] {
+    let keys = trusting([Some(OWNER), Some(STRANGER), None]);
+    for r in [blank(), waveshare(), m5(), provisioned(), jtag, keys] {
         let lines = r.lines();
         assert_eq!(lines.len(), LINES);
         let required: Vec<&Line> = lines
@@ -582,8 +819,9 @@ fn the_lines_agree_with_the_verdict() {
         };
         match r.verdict() {
             Verdict::Blank => {}
-            Verdict::Provisioned => assert!(!holes.any()),
+            Verdict::Provisioned | Verdict::Keys(_) => assert!(!holes.any()),
             Verdict::Holes(open) => assert_eq!(open, holes),
+            Verdict::Misread => panic!("no fixture is"),
         }
     }
 }
@@ -628,16 +866,104 @@ fn a_fuse_the_chip_lacks_reads_not_applicable() {
 
 // ── The trait ───────────────────────────────────────────────────────────────
 
+/// A reader whose looks are given one by one, the last again and again.
+struct Bench {
+    looks: Vec<Reading>,
+    taken: Cell<usize>,
+}
+
+impl Bench {
+    fn new(looks: &[Reading]) -> Self {
+        let (looks, taken) = (looks.to_vec(), Cell::new(0));
+        Self { looks, taken }
+    }
+}
+
+impl Provisioning for Bench {
+    fn look(&self) -> Reading {
+        let n = self.taken.replace(self.taken.get() + 1);
+        self.looks[n.min(self.looks.len() - 1)]
+    }
+}
+
 /// A board reads and this crate judges: a board's reader gets
-/// [`Provisioning::verdict`] without writing one.
+/// [`Provisioning::verdict`] without writing one. Two readings are enough
+/// when they agree.
 #[test]
 fn a_reader_gets_the_verdict_for_free() {
-    struct Bench(Reading);
-    impl Provisioning for Bench {
-        fn read(&self) -> Reading {
-            self.0
+    for r in [blank(), waveshare(), m5(), provisioned()] {
+        let bench = Bench::new(&[r]);
+        assert_eq!(bench.verdict(), r.verdict());
+        assert_eq!(bench.taken.get(), 2);
+        assert_eq!(Bench::new(&[r]).read(), r);
+    }
+}
+
+/// The same reading with an error reported in it.
+fn flagged(r: Reading) -> Reading {
+    Reading { misread: true, ..r }
+}
+
+/// **One wrong reading decides nothing,** whichever of the three it is, what
+/// it says wrong or that the chip reports an error in it: the verdict is the
+/// one of the two that agree. A unit with a lock left open is not called
+/// verified by one, and a locked one is not called open.
+#[test]
+fn one_wrong_reading_of_the_fuses_decides_nothing() {
+    let holed = Reading {
+        pad_jtag_off: false,
+        ..provisioned()
+    };
+    let mut other_digest = provisioned();
+    other_digest.keys[0].data[7] ^= 1;
+    for (right, wrong) in [
+        (holed, provisioned()),
+        (provisioned(), holed),
+        (provisioned(), blank()),
+        (provisioned(), other_digest),
+        (provisioned(), flagged(provisioned())),
+        (holed, flagged(provisioned())),
+        (blank(), flagged(blank())),
+    ] {
+        for at in 0..LOOKS {
+            let mut looks = [right; LOOKS];
+            looks[at] = wrong;
+            let bench = Bench::new(&looks);
+            assert_eq!(bench.read(), right, "wrong at {at}");
+            assert!(bench.taken.get() <= LOOKS);
         }
     }
-    assert_eq!(Bench(waveshare()).verdict(), waveshare().verdict());
-    assert_eq!(Bench(m5()).verdict(), Verdict::Provisioned);
+}
+
+/// **Readings that never agree, or an error that stays, are a misread,**
+/// after [`LOOKS`] of them: never provisioned and never blank, whatever they
+/// say.
+#[test]
+fn fuses_that_do_not_read_well_are_a_misread() {
+    let [mut one, mut two] = [provisioned(); 2];
+    one.aggressive_revoke = !one.aggressive_revoke;
+    two.keys[5].bits += 1;
+    for looks in [
+        vec![provisioned(), one, two],
+        vec![flagged(provisioned())],
+        vec![flagged(blank())],
+        vec![flagged(waveshare())],
+        // Two that agree, but with an error in one or both.
+        vec![
+            flagged(provisioned()),
+            provisioned(),
+            flagged(provisioned()),
+        ],
+        vec![provisioned(), flagged(provisioned()), one],
+    ] {
+        let bench = Bench::new(&looks);
+        let r = bench.read();
+        assert!(r.misread);
+        assert_eq!(bench.taken.get(), LOOKS);
+        let verdict = r.verdict();
+        assert_eq!(verdict, Verdict::Misread);
+        assert!(!verdict.is_closed());
+        assert!(verdict.is_provisioned(), "treated as locked");
+        assert_eq!(verdict.line(), "eFuse: read with errors");
+    }
 }

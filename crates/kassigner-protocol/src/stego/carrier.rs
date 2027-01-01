@@ -140,6 +140,10 @@ pub const OUT_EXTRA: usize = exif::APP1_EXTRA + 4096;
 /// plus [`exif::APP1_EXTRA`]; `tables` is filled here. `out` holds
 /// `file.len()`, the photo's EXIF block and [`OUT_EXTRA`].
 ///
+/// [`choose`], [`write`] and [`check`], one after the other: a pass over the
+/// photo each. A unit runs them apart, as one pass can take it tens of
+/// seconds.
+///
 /// # Errors
 ///
 /// By name, as the screen says them.
@@ -152,6 +156,25 @@ pub fn export(
     app1: &mut [u8],
     out: &mut [u8],
 ) -> Result<usize, StegoError> {
+    choose(file, carrier, export, window, tables)?;
+    let len = write(file, carrier, export, window, tables, app1, out)?;
+    check(&out[..len], carrier, export, window, tables)
+}
+
+/// [`export`]'s first pass: whether the export and the photo will do, and,
+/// for a carrier in the picture, what [`write()`] is to change in it, left
+/// in `window`.
+///
+/// # Errors
+///
+/// By name, as the screen says them.
+pub fn choose(
+    file: &[u8],
+    carrier: Carrier,
+    export: &Export<'_>,
+    window: &mut Window<'_>,
+    tables: &mut Tables,
+) -> Result<(), StegoError> {
     if !super::descriptor_ok(export.descriptor)
         || export.payload.is_empty()
         || export.payload.len() > PAYLOAD_MAX
@@ -161,11 +184,32 @@ pub fn export(
     if !kassigner_jpeg::segment::is_jpeg(file) {
         return Err(StegoError::NotJpeg);
     }
+    if carrier.coefficients() {
+        picture::choose(file, export.payload, export.key, window, tables)?;
+    }
+    Ok(())
+}
 
+/// [`export`]'s second pass: the photo written to `out` with the export in
+/// it, `window` as [`choose`] left it. The length it returns is of a file
+/// not yet read back: only [`check`] says it is good.
+///
+/// # Errors
+///
+/// By name, as the screen says them.
+pub fn write(
+    file: &[u8],
+    carrier: Carrier,
+    export: &Export<'_>,
+    window: &Window<'_>,
+    tables: &mut Tables,
+    app1: &mut [u8],
+    out: &mut [u8],
+) -> Result<usize, StegoError> {
     // The picture first: its rewrite copies the head, where the metadata
     // then goes in place.
-    let mut len = if carrier.coefficients() {
-        picture::embed(file, export.payload, export.key, window, tables, out)?
+    let len = if carrier.coefficients() {
+        picture::apply(file, export.key, window, tables, out)?
     } else {
         if out.len() < file.len() {
             return Err(StegoError::Bounds);
@@ -174,13 +218,27 @@ pub fn export(
         file.len()
     };
 
-    if carrier.metadata() {
-        let n = exif::build(file, export.descriptor, export.payload, export.random, app1)?;
-        len = exif::place(out, len, &app1[..n])?;
+    if !carrier.metadata() {
+        return Ok(len);
     }
+    let n = exif::build(file, export.descriptor, export.payload, export.random, app1)?;
+    Ok(exif::place(out, len, &app1[..n])?)
+}
 
-    // Read back, both carriers, from what will be written.
-    let written = &out[..len];
+/// [`export`]'s third pass: the length of `written`, a finished file, once
+/// every carrier `carrier` writes gives back what `export` put in it. No
+/// photo is to be kept that did not pass it.
+///
+/// # Errors
+///
+/// `Verify` for one that does not.
+pub fn check(
+    written: &[u8],
+    carrier: Carrier,
+    export: &Export<'_>,
+    window: &mut Window<'_>,
+    tables: &mut Tables,
+) -> Result<usize, StegoError> {
     if carrier.metadata()
         && (exif::read_payload(written) != Some(export.payload)
             || exif::read_descriptor(written) != Some(export.descriptor))
@@ -195,7 +253,7 @@ pub fn export(
             return Err(StegoError::Verify);
         }
     }
-    Ok(len)
+    Ok(written.len())
 }
 
 /// Each carrier's payload length in the caller's buffers, or `None`.
@@ -248,4 +306,115 @@ pub fn extract(
         picture,
         descriptor,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+
+    use super::super::picture::{bitmap_len, RANK_WINDOW};
+    use super::*;
+    use std::vec;
+    use std::vec::Vec;
+
+    const PHOTO: &[u8] = include_bytes!("../../../kassigner-jpeg/tests/fixtures/color_rst.jpg");
+    const KEY: [u8; KEY_SIZE] = [7; KEY_SIZE];
+    const RND: [u8; RANDOM] = [3, 5, 9, 11, 13, 17, 2, 0];
+
+    /// The export of `payload` under one descriptor and key.
+    fn of(payload: &[u8]) -> Export<'_> {
+        Export {
+            descriptor: b"Rocky at the beach, summer 2024",
+            payload,
+            key: &KEY,
+            random: &RND,
+        }
+    }
+
+    /// `f` with a window of the unit's size and fresh tables.
+    fn lent<R>(f: impl FnOnce(&mut Window<'_>, &mut Tables) -> R) -> R {
+        let mut coefficients = vec![0i16; RANK_WINDOW];
+        let mut filled = vec![0u8; bitmap_len(RANK_WINDOW)];
+        let mut changed = vec![0u8; bitmap_len(RANK_WINDOW)];
+        let mut window = Window {
+            coefficients: &mut coefficients,
+            filled: &mut filled,
+            changed: &mut changed,
+        };
+        let mut tables = Tables::EMPTY;
+        f(&mut window, &mut tables)
+    }
+
+    /// The photo with `payload` in it by `carrier`.
+    fn finished(carrier: Carrier, payload: &[u8]) -> Vec<u8> {
+        let mut app1 = vec![0u8; 8192];
+        let mut out = vec![0u8; PHOTO.len() + OUT_EXTRA];
+        let n = lent(|window, tables| {
+            export(
+                PHOTO,
+                carrier,
+                &of(payload),
+                window,
+                tables,
+                &mut app1,
+                &mut out,
+            )
+        })
+        .unwrap();
+        out.truncate(n);
+        out
+    }
+
+    /// A finished file goes back with its length only if what it carries is
+    /// what was to be written: one byte of the payload changed, in the
+    /// metadata or in the picture, is `Verify`, with Both whichever of the
+    /// two it is in.
+    #[test]
+    fn a_finished_file_with_a_payload_byte_changed_is_refused() {
+        let payload: [u8; 77] = core::array::from_fn(|i| i as u8 + 1);
+        let mut changed = payload;
+        changed[40] ^= 1;
+        let check = |file: &[u8], carrier| {
+            lent(|window, tables| super::check(file, carrier, &of(&payload), window, tables))
+        };
+        for carrier in Carrier::ALL {
+            let good = finished(carrier, &payload);
+            assert_eq!(check(&good, carrier), Ok(good.len()), "{carrier:?}");
+        }
+
+        // In the metadata: the byte changed where it lies in the file.
+        for carrier in [Carrier::Descriptor, Carrier::Both] {
+            let mut file = finished(carrier, &payload);
+            let at = file
+                .windows(payload.len())
+                .position(|w| w == payload)
+                .unwrap();
+            file[at + 40] ^= 1;
+            assert_eq!(exif::read_payload(&file), Some(&changed[..]));
+            assert_eq!(
+                check(&file, carrier),
+                Err(StegoError::Verify),
+                "{carrier:?}"
+            );
+        }
+
+        // In the picture: the changed payload embedded whole, as its bits lie
+        // all over the scan. With Both, the metadata put right again.
+        for carrier in [Carrier::Picture, Carrier::Both] {
+            let mut file = finished(carrier, &changed);
+            if carrier == Carrier::Both {
+                let at = file
+                    .windows(changed.len())
+                    .position(|w| w == changed)
+                    .unwrap();
+                file[at + 40] ^= 1;
+                assert_eq!(exif::read_payload(&file), Some(&payload[..]));
+            }
+            assert_eq!(
+                check(&file, carrier),
+                Err(StegoError::Verify),
+                "{carrier:?}"
+            );
+        }
+    }
 }

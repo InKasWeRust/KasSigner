@@ -7,16 +7,17 @@
 
 //! Reading Kaspa script (table: `crypto/txscript/src/opcodes/mod.rs`).
 //!
-//! A signer never runs a script: it signs against a redeem script and shows
-//! it. So this module has the opcode table and a disassembler, not the
-//! engine; [`unlock`] writes the unlocking script, pushes only.
+//! A signer never runs a script. So this module has the opcode table and a
+//! disassembler, not the engine; [`unlock`] writes the unlocking script,
+//! pushes only.
 //!
-//! The disassembler is why the wire format has no covenant type byte. Raw hex
-//! on the signer would leave the only readable account of a transaction in
-//! the application, the surface a signer exists to distrust. Reading a script
-//! back is a fact anyone can check; naming a construction is a claim only its
-//! author can make. An opcode the pin does not know shows as unknown, never
-//! skipped or guessed.
+//! The disassembler walks a script for the readers here and above: the keys
+//! it pushes, a multisig written in another form. No unit shows a script: it
+//! shows what [`recognize`] or a card's own reader names, and signs for no
+//! key of its own under any other. The names are for whoever prints a
+//! script; an opcode the pin does not know is named unknown, never skipped
+//! or guessed. The wire format has no covenant type byte, as naming a
+//! construction is a claim only its author can make.
 
 pub mod opcodes;
 pub mod recognize;

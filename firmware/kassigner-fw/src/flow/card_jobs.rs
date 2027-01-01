@@ -63,8 +63,9 @@ impl<'b, const N: usize> Flow<'b, N> {
         event: Event<'_>,
         armed: bool,
         held_since: Option<u64>,
+        pressed_at: Option<(u16, u16)>,
     ) -> Option<Command> {
-        match self.hold(event, armed, held_since) {
+        match self.hold(event, armed, held_since, pressed_at) {
             Hold::Nothing => {}
             Hold::Cancel => self.state = State::Card,
             Hold::Home => self.state = State::Home,
@@ -101,6 +102,11 @@ impl<'b, const N: usize> Flow<'b, N> {
         // would write over). Before `replacing` is taken, which picks it.
         if job == Job::Read && !matches!(outcome, Outcome::Read(_)) {
             wipe::wipe(self.card_request().file);
+        }
+        // A backup just saved, read again to be checked.
+        if job == Job::Read && self.reopening() {
+            self.reopen_read(outcome);
+            return None;
         }
         // The file a save would write over, read to be checked.
         if job == Job::Read && core::mem::take(&mut self.replacing) {
@@ -166,10 +172,14 @@ impl<'b, const N: usize> Flow<'b, N> {
                 }
             }
             (Job::Write, Outcome::Written) if self.saving == Saving::Stego => {
-                // The seed in use now has a backup, in a photo.
-                self.mark_backed();
                 self.stego_over();
-                self.state = State::StegoDone;
+                if self.asks_reopen() {
+                    self.state = State::ReopenAsk;
+                } else {
+                    // The seed in use now has a backup, in a photo.
+                    self.mark_backed();
+                    self.state = State::StegoDone;
+                }
             }
             (Job::Read, Outcome::Read(n)) => {
                 self.file_len = n;
@@ -177,12 +187,7 @@ impl<'b, const N: usize> Flow<'b, N> {
             }
             // Deleted: the list again, by its own pattern, to show what is
             // left.
-            (Job::Delete, Outcome::Deleted) => {
-                let list = self.list_job();
-                self.backup_name = self.list_pattern();
-                self.state = State::CardBusy(list);
-                return Some(Command::Card(list));
-            }
+            (Job::Delete, Outcome::Deleted) => return self.list_again(),
             _ => {
                 if self.stego_live && matches!(job, Job::Write | Job::Read) {
                     // An import keeps its descriptor for the keyboard it
@@ -193,12 +198,17 @@ impl<'b, const N: usize> Flow<'b, N> {
                         self.stego_over();
                     }
                 }
-                // The seed in use now has a backup.
+                // The seed in use now has a backup, or is asked about it once
+                // the save has been said.
                 if job == Job::Write
                     && matches!(outcome, Outcome::Written)
                     && self.saving == Saving::Backup
                 {
-                    self.mark_backed();
+                    if self.asks_reopen() {
+                        self.card_exit = State::ReopenAsk;
+                    } else {
+                        self.mark_backed();
+                    }
                 }
                 if matches!(job, Job::Write | Job::Read) {
                     // A signed transaction, descriptor or card's line went
@@ -229,6 +239,35 @@ impl<'b, const N: usize> Flow<'b, N> {
         None
     }
 
+    /// A card job's outcome, up for its time. A file deleted but maybe not
+    /// erased was one of a list, which is read again after it is said.
+    pub(super) fn on_card_done(
+        &mut self,
+        event: Event<'_>,
+        job: Job,
+        outcome: Outcome,
+    ) -> Option<Command> {
+        let Event::Tick { now_us } = event else {
+            return None;
+        };
+        if now_us.saturating_sub(self.since_us) < card_done_us(job, outcome) {
+            return None;
+        }
+        if outcome == Outcome::NotErased {
+            return self.list_again();
+        }
+        self.state = self.card_exit;
+        None
+    }
+
+    /// Read the list a file was deleted from again, by its own pattern.
+    pub(super) fn list_again(&mut self) -> Option<Command> {
+        let list = self.list_job();
+        self.backup_name = self.list_pattern();
+        self.state = State::CardBusy(list);
+        Some(Command::Card(list))
+    }
+
     /// What a card job names, writes, reads or lists.
     pub fn card_request(&mut self) -> Request<'_> {
         // Message and transaction files: read whole into the request's
@@ -248,11 +287,20 @@ impl<'b, const N: usize> Flow<'b, N> {
         // written from its own.
         let photo = self.listing == Listing::Photos
             && matches!(self.state, State::CardBusy(Job::Read | Job::ListPhotos));
+        // Lent as far as each may take: an import opens larger photos than
+        // hiding does.
+        let photo_most = if self.stego_import {
+            limits::PHOTO_READ
+        } else {
+            limits::PHOTO_MAX
+        };
         let stego =
             self.saving == Saving::Stego && matches!(self.state, State::CardBusy(Job::Write));
         // The file a save would overwrite is read into the save's buffer,
-        // still empty.
-        let old = self.replacing && matches!(self.state, State::CardBusy(Job::Read));
+        // still empty, and a backup just saved into the flow's own file. A
+        // photo's, checked, is read as any photo.
+        let old = (self.replacing || (self.reopening() && self.saving == Saving::Backup))
+            && matches!(self.state, State::CardBusy(Job::Read));
         let record = self.saving == Saving::Signature && writing;
         // A descriptor or card's line, sealed, outgrows the flow's file: it
         // goes from the request's buffer.
@@ -265,8 +313,9 @@ impl<'b, const N: usize> Flow<'b, N> {
         if self.listing == Listing::Photos && self.state == State::CardBusy(Job::ListPhotos) {
             return Request {
                 name: self.backup_name,
-                file: &mut *self.buffers.photo,
+                file: &mut self.buffers.photo[..photo_most],
                 len: self.file_len,
+                replace: false,
                 names: &mut self.backups,
                 long: &mut self.buffers.photo_out[LONG_AT..LONG_AT + LONG_BYTES],
             };
@@ -287,7 +336,7 @@ impl<'b, const N: usize> Flow<'b, N> {
                 let end = GROUP_FILE_MAX.min(self.buffers.request.len());
                 &mut self.buffers.request[..end]
             } else if photo {
-                &mut *self.buffers.photo
+                &mut self.buffers.photo[..photo_most]
             } else if stego {
                 &mut *self.buffers.photo_out
             } else if text || reply {
@@ -298,6 +347,8 @@ impl<'b, const N: usize> Flow<'b, N> {
                 &mut self.file
             },
             len: self.file_len,
+            // A backup is hidden in the photo itself, which HIDE BACKUP? asks.
+            replace: self.replace || stego,
             names: &mut self.backups,
             long: &mut [],
         }

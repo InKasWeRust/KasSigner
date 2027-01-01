@@ -75,6 +75,22 @@ fn every_target_is_where_it_is_drawn_and_apart() {
             |_, _| false,
         );
 
+        let zones: Vec<_> = [
+            touch_filter::Target::Nav(Nav::Back),
+            touch_filter::Target::Nav(Nav::Home),
+            touch_filter::Target::Switch,
+        ]
+        .into_iter()
+        .filter_map(|t| touch_filter::zone(scale, t).map(|z| (t, z)))
+        .collect();
+        assert_eq!(zones.len(), 3, "the filter's screen has its three targets");
+        check(
+            size,
+            &zones,
+            |x, y| touch_filter::target(scale, x, y),
+            |_, _| false,
+        );
+
         for (knobs, auto) in [(7, true), (8, false), (6, false), (5, false), (1, true)] {
             let zones: Vec<_> = [
                 camtune::Target::Exit,
@@ -608,7 +624,8 @@ fn the_tuning_buttons_count_where_they_are_drawn() {
 fn save_to_sd_is_on_the_left_everywhere() {
     use kassigner_fw::ui::dialog;
     for d in [
-        dialog::kpub_exported(),
+        dialog::kpub_exported(true),
+        dialog::kpub_exported(false),
         dialog::signed_tx(),
         dialog::message_exported(),
         dialog::address_exported(),
@@ -652,5 +669,41 @@ fn the_arrows_count_past_their_buttons() {
             assert!(r.fits(size), "{name} on the panel at {size:?}");
         }
         assert_eq!(zone(scale, false, true, Target::Before), None);
+    }
+}
+
+/// **A kpub that cannot be saved keeps Save to SD in its place, dimmed** as
+/// every other choice that does nothing now; Back to QR is as it always is.
+#[test]
+fn a_kpub_not_saved_again_dims_save_to_sd() {
+    use kassigner_fw::ui::chrome::card;
+    use kassigner_fw::ui::color::{
+        CARD, CARD_EDGE, SHADOW_EDGE, SHADOW_FACE, SHADOW_TEXT, TEAL, TEXT,
+    };
+    for size in SIZES {
+        let (scale, kit) = (Scale::for_panel(size), kit(size));
+        let answers = |paint: &dyn Fn(&mut Band<'_>)| {
+            let area = (0..i32::from(size.width), scale.y(180)..scale.y(230));
+            crate::reviews::drawn(size, &area, paint)
+        };
+        for save in [true, false] {
+            let page = answers(&|b| {
+                dialog::draw(b, scale, kit, &dialog::kpub_exported(save), None);
+            });
+            let (face, edge, thick, ink) = if save {
+                (TEAL, TEAL, scale.len(2), BACKGROUND)
+            } else {
+                (SHADOW_FACE, SHADOW_EDGE, 1, SHADOW_TEXT)
+            };
+            let want = answers(&|b| {
+                let r = scale.len(8);
+                let y = scale.y(185) + scale.len(27);
+                card(b, scale.zone(30, 185, 120, 40), r, face, edge, thick);
+                b.text_centered(kit.title, scale.x(90), y, ink, "Save to SD");
+                card(b, scale.zone(170, 185, 120, 40), r, CARD, CARD_EDGE, 1);
+                b.text_centered(kit.title, scale.x(230), y, TEXT, "Back to QR");
+            });
+            assert!(page == want, "save {save} at {size:?}");
+        }
     }
 }

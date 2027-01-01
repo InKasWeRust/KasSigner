@@ -6,12 +6,15 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! A rusty-kaspa bundle through a unit: [`kassigner_sdk_host::bundle`] for
-//! JavaScript. A `PSKB` envelope is text, passed as its bytes.
+//! JavaScript. A `PSKB` envelope is text, passed as its bytes. Every function
+//! here that takes one refuses it over 1 MiB, `TooLong { len, limit }`, before
+//! anything else.
 
 use wasm_bindgen::prelude::*;
 
 use kassigner_sdk_host::bundle as host;
 
+use crate::number::{self, U32};
 use crate::reply::{Checked, Finalized};
 use crate::request::Summary;
 use crate::watch::{Account, Group};
@@ -36,12 +39,15 @@ impl Hints {
     /// is the seed's master fingerprint, hex, when the app knows it.
     pub fn account(
         &mut self,
-        input: u32,
+        input: U32,
         account: &Account,
-        chain: u32,
-        index: u32,
+        chain: U32,
+        index: U32,
         fingerprint: Option<String>,
     ) -> Result<(), Fault> {
+        let input = number::u32("input", input)?;
+        let chain = number::u32("chain", chain)?;
+        let index = number::u32("index", index)?;
         Ok(self
             .inner
             .account(input, account.inner(), chain, index, fingerprint)?)
@@ -52,13 +58,17 @@ impl Hints {
     /// order, as many as the app knows; an empty string for one it does not.
     pub fn group(
         &mut self,
-        input: u32,
+        input: U32,
         group: &Group,
-        cosigner: u32,
-        chain: u32,
-        index: u32,
+        cosigner: U32,
+        chain: U32,
+        index: U32,
         fingerprints: Vec<String>,
     ) -> Result<(), Fault> {
+        let input = number::u32("input", input)?;
+        let cosigner = number::u32("cosigner", cosigner)?;
+        let chain = number::u32("chain", chain)?;
+        let index = number::u32("index", index)?;
         Ok(self
             .inner
             .group(input, group.inner(), cosigner, chain, index, fingerprints)?)
@@ -103,7 +113,8 @@ impl Prepared {
 /// Prepare `bundle`, a wallet's `PSKB` envelope, for the unit: checked
 /// against the unit's rules and written again with `hints` in its inputs.
 ///
-/// Throws as the SDK's `BundleError` says: `NotOneTransaction`,
+/// Throws `TooLong { len, limit }` for an envelope over 1 MiB; then as the
+/// SDK's `BundleError` says: `NotOneTransaction`,
 /// `Check(...)`, `Multisig(...)`, `Hint { input }`...
 #[wasm_bindgen(js_name = prepareBundle)]
 pub fn prepare_bundle(bundle: &[u8], hints: &Hints, profile: &Profile) -> Result<Prepared, Fault> {
@@ -115,7 +126,8 @@ pub fn prepare_bundle(bundle: &[u8], hints: &Hints, profile: &Profile) -> Result
 /// Read `reply` against `request`, both envelopes: every signature
 /// verified over the request's transaction.
 ///
-/// Throws `NotTheRequest`, `Check(BadSignature { input })`...
+/// Throws `TooLong { len, limit }` for an envelope over 1 MiB,
+/// `NotTheRequest`, `Check(BadSignature { input })`...
 #[wasm_bindgen(js_name = readBundle)]
 pub fn read_bundle(request: &[u8], reply: &[u8], profile: &Profile) -> Result<Checked, Fault> {
     Ok(Checked::over(host::read_bundle(
@@ -141,8 +153,9 @@ pub fn read_signed_bundle(signed: &[u8], profile: &Profile) -> Result<Checked, F
 /// verified over the first copy's transaction; a key's signature in two
 /// copies is kept once.
 ///
-/// Throws `Check(BadSignature { input })` for a copy of another
-/// transaction; as [`read_signed_bundle`].
+/// Throws `Check(BadSignature { input })` for a signed copy of another
+/// transaction; as [`read_signed_bundle`]. A copy with no signature is not
+/// refused for its transaction.
 #[wasm_bindgen(js_name = mergeSignedBundles)]
 pub fn merge_signed_bundles(
     copies: Vec<js_sys::Uint8Array>,
@@ -175,7 +188,8 @@ pub fn finalize_signed_bundle(
 /// What `envelope`, a bundle, carries, as [`crate::request::summary`]
 /// reads a KSPT. Nothing is verified.
 ///
-/// Throws for what is not a bundle of one transaction.
+/// Throws `TooLong { len, limit }` for an envelope over 1 MiB, and for what
+/// is not a bundle of one transaction.
 #[wasm_bindgen(js_name = bundleSummary)]
 pub fn bundle_summary(envelope: &[u8], profile: &Profile) -> Result<Summary, Fault> {
     Ok(Summary {
@@ -185,8 +199,10 @@ pub fn bundle_summary(envelope: &[u8], profile: &Profile) -> Result<Summary, Fau
 
 /// Merge `replies`, cosigners' answers to `request`, into one envelope.
 ///
-/// Throws as [`read_bundle`]; `Edit(SameKeyTwice)` for one key signing
-/// twice.
+/// Throws as [`read_bundle`], but `Check(BadSignature { input })`, not
+/// `NotTheRequest`, for a signed reply to another transaction;
+/// `Edit(SameKeyTwice)` for one key signing twice. A bundle with no signature
+/// is not refused for its transaction: it adds no signature.
 #[wasm_bindgen(js_name = mergeBundles)]
 pub fn merge_bundles(
     request: &[u8],
@@ -201,7 +217,8 @@ pub fn merge_bundles(
 /// Finish `reply`, a complete bundle reply to `request`: as
 /// [`crate::reply::finalize_reply`] over a bundle.
 ///
-/// Throws `NotTheRequest`, `Check(BadSignature { input })`,
+/// Throws `TooLong { len, limit }` for an envelope over 1 MiB,
+/// `NotTheRequest`, `Check(BadSignature { input })`,
 /// `Finish(Signatures { .. })`, `Finish(FeeTooLow { .. })`...
 #[wasm_bindgen(js_name = finalizeBundle)]
 pub fn finalize_bundle(

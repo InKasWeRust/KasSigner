@@ -36,7 +36,7 @@
 # nothing on the unit says which it carries, so each has its own files.
 #
 # The P4 is two boards too, for its two chip families, whose firmware
-# cannot be shared: `p4` for chip revision v1.3, `p4v3` for v3.x. `p4v3` is
+# cannot be shared: `p4` for chip revision v1.3, `p4v3` for v3.2. `p4v3` is
 # the `p4` feature built with a minimum chip revision of 301, which turns
 # the esp-hal fork's rev 1.3 fixes off, in its own target folder, as the
 # signer's `p4v3` lines build it (`firmware/kassigner-signer/.cargo/

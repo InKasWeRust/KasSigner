@@ -19,9 +19,10 @@
 # The v1.0.7 corpus
 
 The files v1.0.7 units and their companion write, made by v1.0.7's own
-code, for v1.1.0 to read: in each crate's `tests/v107.rs`, the corpus
-section at the end of `firmware/kassigner-fw/tests/scan.rs`, and the flow
-tests in `tests/flow/`, mainly `corpus_v107.rs`.
+code, for v1.1.0 and later to read: in `tests/v107.rs` of `kassigner-protocol`,
+`kassigner-crypto` and `kassigner-fat32`, the corpus section at the end of
+`firmware/kassigner-fw/tests/scan.rs`, and the flow tests in `tests/flow/`,
+mainly `corpus_v107.rs`.
 
 ## Where it comes from
 

@@ -21,10 +21,12 @@
 //! (pins configured, card supply on, no command sent). Each [`with_card`] is
 //! a session: the first brings the card up from CMD0 at 400 kHz and keeps
 //! its address and kind; a later one asks that address for its state
-//! (CMD13) and reselects it, as the S3 Waveshare does, and starts from CMD0
-//! only when nothing answers there. The host is never taken down and a
-//! selected card never sent back to CMD0: a card left selected did not
-//! answer a new bring-up on a host set up again.
+//! (CMD13) and keeps or reselects it, as the S3 Waveshare does. It starts
+//! from CMD0 when nothing answers there, when a step of that fails, or when
+//! the state is neither transfer nor stand-by. The host is never taken
+//! down: a card left selected did not answer a new bring-up on a host set
+//! up again. After a wait that was cut the fork resets the host's controller
+//! alone; its pins and the card's supply stay as they are.
 //!
 //! No card-detect line, and esp-hal's `is_card_present` says yes with the
 //! slot empty (measured): a card is there when it answers.
@@ -35,7 +37,17 @@
 //!
 //! The host's DMA needs an internal-RAM buffer, cache-line aligned and whole
 //! lines long, so every transfer goes through the [`Card`]'s own,
-//! [`BOUNCE_BLOCKS`] blocks at a time, zeroed when each session ends.
+//! [`BOUNCE_BLOCKS`] blocks at a time.
+//!
+//! That buffer is zeroed when a session ends, and the zeros written back to
+//! memory. It is written back before each read too: what the processor left
+//! in the cache (those zeros, the ones `Card::new` made, the data of a write
+//! that failed) could go out in the middle of the read, over what the host
+//! had just put there. esp-hal writes a buffer back before the host sends it
+//! and drops its lines after the host has filled it, and does nothing before
+//! a read; ESP-IDF v6.1 writes it back there (`sd_trans_sdmmc.c`). A line
+//! written back is clean, and a clean one never goes out
+//! (`Cache_WriteBack_Addr`, "also clean the dirty bit").
 
 use esp_hal::delay::Delay;
 use esp_hal::dma::aligned::{DmaAlignedMut, InternalMemory};
@@ -46,9 +58,13 @@ use esp_hal::sdmmc::{
 };
 use esp_hal::Blocking;
 use kassigner_fat32::block::{whole_blocks, BlockDevice, Error, BLOCK_SIZE};
-use kassigner_fat32::fat32::{csd_plausible, csd_sectors};
-use kassigner_hal::card::Kind;
+use kassigner_fat32::fat32::{csd_by_block, csd_plausible, csd_sectors};
+use kassigner_hal::card::{start_up, Kind};
+use kassigner_hal::timer::Deadline;
 use static_cell::StaticCell;
+
+use crate::soc::cache;
+use crate::systimer::SysTimer;
 
 /// The card's clock while it is brought up: the SD specification's ceiling.
 const INIT_HZ: u32 = 400_000;
@@ -89,6 +105,9 @@ pub enum SdError {
         /// The host's error.
         error: BlockingError,
     },
+    /// The CSD did not come, or says nothing this understands: how to
+    /// address the card is not known.
+    Csd,
 }
 
 /// What the last bring-up found, kept for the next session.
@@ -152,6 +171,15 @@ impl Card {
         })
     }
 
+    /// Write the bounce buffer back, so that none of it waits in the cache.
+    /// Whether that finished.
+    fn write_back_bounce(&mut self) -> bool {
+        let whole: &mut [u8; BOUNCE_BYTES] = self.bounce.get_mut().into_inner();
+        // Its own cache lines, all of them: `InternalMemory` is aligned to
+        // one, and the buffer is 64 of them.
+        cache::writeback(whole.as_ptr() as u32, BOUNCE_BYTES as u32)
+    }
+
     /// One command, its response words.
     fn command(
         &mut self,
@@ -177,7 +205,11 @@ impl Card {
             }
             self.known = None;
         }
-        let known = self.bring_up(delay)?;
+        let known = start_up(
+            &mut SysTimer,
+            |_, deadline| self.bring_up(delay, deadline),
+            |e| *e == SdError::Csd,
+        )?;
         self.known = Some(known);
         Ok(known)
     }
@@ -210,8 +242,8 @@ impl Card {
     }
 
     /// Identify, select and set the block size at 400 kHz, then the data
-    /// clock.
-    fn bring_up(&mut self, delay: &Delay) -> Result<Known, SdError> {
+    /// clock. The card is asked if it is ready until `deadline` at most.
+    fn bring_up(&mut self, delay: &Delay, deadline: Deadline) -> Result<Known, SdError> {
         let init = |cmd, error| SdError::Init { cmd, error };
         self.slot
             .set_bus_low_level(BusWidth::Bit1, INIT_HZ)
@@ -232,16 +264,18 @@ impl Card {
         // ACMD41 until the card leaves busy; no answer to either command is
         // no card.
         let hcs = if v2 { 1u32 << 30 } else { 0 };
-        let mut ocr = 0u32;
         let mut ready = false;
         for _ in 0..READY_TRIES {
             self.command(55, 0, ResponseLen::Short, true, false)
                 .map_err(|error| SdError::NoCard { cmd: 55, error })?;
-            ocr = self
+            let ocr = self
                 .command(41, hcs | 0x00FF_8000, ResponseLen::Short, false, false)
                 .map_err(|error| SdError::NoCard { cmd: 41, error })?[0];
             if ocr & (1 << 31) != 0 {
                 ready = true;
+                break;
+            }
+            if deadline.expired(&SysTimer) {
                 break;
             }
             delay.delay_millis(1);
@@ -249,16 +283,11 @@ impl Card {
         if !ready {
             return Err(SdError::NotReady);
         }
-        let card = match (v2, ocr & (1 << 30) != 0) {
-            (true, true) => Kind::SdV2High,
-            (true, false) => Kind::SdV2Standard,
-            (false, _) => Kind::SdV1,
-        };
 
         // CMD2, CMD3: identity, then the card's address. The long replies
         // (CMD2, CMD9) have their CRC checked, as ESP-IDF's R2 flags and the
         // Waveshare's DesignWare controller do, so a corrupted reply is not
-        // taken for the size.
+        // taken for the kind or the size.
         self.command(2, 0, ResponseLen::Long, true, false)
             .map_err(|e| init(2, e))?;
         let rca = self
@@ -266,21 +295,20 @@ impl Card {
             .map_err(|e| init(3, e))?[0]
             >> 16;
 
-        // CMD9 in stand-by: the size. The most significant word comes last,
-        // so the bytes run from word 3 down; a size no FAT32 volume could
-        // have is left unknown, as on the S3 units.
-        let sectors = match self.command(9, rca << 16, ResponseLen::Long, true, false) {
-            Ok(r) => {
-                let mut csd = [0u8; 16];
-                for (i, w) in [r[3], r[2], r[1], r[0]].iter().enumerate() {
-                    csd[i * 4..i * 4 + 4].copy_from_slice(&w.to_be_bytes());
-                }
-                match csd_sectors(&csd) {
-                    Ok(n) if csd_plausible(n) => n,
-                    _ => 0,
-                }
-            }
-            Err(_) => 0,
+        // CMD9 in stand-by: how the card is addressed, and its size. The most
+        // significant word comes last, so the bytes run from word 3 down; a
+        // size no FAT32 volume could have is left unknown, as on the S3 units.
+        let r = self
+            .command(9, rca << 16, ResponseLen::Long, true, false)
+            .map_err(|_| SdError::Csd)?;
+        let mut csd = [0u8; 16];
+        for (i, w) in [r[3], r[2], r[1], r[0]].iter().enumerate() {
+            csd[i * 4..i * 4 + 4].copy_from_slice(&w.to_be_bytes());
+        }
+        let card = Kind::new(v2, csd_by_block(&csd).map_err(|_| SdError::Csd)?);
+        let sectors = match csd_sectors(&csd) {
+            Ok(n) if csd_plausible(n) => n,
+            _ => 0,
         };
 
         // CMD7 selects it, with busy on the data line; CMD16 sets 512-byte
@@ -373,6 +401,11 @@ impl BlockDevice for P4Storage<'_> {
             let first = self.chunk_start(block, i)?;
             let (cmd, arg) = (if n > 1 { 18 } else { 17 }, self.address(first)?);
             let card = &mut *self.card;
+            // Nothing of the buffer left to go out over what is read. No
+            // read if that cannot be known.
+            if !card.write_back_bounce() {
+                return Err(Error::Io);
+            }
             let dma = window(&mut card.bounce, n)?;
             card.slot
                 .read_blocks_blocking(cmd, arg, dma, BLOCK_SIZE as u16, n as u32)
@@ -384,7 +417,10 @@ impl BlockDevice for P4Storage<'_> {
     }
 
     /// CMD24 for one block, CMD25 for more, through the bounce buffer. The
-    /// host waits out the card's busy after each.
+    /// host gives the card half a second for each block and half a second
+    /// more, a second for the stop command and a second to finish. Past any
+    /// of them it gives up and is reset, an error here (`run_data_phase` in
+    /// the fork's `esp-hal/src/sdmmc/mod.rs`).
     fn write_many(&mut self, block: u32, data: &[u8]) -> Result<(), Error> {
         let count = whole_blocks(data.len())?;
         self.check_range(block, count)?;
@@ -405,7 +441,8 @@ impl BlockDevice for P4Storage<'_> {
 }
 
 /// A session: the card attached, `f` run on it, and the bounce buffer
-/// zeroed so the card's data does not stay behind in it.
+/// zeroed so the card's data does not stay behind in it, whether or not the
+/// card answered.
 ///
 /// # Errors
 ///
@@ -414,12 +451,16 @@ pub fn with_card<F, T>(card: &mut Card, f: F) -> Result<T, SdError>
 where
     F: FnOnce(&mut P4Storage<'_>) -> T,
 {
-    let known = card.attach(&Delay::new())?;
-    let result = f(&mut P4Storage {
-        card: &mut *card,
-        kind: known.card,
-        sectors: known.sectors,
+    let result = card.attach(&Delay::new()).map(|known| {
+        f(&mut P4Storage {
+            card: &mut *card,
+            kind: known.card,
+            sectors: known.sectors,
+        })
     });
     card.bounce.get_mut().into_inner().fill(0);
-    Ok(result)
+    // What `f` did stands if this does not finish: the next read starts with
+    // it, and the signer writes all its memory back after each scrub.
+    let _ = card.write_back_bounce();
+    result
 }

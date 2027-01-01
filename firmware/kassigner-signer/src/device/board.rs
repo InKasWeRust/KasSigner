@@ -291,6 +291,15 @@ pub(super) fn tuner<L, C, D, T>(unit: &mut unit::Unit<L, C, D, T>) -> Option<imp
 /// A card session on the M5: the slot's power cycled and the bus taken
 /// from the display, then given back. A session that cannot start is
 /// no card.
+///
+/// Its reads are tried again. After a failed one of several blocks the
+/// driver has sent the stop command and waited for the card, half a second
+/// at most, unless the card refused the read, a single one had only that
+/// block to give, and no bytes wait in a controller; each block's CRC is
+/// checked as the first time. The Waveshare's and the P4's drivers can
+/// return with the controller still taking the rest in, which the next read
+/// could take for its own, so theirs are not, but for a sector read back
+/// after a delete or a format, which the filesystem asks for once more.
 #[cfg(feature = "m5stack")]
 pub(super) fn card_session<L, C, D, T>(
     unit: &mut unit::Unit<L, C, D, T>,
@@ -302,7 +311,14 @@ pub(super) fn card_session<L, C, D, T>(
     let mut i2c = unit.device();
     let session = storage::with_card(&mut i2c, |dev| {
         let kind = dev.card_type();
-        card::run(job, kind, &mut card::Alive::new(dev, alive), request)
+        // One that works when tried again is told nowhere else.
+        if cfg!(feature = "diag") {
+            dev.on_failed_read(|e, block, count| {
+                out!("card: read failed, {e:?}, block {block}, {count} blocks");
+            });
+        }
+        let mut dev = card::Alive::new(dev, alive).reading_again();
+        card::run(job, kind, &mut dev, request)
     });
     session.unwrap_or_else(|e| {
         out!("card: {e:?}");

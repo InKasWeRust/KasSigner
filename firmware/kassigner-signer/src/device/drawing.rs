@@ -51,6 +51,16 @@ pub(super) fn draw_logo<L: Display>(lcd: &mut L) {
     });
 }
 
+/// What drawing keeps from one screen to the next.
+pub(super) struct Kept {
+    /// The P4's pictures, stretched to its panel once and kept (stretching
+    /// on every redraw was half of Home's drawing time). None on the S3s.
+    pub(super) pictures: Option<Stretched>,
+    /// The keyboard on the panel, by which of its keys are on; none under
+    /// any other screen. A key that turns some on or off redraws those.
+    pub(super) keyboard: Option<keyboard::Mode>,
+}
+
 /// Paint the screen the flow named, through the band renderer, or a code
 /// straight to the panel. Unless `fresh`, only what changed is drawn,
 /// which matters where a viewfinder paints over the rest. Anything
@@ -58,9 +68,9 @@ pub(super) fn draw_logo<L: Display>(lcd: &mut L) {
 /// flow, never from `screen`, which a `diag` build prints.
 ///
 /// Returns false for a review page or CONFIRM SEND?, or a message's page
-/// or SIGN MESSAGE?, that did not go on the panel whole, which the flow
-/// must be told (`Event::NotDrawn`); any other screen's failure leaves
-/// nothing the flow could count as seen.
+/// or SIGN MESSAGE?, that did not go on the panel whole or could not be
+/// built. The flow is told (`Event::NotDrawn`), as it is of any other screen
+/// the panel refused, which `carry_out` learns from `cover`.
 ///
 /// Never inlined: the band, 15 KB on the P4, is on this frame's stack
 /// and gone when it returns; inlined into `run`, it would take that
@@ -73,12 +83,17 @@ pub(super) fn draw<L: Display>(
     fresh: bool,
     battery: Option<Gauge>,
     image_hash: Option<&[u8; brand::HASH_SHOWN]>,
-    kept: &mut Option<Stretched>,
+    kept: &mut Kept,
 ) -> bool {
     let size = lcd.size();
     let scale = Scale::for_panel(size);
     let whole = Rect::new(0, 0, size.width, size.height);
     let mut band = [BACKGROUND; BAND_WIDTH * BAND_ROWS];
+    let Kept {
+        pictures: kept,
+        keyboard: up,
+    } = kept;
+    let was = up.take();
     match screen {
         Screen::Booting => {
             let _ = render_with(lcd, whole, BACKGROUND, &mut band, kept.as_mut(), |b| {
@@ -339,6 +354,11 @@ pub(super) fn draw<L: Display>(
                 settings::level(b, scale, KIT, text, *level, None)
             });
         }
+        Screen::TouchFilter { on } => {
+            let _ = render_with(lcd, whole, BACKGROUND, &mut band, kept.as_mut(), |b| {
+                touch_filter::draw(b, scale, KIT, *on, None)
+            });
+        }
         // The verification screen again, the unit's name at its foot.
         Screen::About(check) => {
             let version = env!("CARGO_PKG_VERSION");
@@ -389,6 +409,8 @@ pub(super) fn draw<L: Display>(
                 dialog::draw(b, scale, KIT, &d, None)
             });
         }
+        // On the same keyboard a key redraws only the line and the keys it
+        // turned on or off; a word's likewise, below.
         Screen::Keyboard { typing, page, .. } => {
             let (text, cursor) = flow.typed();
             let line = keyboard::Line {
@@ -398,9 +420,12 @@ pub(super) fn draw<L: Display>(
                 mode: typing.mode(flow.typed_full()),
                 word: None,
             };
-            let _ = render_with(lcd, whole, BACKGROUND, &mut band, kept.as_mut(), |b| {
-                keyboard::draw(b, scale, KIT, typing.title(), *page, line)
-            });
+            *up = Some(line.mode);
+            for area in key_areas(fresh, whole, scale, *page, was, line.mode) {
+                let _ = render_with(lcd, area, BACKGROUND, &mut band, kept.as_mut(), |b| {
+                    keyboard::draw(b, scale, KIT, typing.title(), *page, line)
+                });
+            }
         }
         Screen::GroupAddress {
             change,
@@ -470,7 +495,7 @@ pub(super) fn draw<L: Display>(
                 let (level, account) = match level {
                     KeyLevel::Master => (address::LEVEL_MASTER, None),
                     KeyLevel::Kaspa => (address::LEVEL_KASPA, None),
-                    KeyLevel::Account => (address::LEVEL_ACCOUNT, Some(*account)),
+                    KeyLevel::Account => (address::LEVEL_ACCOUNT, Some(account.0)),
                 };
                 let mut buf = [0u8; address::KEY_TITLE_MAX];
                 let title = address::key_title(*form == KeyForm::Kprv, level, account, &mut buf);
@@ -492,9 +517,11 @@ pub(super) fn draw<L: Display>(
                 dialog::draw(b, scale, KIT, &d, None)
             });
         }
+        // On a number pad, a digit redraws only its field: here and below.
         Screen::AccountNumber { typed, len } => {
             let typed = core::str::from_utf8(&typed.0[..usize::from(*len)]).unwrap_or("");
-            let _ = render_with(lcd, whole, BACKGROUND, &mut band, kept.as_mut(), |b| {
+            let area = redraw(fresh, whole, keypad::field_area(scale));
+            let _ = render_with(lcd, area, BACKGROUND, &mut band, kept.as_mut(), |b| {
                 keypad::draw(
                     b,
                     scale,
@@ -516,7 +543,8 @@ pub(super) fn draw<L: Display>(
         }
         Screen::AddressIndex { typed, len } => {
             let typed = core::str::from_utf8(&typed.0[..usize::from(*len)]).unwrap_or("");
-            let _ = render_with(lcd, whole, BACKGROUND, &mut band, kept.as_mut(), |b| {
+            let area = redraw(fresh, whole, keypad::field_area(scale));
+            let _ = render_with(lcd, area, BACKGROUND, &mut band, kept.as_mut(), |b| {
                 keypad::draw(b, scale, KIT, keypad::ADDRESS_TITLE, typed, keypad::HINT)
             });
         }
@@ -554,7 +582,7 @@ pub(super) fn draw<L: Display>(
         | Screen::MessageDone
         | Screen::AddressDone
         | Screen::SeedDone
-        | Screen::KpubExported
+        | Screen::KpubExported { .. }
         | Screen::KpubEncrypt
         | Screen::KpubScanned
         | Screen::CosignerKey => {
@@ -569,7 +597,7 @@ pub(super) fn draw<L: Display>(
                 Screen::MessageDone => dialog::message_exported(),
                 Screen::AddressDone => dialog::address_exported(),
                 Screen::SeedDone => dialog::seed_exported(),
-                Screen::KpubExported => dialog::kpub_exported(),
+                Screen::KpubExported { save } => dialog::kpub_exported(*save),
                 Screen::KpubScanned => dialog::kpub_scanned(),
                 Screen::CosignerKey => dialog::cosigner_key(),
                 _ => dialog::encrypt_file(),
@@ -648,6 +676,19 @@ pub(super) fn draw<L: Display>(
                 dialog::draw(b, scale, KIT, &d, None)
             });
         }
+        // A backup just saved, on the P4: opened again or not, and why not.
+        Screen::ReopenAsk { photo } => {
+            let d = dialog::reopen(*photo);
+            let _ = render_with(lcd, whole, BACKGROUND, &mut band, kept.as_mut(), |b| {
+                dialog::draw(b, scale, KIT, &d, None)
+            });
+        }
+        Screen::ReopenFailed(outcome) => {
+            let d = dialog::reopen_failed(sd_card::why(*outcome));
+            let _ = render_with(lcd, whole, BACKGROUND, &mut band, kept.as_mut(), |b| {
+                dialog::draw(b, scale, KIT, &d, None)
+            });
+        }
         Screen::WordCheck { round, .. } => {
             if let Some((place, offered)) = flow.check_words() {
                 let at = (*round, CHECK_ROUNDS);
@@ -679,7 +720,8 @@ pub(super) fn draw<L: Display>(
         }
         Screen::Bip85Index { typed, len } => {
             let typed = core::str::from_utf8(&typed.0[..usize::from(*len)]).unwrap_or("");
-            let _ = render_with(lcd, whole, BACKGROUND, &mut band, kept.as_mut(), |b| {
+            let area = redraw(fresh, whole, keypad::field_area(scale));
+            let _ = render_with(lcd, area, BACKGROUND, &mut band, kept.as_mut(), |b| {
                 keypad::draw(b, scale, KIT, keypad::CHILD_TITLE, typed, keypad::HINT)
             });
         }
@@ -738,9 +780,12 @@ pub(super) fn draw<L: Display>(
                 mode,
                 word: Some(word),
             };
-            let _ = render_with(lcd, whole, BACKGROUND, &mut band, kept.as_mut(), |b| {
-                keyboard::draw(b, scale, KIT, title, 0, line)
-            });
+            *up = Some(mode);
+            for area in key_areas(fresh, whole, scale, 0, was, mode) {
+                let _ = render_with(lcd, area, BACKGROUND, &mut band, kept.as_mut(), |b| {
+                    keyboard::draw(b, scale, KIT, title, 0, line)
+                });
+            }
         }
         Screen::LastWord { of, .. } => {
             if let Some((word, choice, choices)) = flow.last_word() {
@@ -759,8 +804,15 @@ pub(super) fn draw<L: Display>(
                 stego::draw(b, scale, KIT)
             });
         }
+        Screen::UseTyped { password } => {
+            let mut count = [0u8; dialog::COUNT];
+            let d = dialog::use_typed(KIT, scale, *password, flow.typed().0, &mut count);
+            let _ = render_with(lcd, whole, BACKGROUND, &mut band, kept.as_mut(), |b| {
+                dialog::draw(b, scale, KIT, &d, None)
+            });
+        }
         Screen::StegoPreview => {
-            let d = stego::preview(flow.descriptor());
+            let d = stego::preview(KIT, scale, flow.descriptor());
             let _ = render_with(lcd, whole, BACKGROUND, &mut band, kept.as_mut(), |b| {
                 dialog::draw(b, scale, KIT, &d, None)
             });
@@ -812,7 +864,7 @@ pub(super) fn draw<L: Display>(
             });
         }
         Screen::StegoHintShown => {
-            let d = stego::hint_shown(flow.hint());
+            let d = stego::hint_shown(KIT, scale, flow.hint());
             let _ = render_with(lcd, whole, BACKGROUND, &mut band, kept.as_mut(), |b| {
                 dialog::draw(b, scale, KIT, &d, None)
             });
@@ -820,7 +872,7 @@ pub(super) fn draw<L: Display>(
         Screen::StegoConfirm { hint } => {
             let mut shown = [0u8; stego::PHOTO_LINE];
             let photo = stego::photo_line(KIT, scale, flow.photo_shown(), &mut shown);
-            let d = stego::confirm(photo, flow.carrier(), flow.descriptor(), *hint);
+            let d = stego::confirm(KIT, scale, photo, flow.carrier(), flow.descriptor(), *hint);
             let _ = render_with(lcd, whole, BACKGROUND, &mut band, kept.as_mut(), |b| {
                 dialog::draw(b, scale, KIT, &d, None)
             });
@@ -1109,6 +1161,24 @@ pub(super) fn redraw(fresh: bool, whole: Rect, zone: kassigner_fw::touch::Zone) 
     } else {
         rect(zone)
     }
+}
+
+/// What a keyboard's redraw covers: the whole screen when it is new, else the
+/// line and each key turned on or off since it was drawn, as `was`.
+fn key_areas(
+    fresh: bool,
+    whole: Rect,
+    scale: Scale,
+    page: u8,
+    was: Option<keyboard::Mode>,
+    mode: keyboard::Mode,
+) -> impl Iterator<Item = Rect> {
+    let was = was.filter(|_| !fresh);
+    let line = redraw(was.is_none(), whole, keyboard::line_area(scale, mode));
+    let turned = was
+        .into_iter()
+        .flat_map(move |was| keyboard::turned(scale, page, was, mode));
+    core::iter::once(line).chain(turned.map(rect))
 }
 
 /// One choice's line on a format screen: its code count, or too large

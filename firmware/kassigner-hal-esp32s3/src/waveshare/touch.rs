@@ -35,7 +35,7 @@
 //! every device on it (`ws-hwtest` checks it with the IMU). The touch
 //! driver could not: `GPIO_OUT1` and `GPIO_ENABLE1` do not reach a pin the
 //! GPIO matrix routes to I2C0 (TRM register 6.20, `OUT_SEL` and `OEN_SEL`).
-//! What stays here is rewriting the controller's settings after
+//! What stays here is rewriting the controller's setting after
 //! [`RECONFIGURE_AFTER`] failed reads in a row, in case it reset.
 
 use embedded_hal::i2c::I2c;
@@ -47,17 +47,17 @@ pub const ADDRESS: u8 = 0x15;
 /// First register of the six-byte report.
 const REG_GESTURE_ID: u8 = 0x01;
 
-/// Sensitivity threshold, higher less sensitive: `0x60` cuts ghost clicks
-/// under fluorescent light and sunlight flicker.
-const REG_SENSITIVITY: (u8, u8) = (0x05, 0x60);
-/// Low-power scan range. Higher filters more aggressively before a touch.
-const REG_SCAN_RANGE: (u8, u8) = (0x06, 0x30);
 /// Keep the controller awake, so it produces no spurious wake events.
 const REG_DISABLE_AUTOSLEEP: (u8, u8) = (0xFE, 0x01);
 
-/// Failed reads in a row after which the controller's settings are written
+/// Failed reads in a row after which the controller's setting is written
 /// again, on the next good read.
 pub const RECONFIGURE_AFTER: u8 = 5;
+
+/// How many times the setting is tried again, on the next good reads, when
+/// the controller does not take it. Then no more until reads fail, so a
+/// controller that never takes it does not slow every read.
+const CONFIGURE_RETRIES: u8 = 5;
 
 /// Turn a raw report into panel coordinates, or `None` for a report off the
 /// panel.
@@ -75,10 +75,11 @@ pub fn rotate(raw_x: u16, raw_y: u16) -> Option<(u16, u16)> {
 /// The touch panel.
 pub struct WaveshareTouch<I> {
     i2c: I,
-    /// The controller's registers are set on the first successful read, not
-    /// at construction: it may not answer yet when the bus comes up, and a
-    /// failed write there would be lost.
-    configured: bool,
+    /// How many more good reads may write the controller's setting: none once
+    /// it has taken it. It is set on the first successful read, not at
+    /// construction: the controller may not answer yet when the bus comes up,
+    /// and a failed write there would be lost.
+    tries_left: u8,
     consecutive_errors: u8,
 }
 
@@ -87,7 +88,7 @@ impl<I: I2c> WaveshareTouch<I> {
     pub fn new(i2c: I) -> Self {
         Self {
             i2c,
-            configured: false,
+            tries_left: 1 + CONFIGURE_RETRIES,
             consecutive_errors: 0,
         }
     }
@@ -97,12 +98,11 @@ impl<I: I2c> WaveshareTouch<I> {
         self.i2c
     }
 
-    /// Write the sensitivity and sleep settings.
+    /// Write the sleep setting. Done once it is taken.
     fn configure(&mut self) {
-        for (reg, val) in [REG_SENSITIVITY, REG_SCAN_RANGE, REG_DISABLE_AUTOSLEEP] {
-            let _ = self.i2c.write(ADDRESS, &[reg, val]);
-        }
-        self.configured = true;
+        let (reg, val) = REG_DISABLE_AUTOSLEEP;
+        let taken = self.i2c.write(ADDRESS, &[reg, val]).is_ok();
+        self.tries_left = if taken { 0 } else { self.tries_left - 1 };
     }
 
     /// Read the six-byte report.
@@ -115,14 +115,14 @@ impl<I: I2c> WaveshareTouch<I> {
         {
             self.consecutive_errors = self.consecutive_errors.saturating_add(1);
             if self.consecutive_errors >= RECONFIGURE_AFTER {
-                // The controller may have reset: its settings are written
-                // again on the next good read.
-                self.configured = false;
+                // The controller may have reset: its setting is written again
+                // on the next good read.
+                self.tries_left = 1 + CONFIGURE_RETRIES;
             }
             return Err(Error::Io);
         }
         self.consecutive_errors = 0;
-        if !self.configured {
+        if self.tries_left > 0 {
             self.configure();
         }
         Ok(buf)

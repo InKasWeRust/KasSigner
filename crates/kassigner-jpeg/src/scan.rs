@@ -234,6 +234,13 @@ pub fn parse<'t>(file: &[u8], max_blocks: u32, tables: &'t mut Tables) -> Result
             return Err(Error::Malformed);
         }
     }
+    // One component's scan is not interleaved: a block an MCU, whatever
+    // sampling the header declares (A.2.2). Some encoders write 2 by 2 for
+    // grayscale.
+    if count == 1 {
+        comps[0].h = 1;
+        comps[0].v = 1;
+    }
     let hmax = comps[..count]
         .iter()
         .map(|c| u32::from(c.h))
@@ -432,6 +439,12 @@ fn walk(
             let ac = &f.tables.ac[usize::from(c.ac)];
             for _ in 0..(u32::from(c.h) * u32::from(c.v)) {
                 decode_block(&mut r, dc, ac, &mut coef)?;
+                // At once, not after the last block: a small file can
+                // declare a million more than its data holds, each decoded
+                // from bits that are not there.
+                if r.overran() {
+                    return Err(Error::Truncated);
+                }
                 visit.block(index, &mut coef);
                 if writing {
                     encode_block(&mut w, dc, ac, &coef)?;
@@ -439,9 +452,6 @@ fn walk(
                 index += 1;
             }
         }
-    }
-    if r.overran() {
-        return Err(Error::Truncated);
     }
     if writing {
         w.flush();
@@ -457,7 +467,8 @@ fn walk(
 /// # Errors
 ///
 /// `Malformed` for data that does not decode or a frame from another file;
-/// `Truncated` for a scan that ends before its blocks do.
+/// `Truncated` for a scan that ends before its blocks do, at the first block
+/// it does not hold whole, which the visitor is not given.
 pub fn read(file: &[u8], frame: &Frame, visit: &mut dyn Visit) -> Result<(), Error> {
     walk(file, frame, visit, None).map(|_| ())
 }

@@ -97,13 +97,15 @@ for file in KasSignerSdk.swift KasSignerSdkFFI.h KasSignerSdkFFI.modulemap \
     cp "$FFI/out/$file" "$bind/$file"
 done
 
-# One folder into one archive, the same bytes for the same files.
+# One folder into one archive, the same bytes for the same files. `tar`
+# writes a file that `gzip` then reads, not a pipe, where only `gzip`'s
+# failure would stop the script.
 pack() {
     find "$WORK/$1" -type d -exec chmod 755 {} +
     find "$WORK/$1" -type f -exec chmod 644 {} +
     tar --sort=name --format=ustar --owner=0 --group=0 --numeric-owner \
-        --mtime="@$SOURCE_DATE_EPOCH" -C "$WORK" -cf - "$1" |
-        gzip -n -9 > "$OUT/$1.tar.gz"
+        --mtime="@$SOURCE_DATE_EPOCH" -C "$WORK" -cf "$WORK/$1.tar" "$1"
+    gzip -n -9 < "$WORK/$1.tar" > "$OUT/$1.tar.gz"
     chmod 644 "$OUT/$1.tar.gz"
     tar -tzf "$OUT/$1.tar.gz"
 }

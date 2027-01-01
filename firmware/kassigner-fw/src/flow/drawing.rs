@@ -116,6 +116,9 @@ impl<'b, const N: usize> Flow<'b, N> {
                 level: self.backlight,
             },
             State::Audio => Screen::Audio { level: self.volume },
+            State::TouchFilter => Screen::TouchFilter {
+                on: self.touch_filter,
+            },
             State::About => Screen::About(self.check),
             State::CameraTune { knob } => Screen::CameraTune {
                 knob,
@@ -155,7 +158,7 @@ impl<'b, const N: usize> Flow<'b, N> {
                 done,
                 total: PBKDF2_ITERATIONS,
             },
-            State::StegoEmbedding => Screen::StegoEmbedding,
+            State::StegoEmbedding { .. } => Screen::StegoEmbedding,
             State::StegoDone => Screen::StegoDone,
             State::StegoKey { page } => Screen::Keyboard {
                 typing: Typing::Descriptor,
@@ -219,10 +222,26 @@ impl<'b, const N: usize> Flow<'b, N> {
                 page,
                 field: self.typed.field(),
             },
+            State::UseTyped { password } => Screen::UseTyped { password },
             State::BackupSealing { done } => Screen::BackupSealing {
                 done,
                 total: PBKDF2_ITERATIONS,
             },
+            State::ReopenAsk => Screen::ReopenAsk {
+                photo: self.saving == Saving::Stego,
+            },
+            State::ReopenPassword { page } => Screen::Keyboard {
+                typing: Typing::Password,
+                page,
+                field: self.typed.field(),
+            },
+            State::ReopenOpening => Screen::RestoreOpening {
+                done: ARGON2_HELD,
+                total: PBKDF2_ITERATIONS,
+            },
+            State::ReopenFailed(why) => Screen::ReopenFailed(why),
+            // The words and the codes checked say the same.
+            State::Reopened => Screen::BackupChecked,
             State::RestoreList { page } => Screen::RestoreList {
                 page,
                 count: self.listed,
@@ -279,7 +298,9 @@ impl<'b, const N: usize> Flow<'b, N> {
                 frame,
                 frames: self.kpub_frames,
             },
-            State::KpubExported => Screen::KpubExported,
+            State::KpubExported => Screen::KpubExported {
+                save: self.kpub_saves(),
+            },
             State::KpubEncrypt => Screen::KpubEncrypt,
             State::BackupNoPassword { armed, held_since } => Screen::BackupNoPassword {
                 hold: self.held(armed, held_since),
@@ -369,7 +390,7 @@ impl<'b, const N: usize> Flow<'b, N> {
             State::Kprv { level, form } => Screen::Kprv {
                 level,
                 form,
-                account: self.key_account,
+                account: Hidden(self.key_account),
             },
             State::KprvQr { level, form } => Screen::KprvQr { level, form },
             State::KprvDeriving { level, .. } => Screen::KprvDeriving { level },

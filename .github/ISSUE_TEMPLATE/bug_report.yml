@@ -15,7 +15,8 @@ body:
       label: Where
       options:
         - M5Stack CoreS3
-        - Waveshare ESP32-S3-Touch-LCD-2
+        - Waveshare ESP32-S3-Touch-LCD-2, fixed-focus camera
+        - Waveshare ESP32-S3-Touch-LCD-2, autofocus camera
         - Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5, chip revision 1.3
         - Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5, chip revision 3.2
         - SDK for Rust (kassigner-sdk, kassigner-sdk-host)
@@ -27,7 +28,7 @@ body:
     attributes:
       label: Version and hash
       description: On a unit, as its boot screen shows them. For the SDK, the version or the commit.
-      placeholder: "v1.1.3, Hash: xxxxxxxx...yyyyyyyy"
+      placeholder: "Version: 1.1.4, Hash: xxxxxxxx...yyyyyyyy"
 
   - type: textarea
     id: steps
@@ -56,7 +57,7 @@ body:
       label: Console log
       description: >-
         A `diag` build logs what the unit was doing (CONTRIBUTING.md, "On a unit").
-        It can show your kpub and the addresses and amounts you reviewed: not secrets, but private.
+        Use a test seed for it: it shows kpubs, fingerprints and every review page, which are not secrets but are private.
         Remove what you do not want public.
       render: text
 

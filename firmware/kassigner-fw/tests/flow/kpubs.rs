@@ -194,6 +194,7 @@ fn a_kpub_is_saved_plain_or_sealed() {
     );
     job(&mut f, &mut sd, Job::Exists);
     assert_eq!(f.state(), State::KpubEncrypt);
+    read(&mut f);
     assert_eq!(
         f.touch(answer(dialog::Target::Accept)).command,
         Some(Command::Card(Job::Write))
@@ -233,6 +234,7 @@ fn a_kpub_is_saved_plain_or_sealed() {
     };
     f.step(key(page, keyboard::Key::Ok), &mut Live);
     job(&mut f, &mut sd, Job::Exists);
+    read(&mut f);
     f.touch(answer(dialog::Target::Cancel));
     assert!(matches!(
         f.state(),
@@ -283,6 +285,7 @@ fn a_kpub_is_saved_plain_or_sealed() {
     };
     f.step(key(page, keyboard::Key::Ok), &mut Live);
     job(&mut f, &mut sd, Job::Exists);
+    super::read(&mut f);
     f.touch(answer(dialog::Target::Accept));
     job(&mut f, &mut sd, Job::Write);
     let fingerprint = hex(&wallet().fingerprint());
@@ -320,6 +323,7 @@ fn a_kpub_is_saved_plain_or_sealed() {
     };
     f.step(key(page, keyboard::Key::Ok), &mut Live);
     job(&mut f, &mut sd, Job::Exists);
+    super::read(&mut f);
     f.touch(answer(dialog::Target::Cancel));
     for again in [false, true] {
         restore_type_password(&mut f, password, again);
@@ -594,7 +598,7 @@ fn kpub_files_are_read_and_deleted_as_backups_are() {
     let Event::Tap { x, y } = answer(dialog::Target::Accept) else {
         unreachable!()
     };
-    f.step(answer(dialog::Target::Accept), &mut Live);
+    f.touch(answer(dialog::Target::Accept));
     f.step(
         Event::Tick {
             now_us: 10_000_000_000,
@@ -643,4 +647,98 @@ fn oldest(plain: &[u8], password: &[u8]) -> Vec<u8> {
     file.extend_from_slice(&body);
     file.extend_from_slice(&tag);
     file
+}
+
+/// **KPUB EXPORTED's Save to SD does nothing for a cosigner's kpub opened
+/// from its `.K45` file**, plain or sealed: saved from here it would lose the
+/// fingerprint and path its file says it by. A `.TXT` kpub from the card and
+/// the seed in use's own cosigner kpub, with a fingerprint to write, are
+/// saved as before.
+#[test]
+fn a_cosigners_file_is_not_saved_again() {
+    use kassigner_crypto::container::{seal, SealKdf};
+    use kassigner_fw::flow::KpubKey;
+    use kassigner_fw::ui::backup::{pick_zone, zone, Pick, Target};
+    use kassigner_fw::ui::kpub;
+    use kassigner_protocol::container::Purpose;
+    let password = b"Correct-Horse-9";
+    let (cosigner, _) = kpub_of(KpubKey::Cosigner);
+    let (single, _) = kpub_of(KpubKey::Single);
+    let mut origin = [0u8; kassigner_fw::kpub::COSIGNER_MAX];
+    let n =
+        kassigner_fw::kpub::write_cosigner([1, 2, 3, 4], cosigner.as_bytes(), &mut origin).unwrap();
+    let mut sealed = [0u8; 512];
+    let k = seal(
+        Purpose::Cosigner,
+        &origin[..n],
+        password,
+        &[1; 16],
+        &[2; 12],
+        SealKdf::Pbkdf2Sha256,
+        &mut sealed,
+    )
+    .unwrap();
+    let mut sd = card_with(&[
+        (b"KM0001  K45", &origin[..n]),
+        (b"KM0002  K45", &sealed[..k]),
+        (b"KP0001  TXT", single.as_bytes()),
+    ]);
+
+    // KPUB EXPORT QR's Wallet, then a tap on the code: KPUB EXPORTED.
+    let exported = |f: &mut Flow<'_, 6>| {
+        assert_eq!(f.state(), State::KpubFormat);
+        f.step(
+            tap_in(kpub::zone(SCALE, kpub::Target::Wallet).unwrap()),
+            &mut Live,
+        );
+        let out = f.touch(LEFT);
+        assert_eq!(f.state(), State::KpubExported);
+        out.screen
+    };
+    for (name, typed, save) in [
+        (b"KM0001  K45", &b""[..], false),
+        (b"KM0002  K45", password, false),
+        (b"KP0001  TXT", b"", true),
+    ] {
+        let mut m = Memory::new();
+        let mut f: Flow<'_, 6> = seeded(&mut m);
+        f.step(card(2), &mut Live);
+        f.step(item(&menu::TOOLS, 1), &mut Live);
+        f.step(tap_in(zone(SCALE, Target::Import).unwrap()), &mut Live);
+        f.step(item(&menu::IMPORT, 0), &mut Live);
+        f.step(item(&menu::IMPORT_SD, 2), &mut Live);
+        run_job(&mut f, &mut sd, Job::List);
+        let i = f.backups().iter().position(|b| b == name).expect("listed");
+        f.step(
+            tap_in(pick_zone(SCALE, f.backups().len(), 0, Pick::Row(i)).unwrap()),
+            &mut Live,
+        );
+        restore_type(&mut f, typed);
+        restore_ok(&mut f);
+        run_job(&mut f, &mut sd, Job::Read);
+        while matches!(f.state(), State::RestoreOpening { .. }) {
+            let now_us = f.now_us();
+            f.step(Event::Tick { now_us }, &mut Live);
+        }
+        assert_eq!(exported(&mut f), Screen::KpubExported { save }, "{name:?}");
+        let out = f.touch(answer(dialog::Target::Cancel));
+        if save {
+            assert_eq!(out.command, Some(Command::Card(Job::NextName)));
+        } else {
+            assert_eq!(out.command, None, "Save to SD does nothing");
+            assert_eq!(f.state(), State::KpubExported);
+            f.touch(answer(dialog::Target::Accept));
+            assert_eq!(f.state(), State::KpubQr { frame: 0 }, "Back to QR");
+        }
+    }
+
+    // Watch-Only's cosigner kpub, the seed in use's own.
+    let mut m = Memory::new();
+    let mut f: Flow<'_, 6> = seeded(&mut m);
+    watch_only(&mut f, 2);
+    assert_eq!(exported(&mut f), Screen::KpubExported { save: true });
+    let out = f.touch(answer(dialog::Target::Cancel));
+    assert_eq!(out.command, Some(Command::Card(Job::NextName)));
+    run_job(&mut f, &mut sd, Job::NextName);
+    assert_eq!(f.typed().0, "KM0003", "as a cosigner's");
 }

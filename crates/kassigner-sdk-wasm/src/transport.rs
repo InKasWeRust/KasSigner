@@ -16,6 +16,7 @@ use wasm_bindgen::prelude::*;
 
 use kassigner_sdk_host::transport as host;
 
+use crate::number::{self, U32};
 use crate::{Fault, Profile};
 
 /// A payload as the codes a unit reads: one bare code when it fits one,
@@ -28,6 +29,10 @@ pub struct Codes {
 
 /// How `payload`, marked `format` (`kspt` for a request, `pskb` for a
 /// bundle, `opaque` for a text), is shown to a unit of `profile`.
+///
+/// `payload` is bytes, a text's by `TextEncoder`. A string given for them is
+/// not refused: its digits become 0 to 9 and every other character 0, so the
+/// codes show something else.
 ///
 /// Throws `Empty`, `TooManyFrames`; `no format named "..."` for an
 /// unknown `format`.
@@ -64,12 +69,14 @@ impl Codes {
     }
 
     /// The bytes of code `index`: the frame, or the bare payload.
-    pub fn bytes(&self, index: u32) -> Result<Vec<u8>, Fault> {
+    pub fn bytes(&self, index: U32) -> Result<Vec<u8>, Fault> {
+        let index = number::u32("index", index)?;
         Ok(self.inner.bytes(index)?)
     }
 
     /// Code `index` as its module matrix, from the unit's own encoder.
-    pub fn matrix(&self, index: u32) -> Result<Matrix, Fault> {
+    pub fn matrix(&self, index: U32) -> Result<Matrix, Fault> {
+        let index = number::u32("index", index)?;
         Ok(Matrix {
             inner: self.inner.matrix(index)?,
         })
@@ -77,7 +84,9 @@ impl Codes {
 
     /// Code `index` as an SVG document: `module` pixels a module, a quiet
     /// zone of four modules, dark on light.
-    pub fn svg(&self, index: u32, module: u32) -> Result<String, Fault> {
+    pub fn svg(&self, index: U32, module: U32) -> Result<String, Fault> {
+        let index = number::u32("index", index)?;
+        let module = number::u32("module", module)?;
         Ok(self.inner.svg(index, module)?)
     }
 }
@@ -109,14 +118,22 @@ impl Matrix {
         self.inner.modules.clone()
     }
 
-    /// Whether the module at column `x`, row `y` is dark; light outside.
-    pub fn dark(&self, x: u8, y: u8) -> bool {
-        self.inner.dark(x, y)
+    /// Whether the module at column `x`, row `y` is dark; light at any whole
+    /// number outside the code.
+    ///
+    /// Throws `BadNumber { argument }` for what is not a whole number.
+    pub fn dark(&self, x: U32, y: U32) -> Result<bool, Fault> {
+        let x = number::place("x", x)?;
+        let y = number::place("y", y)?;
+        Ok(matches!((x, y), (Some(x), Some(y)) if self.inner.dark(x, y)))
     }
 
     /// The matrix as an SVG document, drawn as [`Codes::svg`] draws it.
-    pub fn svg(&self, module: u32) -> String {
-        self.inner.svg(module)
+    ///
+    /// Throws `BadNumber { argument }`.
+    pub fn svg(&self, module: U32) -> Result<String, Fault> {
+        let module = number::u32("module", module)?;
+        Ok(self.inner.svg(module))
     }
 }
 
@@ -172,11 +189,14 @@ pub struct Reader {
 impl Reader {
     /// A reader for a unit of `profile` whose screen shows `slot` bytes a
     /// frame past the header: 225 on every unit (`display_bytes_per_frame`).
+    ///
+    /// Throws `BadNumber { argument }`.
     #[wasm_bindgen(constructor)]
-    pub fn new(profile: &Profile, slot: u32) -> Reader {
-        Reader {
+    pub fn new(profile: &Profile, slot: U32) -> Result<Reader, Fault> {
+        let slot = number::u32("slot", slot)?;
+        Ok(Reader {
             inner: host::Reader::new(profile.inner(), slot),
-        }
+        })
     }
 
     /// Forget everything taken so far.
@@ -184,7 +204,10 @@ impl Reader {
         self.inner.reset();
     }
 
-    /// Take one decoded code, as the camera gave it.
+    /// Take one decoded code, as the camera gave it: the bytes it holds, not
+    /// its text. A decoder that gives both names them apart. A string given
+    /// for the bytes is not refused, and no code then reads: the status is
+    /// `notAReply` every time.
     ///
     /// Throws `Frame(...)` for a frame the unit's reassembler refuses: an
     /// unknown format, too many frames, a mixed set, a wrong digest. After
@@ -221,14 +244,21 @@ impl Reader {
 /// units use 8 for dense codes and 3 to rescue versions 1 and 2; try one,
 /// then the other.
 ///
+/// Versions 1 to 13 are read: a larger code gives `undefined`, however
+/// clear, and a picture with many codes may give it too. Everything a unit
+/// shows is version 9 at most.
+///
 /// Throws for a side of zero or over 1024, or fewer pixels than the sides
 /// say.
 #[wasm_bindgen(js_name = decodeQr)]
 pub fn decode_qr(
     pixels: &[u8],
-    width: u32,
-    height: u32,
-    denom: u32,
+    width: U32,
+    height: U32,
+    denom: U32,
 ) -> Result<Option<Vec<u8>>, Fault> {
+    let width = number::u32("width", width)?;
+    let height = number::u32("height", height)?;
+    let denom = number::u32("denom", denom)?;
     Ok(host::decode_qr(pixels, width, height, denom)?)
 }

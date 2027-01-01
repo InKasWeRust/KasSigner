@@ -175,7 +175,17 @@ impl<'b, const N: usize> Flow<'b, N> {
         None
     }
 
-    /// KPUB EXPORTED: Save to SD, or Back to QR.
+    /// Whether KPUB EXPORTED's Save to SD acts, or is dimmed: not for a
+    /// cosigner's kpub opened from its `.K45` file. The file names the key's
+    /// seed by a fingerprint and its path, which only that seed's own unit
+    /// knows: saved from here the kpub would lose both, and no longer say
+    /// what it is.
+    pub(super) fn kpub_saves(&self) -> bool {
+        self.kpub_key != KpubKey::Cosigner || !matches!(self.kpub_exit, State::RestoreList { .. })
+    }
+
+    /// KPUB EXPORTED: Save to SD where it acts ([`Flow::kpub_saves`]), or
+    /// Back to QR.
     pub(super) fn on_kpub_exported(
         &mut self,
         event: Event<'_>,
@@ -187,9 +197,10 @@ impl<'b, const N: usize> Flow<'b, N> {
         match tapped(pressed_at, (x, y), |x, y| dialog::target(self.scale, x, y))? {
             dialog::Target::Nav(Nav::Home) => self.state = State::Home,
             dialog::Target::Nav(_) => self.state = State::KpubFormat,
-            dialog::Target::Cancel => {
+            dialog::Target::Cancel if self.kpub_saves() => {
                 return self.start_saving(Saving::Kpub(self.kpub_key), self.kpub_exit)
             }
+            dialog::Target::Cancel => {}
             dialog::Target::Accept => self.show_kpub(),
         }
         None

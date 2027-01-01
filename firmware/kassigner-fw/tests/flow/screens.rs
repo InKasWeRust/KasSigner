@@ -62,7 +62,7 @@ fn secret_screens_say_so() {
         Screen::Kprv {
             level: KeyLevel::Kaspa,
             form: KeyForm::Xprv,
-            account: 0,
+            account: Hidden(0),
         },
         Screen::KprvQr {
             level: KeyLevel::Account,
@@ -84,6 +84,8 @@ fn secret_screens_say_so() {
         keyboard(Typing::DeletePassword),
         keyboard(Typing::OverwritePassword),
         keyboard(Typing::RawKey),
+        Screen::UseTyped { password: false },
+        Screen::UseTyped { password: true },
         // A BIP85 child's index, typed and shown.
         Screen::Bip85Index {
             typed: Hidden(*b"3\0\0\0\0"),
@@ -272,4 +274,50 @@ fn a_screen_printed_leaves_out_the_index() {
             assert!(!said.contains(leak), "{said}");
         }
     }
+}
+
+/// **A transmission in more frames than the unit holds is refused by name,
+/// the camera off**, on every scanner: the home one, one reading a group's
+/// key, Sign Message's and the backup check's. Elsewhere nothing changes.
+#[test]
+fn a_transmission_too_long_is_said_and_ends_the_scan() {
+    let too_long = |f: &mut Flow<'_, 6>, back: State| {
+        let out = f.step(Event::TooManyFrames, &mut Live);
+        assert_eq!(out.command, Some(Command::CameraOff));
+        assert_eq!(out.screen, Screen::Refused(Refusal::TooManyFrames));
+        assert_eq!(Refusal::TooManyFrames.words(), ("Too much data", ""));
+        first_tick(f);
+        let now_us = f.now_us() + REFUSED_US;
+        f.step(Event::Tick { now_us }, &mut Live);
+        assert_eq!(f.state(), back);
+    };
+    let mut mem = Memory::new();
+    let mut f: Flow<'_, 6> = seeded(&mut mem);
+    let out = f.step(Event::TooManyFrames, &mut Live);
+    assert_eq!((f.state(), out.command), (State::Home, None));
+
+    f.step(scan(), &mut Live);
+    too_long(&mut f, State::Home);
+
+    sign_message(&mut f, 2);
+    assert_eq!(f.state(), State::MessageScan);
+    too_long(&mut f, State::Home);
+
+    crate::multisig::create_group(&mut f, 1, 1);
+    f.step(
+        item(&kassigner_fw::ui::multisig::add_key(1, 1), 0),
+        &mut Live,
+    );
+    f.touch(answer(dialog::Target::Accept));
+    assert_eq!(f.state(), State::Scanning);
+    too_long(&mut f, State::AddKey);
+    f.step(home_button(), &mut Live);
+
+    // The backup check's: a child with no backup, its SeedQR shown.
+    let mut mem = Memory::new();
+    let mut f: Flow<'_, 6> = booted(&mut mem, &[]);
+    crate::backup_check::child_unchecked(&mut f);
+    crate::backup_check::code_check(&mut f);
+    too_long(&mut f, State::Home);
+    assert!(!in_use_backed(&f), "and checks nothing");
 }

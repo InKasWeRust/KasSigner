@@ -454,6 +454,29 @@ fn the_node_layer_delegates() {
             .fee_estimate
             .unwrap();
         assert_eq!((e.priority.fee_rate, e.normal.len()), (2, 2));
+        let page = node
+            .read(vector(&format!("covenant_utxos_empty.reply.{encoding}")))
+            .unwrap();
+        assert_eq!((page.utxos, page.missing_index), (Some(vec![]), None));
+        let request = node
+            .get_utxos_by_covenant_ids(
+                7,
+                vec!["c0".repeat(32), "c1".repeat(32)],
+                vec![vec![0x21; 34]],
+                Some(1_001),
+                Some(u64::MAX),
+                page.next_cursor,
+                Some(250),
+            )
+            .unwrap();
+        assert_eq!(
+            request,
+            vector(&format!("covenant_utxos.request.{encoding}"))
+        );
+        let lacks = node
+            .read(vector(&format!("covenant_utxos_no_index.error.{encoding}")))
+            .unwrap();
+        assert_eq!(lacks.missing_index.as_deref(), Some("covenant"));
     }
     assert_eq!(
         Node::new("grpc".into()).unwrap_err(),

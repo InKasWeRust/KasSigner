@@ -37,6 +37,7 @@
 //! registers are write-one-to-set and write-one-to-clear, so a write touches
 //! only the bits it names.
 
+use kassigner_fat32::fat32::{csd_by_block, csd_plausible, csd_sectors};
 use kassigner_hal::card::Kind;
 use kassigner_hal::pins::m5stack as pins;
 use kassigner_hal::timer::{Deadline, Timer};
@@ -115,7 +116,7 @@ const CMD8: u8 = 8;
 /// `SEND_CSD`.
 const CMD9: u8 = 9;
 /// `STOP_TRANSMISSION`.
-const CMD12: u8 = 12;
+pub(super) const CMD12: u8 = 12;
 /// `SET_BLOCKLEN`.
 const CMD16: u8 = 16;
 /// `READ_SINGLE_BLOCK`.
@@ -128,12 +129,13 @@ const CMD24: u8 = 24;
 const CMD25: u8 = 25;
 /// `APP_CMD`.
 const CMD55: u8 = 55;
-/// `READ_OCR`.
-const CMD58: u8 = 58;
 /// `CRC_ON_OFF`.
 const CMD59: u8 = 59;
 /// `SD_SEND_OP_COND`.
 const ACMD41: u8 = 41;
+
+/// R1's parameter error, an argument out of the card's range.
+const R1_PARAMETER: u8 = 0x40;
 
 /// Half a command-phase clock period, in microseconds.
 const HALF_PERIOD_US: u32 = 5;
@@ -158,7 +160,7 @@ pub enum SdError {
     VoltageMismatch,
     /// ACMD41 never reported the card ready.
     InitTimeout,
-    /// A command answered with an error.
+    /// A command answered with an error, or not at all: `r1` is then `0xFF`.
     Command { cmd: u8, r1: u8 },
     /// A data transfer began with an error token.
     ErrorToken(u8),
@@ -174,6 +176,9 @@ pub enum SdError {
     Address,
     /// A block read whose CRC-16 did not match the one sent with it.
     DataCrc,
+    /// The CSD did not come, or says nothing this understands: how to
+    /// address the card is not known.
+    Csd,
 }
 
 // ── GPIO ────────────────────────────────────────────────────────────────────
@@ -344,8 +349,8 @@ fn crc_out(data: &[u8]) {
     transfer(lo);
 }
 
-/// Send a command and return its R1 byte, `0xFF` if none came.
-fn command(cmd: u8, arg: u32) -> u8 {
+/// Send a command's six bytes, after eight clocks.
+fn send_command(cmd: u8, arg: u32) {
     let frame = [
         0x40 | cmd,
         (arg >> 24) as u8,
@@ -366,14 +371,75 @@ fn command(cmd: u8, arg: u32) -> u8 {
         transfer(b);
     }
     transfer(crc);
+}
 
+/// A command's R1 byte among those `next` clocks in, the first with its top
+/// bit clear; `0xFF` if none came.
+fn answer(mut next: impl FnMut() -> u8) -> u8 {
     for _ in 0..64 {
-        let r = transfer(0xFF);
+        let r = next();
         if r & 0x80 == 0 {
             return r;
         }
     }
     0xFF
+}
+
+/// Send a command and return its R1 byte, `0xFF` if none came.
+fn command(cmd: u8, arg: u32) -> u8 {
+    send_command(cmd, arg);
+    answer(|| transfer(0xFF))
+}
+
+/// What the card makes of CMD12, sent just before: `next` clocks in a byte,
+/// `expired` is the limit on its busy. No registers, so a computer tests it.
+///
+/// The first byte is stuff, not the answer: the card may still be sending
+/// its data in it. The answer comes 0 to 8 bytes later, then the busy.
+///
+/// A sound card answers `0x00`. It can also answer [`R1_PARAMETER`], with
+/// nothing wrong: it reads ahead of what was asked, and at its last block
+/// that is out of range, which the specification has the host ignore after
+/// CMD18 (Physical Layer, 4.3.3). Taken at any block, as Linux does: the
+/// card has stopped either way, and each block had its CRC checked.
+///
+/// # Errors
+///
+/// `BusyTimeout`, or `Command` for no answer (`0xFF`) or any other.
+fn stop_answer(
+    mut next: impl FnMut() -> u8,
+    mut expired: impl FnMut() -> bool,
+) -> Result<(), SdError> {
+    next();
+    let r1 = answer(&mut next);
+    // Not looked at: the busy can begin a byte after the answer, which
+    // ESP-IDF's driver allows for too.
+    next();
+    while next() == 0x00 {
+        if expired() {
+            return Err(SdError::BusyTimeout);
+        }
+    }
+    if r1 & !R1_PARAMETER != 0 {
+        return Err(SdError::Command { cmd: CMD12, r1 });
+    }
+    Ok(())
+}
+
+/// End a read of several blocks, good or failed: CMD12, the card's answer
+/// and its busy, at most `STOP_US` of it, then the card deselected, with the
+/// eight clocks it needs to let go of the line.
+///
+/// # Errors
+///
+/// As [`stop_answer`]: the card may not have stopped.
+fn stop_read() -> Result<(), SdError> {
+    let deadline = Deadline::after(&SysTimer, STOP_US);
+    send_command(CMD12, 0);
+    let stopped = stop_answer(|| transfer(0xFF), || deadline.expired(&SysTimer));
+    gpio_set(PIN_SD_CS);
+    transfer(0xFF);
+    stopped
 }
 
 /// An application command: CMD55, then `cmd`.
@@ -563,14 +629,16 @@ pub(crate) fn deselect() {
 
 // ── Card initialisation ─────────────────────────────────────────────────────
 
-/// Bring a freshly powered card into SPI mode and identify it. The pins
+/// Bring a card, freshly powered or already in SPI mode, to its start and
+/// identify it: its kind and its sectors, zero for a size no FAT32 volume
+/// could have. It is asked if it is ready until `deadline` at most. The pins
 /// must already be claimed (`claim_pins`).
 ///
 /// # Errors
 ///
-/// `NoCard`, `VoltageMismatch`, `InitTimeout` or `Command` (CMD59 included:
-/// a card that will not check CRCs), for the step that failed.
-pub(crate) fn init() -> Result<Kind, SdError> {
+/// `NoCard`, `VoltageMismatch`, `InitTimeout`, `Command` (CMD59: a card that
+/// will not check CRCs) or `Csd`, for the step that failed.
+pub(crate) fn init(deadline: Deadline) -> Result<(Kind, u32), SdError> {
     let mut timer = SysTimer;
 
     // Power-up: at least 74 clocks with chip select and MOSI high.
@@ -622,7 +690,7 @@ pub(crate) fn init() -> Result<Kind, SdError> {
             ready = true;
             break;
         }
-        if r != 0x01 {
+        if r != 0x01 || deadline.expired(&timer) {
             break;
         }
         timer.delay_ms(1);
@@ -640,28 +708,21 @@ pub(crate) fn init() -> Result<Kind, SdError> {
         return Err(SdError::Command { cmd: CMD59, r1: r });
     }
 
-    let card = if v2 {
-        let r = command(CMD58, 0);
-        if r != 0x00 {
-            gpio_set(PIN_SD_CS);
-            return Err(SdError::Command { cmd: CMD58, r1: r });
-        }
-        let mut ocr = [0u8; 4];
-        for b in ocr.iter_mut() {
-            *b = transfer(0xFF);
-        }
-        if (ocr[0] >> 6) & 1 == 1 {
-            Kind::SdV2High
-        } else {
-            Kind::SdV2Standard
-        }
-    } else {
-        Kind::SdV1
+    let csd = read_csd().map_err(|_| {
+        // Eight clocks, deselected: the card lets go of the line, which is
+        // the display's D/C if this start was the last.
+        transfer(0xFF);
+        SdError::Csd
+    })?;
+    let card = Kind::new(v2, csd_by_block(&csd).map_err(|_| SdError::Csd)?);
+    let sectors = match csd_sectors(&csd) {
+        Ok(n) if csd_plausible(n) => n,
+        _ => 0,
     };
 
     // A refusal is ignored: 512 is every card's default.
     if card != Kind::SdV2High {
-        let _ = command(CMD16, 512);
+        let _ = select_and_command(CMD16, 512);
     }
 
     gpio_set(PIN_SD_CS);
@@ -672,7 +733,7 @@ pub(crate) fn init() -> Result<Kind, SdError> {
         half_period();
     }
 
-    Ok(card)
+    Ok((card, sectors))
 }
 
 // ── Blocks ──────────────────────────────────────────────────────────────────
@@ -810,8 +871,8 @@ pub(crate) fn write_block(card: Kind, block: u32, buf: &[u8; 512]) -> Result<(),
 ///
 /// # Errors
 ///
-/// As [`read_block`], and `BusyTimeout` if the card stays busy after the
-/// stop command.
+/// As [`read_block`], and as [`stop_read`] if every block came and the card
+/// then did not stop.
 pub(crate) fn read_blocks(card: Kind, block: u32, out: &mut [u8]) -> Result<(), SdError> {
     if out.len() == 512 {
         let one: &mut [u8; 512] = out.try_into().map_err(|_| SdError::Address)?;
@@ -823,43 +884,20 @@ pub(crate) fn read_blocks(card: Kind, block: u32, out: &mut [u8]) -> Result<(), 
 
     for chunk in out.chunks_exact_mut(512) {
         if let Err(e) = wait_token() {
-            // Stop the stream, then deselect.
-            command(CMD12, 0);
-            transfer(0xFF);
-            gpio_set(PIN_SD_CS);
+            // What failed first is what the caller hears of.
+            let _ = stop_read();
             return Err(e);
         }
         fast_read(chunk);
         if crc_in() != crc16(chunk) {
-            // Stop the stream, then deselect, as for a missing token.
-            command(CMD12, 0);
-            transfer(0xFF);
-            gpio_set(PIN_SD_CS);
+            let _ = stop_read();
             return Err(SdError::DataCrc);
         }
     }
 
-    command(CMD12, 0);
-    // The stuff byte, then the busy period. A card still busy at the limit
-    // has not stopped: the blocks are in hand and checked, but the card is
+    // The blocks are in hand and checked, but a card that has not stopped is
     // not in a state to take the next command, and the read says so.
-    transfer(0xFF);
-    let deadline = Deadline::after(&SysTimer, STOP_US);
-    let mut stopped = true;
-    while transfer(0xFF) == 0x00 {
-        if deadline.expired(&SysTimer) {
-            stopped = false;
-            break;
-        }
-    }
-
-    gpio_set(PIN_SD_CS);
-    transfer(0xFF);
-    if stopped {
-        Ok(())
-    } else {
-        Err(SdError::BusyTimeout)
-    }
+    stop_read()
 }
 
 /// Write consecutive blocks from `data`, whose length is a whole number of
@@ -941,7 +979,7 @@ fn wait_not_busy() -> bool {
 /// # Errors
 ///
 /// `Command`, `ErrorToken`, `TokenTimeout` or `DataCrc`.
-pub(crate) fn read_csd() -> Result<[u8; 16], SdError> {
+fn read_csd() -> Result<[u8; 16], SdError> {
     select_and_command(CMD9, 0)?;
     if let Err(e) = wait_token() {
         gpio_set(PIN_SD_CS);
@@ -958,4 +996,137 @@ pub(crate) fn read_csd() -> Result<[u8; 16], SdError> {
         return Err(SdError::DataCrc);
     }
     Ok(csd)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What a card sends once CMD12 is out, a byte at a time, then a line
+    /// left high. No registers.
+    struct Card {
+        stuff: u8,
+        /// Bytes of `0xFF` before the answer.
+        wait: usize,
+        r1: u8,
+        /// Bytes of `0xFF` between the answer and the busy.
+        gap: usize,
+        busy: usize,
+    }
+
+    const SOUND: Card = Card {
+        stuff: 0xFF,
+        wait: 1,
+        r1: 0x00,
+        gap: 0,
+        busy: 3,
+    };
+
+    /// More bytes than any card here sends.
+    const LONG: usize = 6_000;
+
+    impl Card {
+        /// The answer [`stop_answer`] makes of it, and whether the card had
+        /// finished by then: nothing of the stop left to send.
+        fn stop(&self) -> (Result<(), SdError>, bool) {
+            let answer = 1 + self.wait;
+            let busy = answer + 1 + self.gap;
+            let end = busy + self.busy;
+            let sent = core::cell::Cell::new(0);
+            let next = || {
+                let at = sent.replace(sent.get() + 1);
+                match at {
+                    0 => self.stuff,
+                    _ if at == answer => self.r1,
+                    _ if (busy..end).contains(&at) => 0x00,
+                    _ => 0xFF,
+                }
+            };
+            let stopped = stop_answer(next, || sent.get() > LONG);
+            (stopped, sent.get() >= end)
+        }
+    }
+
+    /// **The byte after CMD12 is never taken for its answer:** whatever is
+    /// in it, a sound card's answer is found 0 to 8 bytes later, and its
+    /// busy, short or long, waited out.
+    #[test]
+    fn a_sound_card_stops_whatever_the_stuff_byte() {
+        for stuff in 0..=0xFF {
+            for wait in 0..=8 {
+                for busy in [0, 1, 2, 5_000] {
+                    let card = Card {
+                        stuff,
+                        wait,
+                        busy,
+                        ..SOUND
+                    };
+                    let case = (stuff, wait, busy);
+                    assert_eq!(card.stop(), (Ok(()), true), "{case:?}");
+                }
+            }
+        }
+    }
+
+    /// A busy that begins a byte after the answer is waited out too.
+    #[test]
+    fn a_busy_that_begins_late_is_waited_out() {
+        for stuff in 0..=0xFF {
+            let card = Card {
+                stuff,
+                gap: 1,
+                ..SOUND
+            };
+            assert_eq!(card.stop(), (Ok(()), true), "{stuff:#04X}");
+        }
+    }
+
+    /// **A stop the card did not answer is an error,** a stuff byte that
+    /// looks like an answer included.
+    #[test]
+    fn a_stop_with_no_answer_is_an_error() {
+        for stuff in 0..=0xFF {
+            let card = Card {
+                stuff,
+                r1: 0xFF,
+                busy: 0,
+                ..SOUND
+            };
+            let none = SdError::Command {
+                cmd: CMD12,
+                r1: 0xFF,
+            };
+            assert_eq!(card.stop(), (Err(none), true), "{stuff:#04X}");
+        }
+    }
+
+    /// **A stop the card refused is an error, once its busy is over.** All
+    /// but the parameter error, which a sound card gives when it was reading
+    /// ahead at its last block.
+    #[test]
+    fn a_stop_answered_with_an_error_is_one() {
+        for r1 in 0x00..0x80 {
+            let card = Card { r1, ..SOUND };
+            let expected = match r1 {
+                0x00 | 0x40 => Ok(()),
+                _ => Err(SdError::Command { cmd: CMD12, r1 }),
+            };
+            assert_eq!(card.stop(), (expected, true), "{r1:#04X}");
+        }
+    }
+
+    /// **A busy that never ends is an error at the limit,** whatever the
+    /// answer was.
+    #[test]
+    fn a_busy_that_never_ends_is_an_error() {
+        for (stuff, r1) in [(0xFF, 0x00), (0x00, 0x00), (0x2A, 0x00), (0xFF, 0x04)] {
+            let card = Card {
+                stuff,
+                r1,
+                busy: usize::MAX / 2,
+                ..SOUND
+            };
+            assert_eq!(card.stop(), (Err(SdError::BusyTimeout), false));
+        }
+    }
 }

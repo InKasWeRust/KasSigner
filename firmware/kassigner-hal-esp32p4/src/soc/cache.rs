@@ -112,7 +112,8 @@ fn wait_done(what: &str) -> bool {
     true
 }
 
-fn sync(addr: u32, size: u32, op: Op, what: &str) {
+/// Whether every chunk completed.
+fn sync(addr: u32, size: u32, op: Op, what: &str) -> bool {
     // Lines are 64 bytes: an unaligned range sweeps the neighbouring line,
     // and an invalidate would discard its dirty data.
     debug_assert!(
@@ -132,7 +133,7 @@ fn sync(addr: u32, size: u32, op: Op, what: &str) {
 
         // Engine idle before its parameters are touched.
         if !wait_done(what) {
-            return;
+            return false;
         }
         r.sync_map()
             // SAFETY: bits 4 and 5, the L1 data cache and the L2 cache.
@@ -158,14 +159,15 @@ fn sync(addr: u32, size: u32, op: Op, what: &str) {
         // parameters land under a running operation.
         let _ = r.sync_ctrl().read();
         if !wait_enable_clear(op, what) {
-            return;
+            return false;
         }
         if !wait_done(what) {
-            return;
+            return false;
         }
         done += n;
     }
     compiler_fence(Ordering::SeqCst);
+    true
 }
 
 #[cfg(feature = "unstable")] // diagnostics: used by the self-tests, not by the HAL
@@ -192,8 +194,8 @@ pub fn invalidate(addr: u32, size: u32) {
 }
 
 /// Push dirty lines out to memory. Call before DMA reads a buffer the CPU
-/// has written, and at a panic, so the wipe's zeros reach memory
-/// ([`crate::stack::wipe_and_halt`]).
-pub fn writeback(addr: u32, size: u32) {
-    sync(addr, size, Op::Writeback, "writeback");
+/// has written, and after a wipe or at a panic, so the zeros reach memory
+/// ([`crate::stack::write_back`]). Whether it completed.
+pub fn writeback(addr: u32, size: u32) -> bool {
+    sync(addr, size, Op::Writeback, "writeback")
 }

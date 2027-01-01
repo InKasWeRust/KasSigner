@@ -115,21 +115,25 @@ fn a_half_stuck_source_is_caught() {
     assert!(!health::all(&stuck));
 }
 
-/// A healthy-looking window passes: the control, since tests that only ever
-/// reject are satisfied by a function that always returns false.
-#[test]
-fn a_live_looking_window_passes() {
-    // A xorshift: no good RNG, but the tests ask whether a source has died,
-    // not whether it is strong.
+/// A window from a xorshift: no good RNG, but the tests ask whether a source
+/// has died, not whether it is strong.
+fn live() -> Vec<u32> {
     let mut x: u32 = 0x2545_F491;
-    let live: Vec<u32> = (0..32)
+    (0..32)
         .map(|_| {
             x ^= x << 13;
             x ^= x >> 17;
             x ^= x << 5;
             x
         })
-        .collect();
+        .collect()
+}
+
+/// A healthy-looking window passes: the control, since tests that only ever
+/// reject are satisfied by a function that always returns false.
+#[test]
+fn a_live_looking_window_passes() {
+    let live = live();
 
     assert!(health::no_repeats(&live));
     assert!(health::all_distinct(&live));
@@ -206,4 +210,103 @@ fn an_empty_window_is_not_healthy() {
     assert!(!health::no_stuck_bits(&[]));
     assert!(!health::balanced(&[]));
     assert!(!health::all(&[]));
+}
+
+// ── Each test on its own ────────────────────────────────────────────────────
+
+/// What each test says of a window, in the order [`health::all`] asks them:
+/// no repeats, all distinct, no stuck bits, not monotonic, balanced.
+fn verdicts(words: &[u32]) -> [bool; 5] {
+    [
+        health::no_repeats(words),
+        health::all_distinct(words),
+        health::no_stuck_bits(words),
+        health::not_monotonic(words),
+        health::balanced(words),
+    ]
+}
+
+/// **A window only one test catches is refused**, so none of them can be
+/// left out of [`health::all`]. No window fails `no_repeats` alone: what it
+/// catches is not distinct either.
+#[test]
+fn a_window_that_fails_one_test_is_refused() {
+    let alternating: Vec<u32> = (0..32)
+        .map(|i| if i % 2 == 0 { 0x0F0F_0F0F } else { 0xF0F0_F0F0 })
+        .collect();
+    assert_eq!(verdicts(&alternating), [true, false, true, true, true]);
+    assert!(!health::all(&alternating), "two values in turn");
+
+    let stuck: Vec<u32> = live().iter().map(|w| w | 1).collect();
+    assert_eq!(verdicts(&stuck), [true, true, false, true, true]);
+    assert!(!health::all(&stuck), "one bit that never moves");
+
+    let up = |i: u32| 0x1111_1111u32.wrapping_add(i * 0x0765_4321);
+    let counter: Vec<u32> = (0..32).map(up).collect();
+    assert_eq!(verdicts(&counter), [true, true, true, false, true]);
+    assert!(!health::all(&counter), "a counter in steps so large");
+
+    // One bit set in each, a different one each time, in no order.
+    let sparse: Vec<u32> = (0..32).map(|i| 1 << (i * 13 % 32)).collect();
+    assert_eq!(verdicts(&sparse), [true, true, true, true, false]);
+    assert!(!health::all(&sparse), "almost all zeros");
+}
+
+/// **A counter that wraps inside the window is still one**, up or down: a
+/// single step the other way does not save it, and two do.
+#[test]
+fn a_counter_that_wraps_is_refused() {
+    let step = 0x0765_4321u32;
+    let up: Vec<u32> = (0..32u32)
+        .map(|i| 0x8000_0000u32.wrapping_add(i * step))
+        .collect();
+    let down: Vec<u32> = up.iter().rev().copied().collect();
+    let ups = |w: &[u32]| w.windows(2).filter(|p| p[1] > p[0]).count();
+    for (window, steps_up) in [(&up, 30), (&down, 1)] {
+        assert_eq!(ups(window), steps_up);
+        assert_eq!(verdicts(window), [true, true, true, false, true]);
+        assert!(!health::all(window), "{steps_up} steps up of 31");
+    }
+    for (mut window, steps_up) in [(up, 29), (down, 2)] {
+        // Two neighbours changed over, away from the wrap: one step more the
+        // other way.
+        window.swap(4, 5);
+        assert_eq!(ups(&window), steps_up);
+        assert!(health::all(&window), "{steps_up} steps up of 31");
+    }
+}
+
+/// [`live`] with bits cleared or set, one at a time and spread over the
+/// words and their bits, until `ones` are set of its 1,024.
+fn with_ones(ones: u32) -> Vec<u32> {
+    let mut words = live();
+    let count = |w: &[u32]| w.iter().map(|w| w.count_ones()).sum::<u32>();
+    let fewer = count(&words) > ones;
+    for i in 0.. {
+        if count(&words) == ones {
+            break;
+        }
+        let bit = 1 << ((i * 11 + i / 32) % 32);
+        if fewer {
+            words[i % 32] &= !bit;
+        } else {
+            words[i % 32] |= bit;
+        }
+    }
+    words
+}
+
+/// **The band's edges**: 307 and 716 bits set of 1,024 pass, 30% and 70%
+/// rounded down, and one fewer or one more does not, with nothing else
+/// wrong.
+#[test]
+fn a_window_just_past_the_band_is_refused() {
+    for ones in [307, 716] {
+        assert!(health::all(&with_ones(ones)), "{ones} bits");
+    }
+    for ones in [306, 717] {
+        let window = with_ones(ones);
+        assert_eq!(verdicts(&window), [true, true, true, true, false]);
+        assert!(!health::all(&window), "{ones} bits");
+    }
 }

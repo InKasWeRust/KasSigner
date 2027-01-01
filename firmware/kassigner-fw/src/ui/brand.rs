@@ -85,15 +85,16 @@ pub struct Check {
 }
 
 impl Check {
-    /// Whether the screen ends in teal: provisioned and the hash read.
+    /// Whether the screen ends in teal: provisioned with one key, and the
+    /// hash read.
     pub const fn clean(self) -> bool {
-        self.verdict.is_closed() && self.image_read
+        matches!(self.verdict, Verdict::Provisioned) && self.image_read
     }
 
-    /// Whether anything on the screen is red: a hole open, or the hash not
-    /// read. The screen then waits for a tap.
+    /// Whether anything on the screen is red: a hole open, the fuses misread,
+    /// or the hash not read. The screen then waits for a tap.
     pub const fn red(self) -> bool {
-        matches!(self.verdict, Verdict::Holes(_)) || !self.image_read
+        matches!(self.verdict, Verdict::Holes(_) | Verdict::Misread) || !self.image_read
     }
 }
 
@@ -106,7 +107,13 @@ impl Check {
 /// |             | orange                   | orange            |
 /// | provisioned | `eFuse: provisioned`     | `Verified OK`     |
 /// |             | grey                     | teal              |
+/// | 2 or 3 keys | `eFuse: 2 keys trusted`  | `Check your keys` |
+/// |             | grey                     | orange            |
+/// | either,     | as above                 | `Check failed`    |
+/// | hash unread | grey                     | red               |
 /// | holes       | `Open: key slot, ...`    | `NOT SECURE`      |
+/// |             | red                      | red               |
+/// | misread     | `eFuse: read with errors`| `NOT SECURE`      |
 /// |             | red                      | red               |
 ///
 /// `hash` is [`shown`] of the SHA-256 of the image in flash up to the end
@@ -151,8 +158,9 @@ pub fn verification(
     let (ink, status, status_ink) = match verdict {
         Verdict::Blank => (ORANGE, NOT_PROVISIONED, ORANGE),
         Verdict::Provisioned if check.image_read => (TEXT_DIM, VERIFIED, TEAL),
-        Verdict::Provisioned => (TEXT_DIM, CHECK_FAILED, DANGER),
-        Verdict::Holes(_) => (DANGER, NOT_SECURE, DANGER),
+        Verdict::Keys(_) if check.image_read => (TEXT_DIM, CHECK_KEYS, ORANGE),
+        Verdict::Provisioned | Verdict::Keys(_) => (TEXT_DIM, CHECK_FAILED, DANGER),
+        Verdict::Holes(_) | Verdict::Misread => (DANGER, NOT_SECURE, DANGER),
     };
     band.text_centered(kit.body, mid, scale.y(190), ink, verdict.line());
     band.text_centered(kit.title, mid, scale.y(215), status_ink, status);
@@ -203,13 +211,18 @@ pub fn stateless(band: &mut Band<'_>, scale: Scale, kit: &Kit) {
 /// The hash line when the board could not read its image.
 pub const HASH_UNREAD: &str = "Hash: not read";
 
-/// What a provisioned unit with nothing open ends on, its hash read.
+/// What a provisioned unit with nothing open and one key ends on, its hash
+/// read.
 pub const VERIFIED: &str = "Verified OK";
+
+/// What the same unit ends on when it trusts more than one key.
+pub const CHECK_KEYS: &str = "Check your keys";
 
 /// What a blank unit ends on.
 pub const NOT_PROVISIONED: &str = "Not provisioned";
 
-/// What a provisioned unit with a hole open ends on.
+/// What a provisioned unit with a hole open ends on, and any whose fuses did
+/// not read well.
 pub const NOT_SECURE: &str = "NOT SECURE";
 
 /// What a provisioned unit with nothing open ends on when its hash was not

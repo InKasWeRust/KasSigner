@@ -213,8 +213,9 @@ pub fn merge_replies(
 ///
 /// Throws `NotTheRequest`, `Unverified(...)` as [`read_reply`];
 /// `Signatures { input, have, need }` for an input short of its threshold,
-/// `FeeTooLow { fee, minimum }`, `Dust { output }`, `Redeem`,
-/// `Unspendable`.
+/// `Budget { input }`, `Mass`, `StorageMass { mass }`,
+/// `FeeTooLow { fee, minimum }`, `Dust { output }`, `Redeem { input }`,
+/// `Unspendable { input }`.
 #[wasm_bindgen(js_name = finalizeReply)]
 pub fn finalize_reply(
     request: &[u8],

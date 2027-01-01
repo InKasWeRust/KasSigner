@@ -95,11 +95,15 @@ impl<'b, const N: usize> Flow<'b, N> {
     }
 
     /// DESCRIPTOR: Save to SD (`MDnnnn.TXT`) or Show QR; Back is MULTISIG.
-    pub(super) fn on_descriptor(&mut self, event: Event<'_>) -> Option<Command> {
+    pub(super) fn on_descriptor(
+        &mut self,
+        event: Event<'_>,
+        pressed_at: Option<(u16, u16)>,
+    ) -> Option<Command> {
         let Event::Tap { x, y } = event else {
             return None;
         };
-        match dialog::target(self.scale, x, y)? {
+        match tapped(pressed_at, (x, y), |x, y| dialog::target(self.scale, x, y))? {
             dialog::Target::Nav(Nav::Home) => self.state = State::Home,
             dialog::Target::Nav(_) => self.state = MULTISIG_MENU,
             dialog::Target::Accept => self.state = State::DescriptorFormat,

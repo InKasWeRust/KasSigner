@@ -120,6 +120,10 @@ impl<'b, const N: usize> Flow<'b, N> {
                 self.refuse(Refusal::NotText);
                 Some(Command::CameraOff)
             }
+            Event::TooManyFrames => {
+                self.refuse(Refusal::TooManyFrames);
+                Some(Command::CameraOff)
+            }
             Event::CameraLost => {
                 self.refuse(Refusal::NoCamera);
                 Some(Command::CameraOff)
@@ -162,6 +166,7 @@ impl<'b, const N: usize> Flow<'b, N> {
             self.msg_signed = false;
             self.take_record();
             if self.msg_signed || crate::text::is_signable(&self.buffers.request[..n]) {
+                self.msg_hash = Some(self.message_hash());
                 self.state = State::MessagePreview { page: 0 };
                 return;
             }
@@ -500,7 +505,14 @@ impl<'b, const N: usize> Flow<'b, N> {
     /// Signs rusty-kaspa's way with the chosen address's key (personal
     /// message hash, BIP340 with aux randomness), in a frame of its own, the
     /// stack scrubbed after.
+    ///
+    /// What is signed is the hash taken when the text's first page went up,
+    /// never one of the text as it is now. The text is held to that hash
+    /// before, and again after ([`Flow::keep_signature`]).
     pub(super) fn sign_message<E: Entropy + ?Sized>(&mut self, rng: &mut E) {
+        let Some(hash) = self.shown_hash() else {
+            return self.message_changed();
+        };
         let Some(keys) = self.keys.as_ref() else {
             return self.refuse(Refusal::NoWallet);
         };
@@ -509,8 +521,6 @@ impl<'b, const N: usize> Flow<'b, N> {
         } else {
             Path::receive(self.addr_index)
         };
-        let hash =
-            kassigner_kaspa::sighash::personal_message_hash(&self.buffers.request[..self.msg_len]);
         let mut aux = [0u8; 32];
         if rng.fill(&mut aux).is_err() {
             return self.refuse(Refusal::NoEntropy);
@@ -519,11 +529,42 @@ impl<'b, const N: usize> Flow<'b, N> {
         let signed = message_signature(keys.wallet(), path, &hash, &aux);
         wipe::scrub_flow();
         wipe::wipe(&mut aux);
-        let Some(signature) = signed else {
-            return self.refuse(Refusal::MessageNotSigned);
-        };
+        match signed {
+            Some(signature) => self.keep_signature(signature),
+            None => self.refuse(Refusal::MessageNotSigned),
+        }
+    }
+
+    /// The signature, shown and kept if the text is still the one that was
+    /// read; else wiped, and the message refused: what is shown, saved and
+    /// sent beside it would be another text.
+    pub(super) fn keep_signature(&mut self, mut signature: [u8; 64]) {
+        if self.shown_hash().is_none() {
+            wipe::wipe(&mut signature);
+            return self.message_changed();
+        }
         self.sig_len = crate::text::write_hex(&signature, &mut self.buffers.reply[..]);
         self.state = State::MessageResult { page: 0 };
+    }
+
+    /// The hash of the message as it is in memory now.
+    fn message_hash(&self) -> [u8; 32] {
+        kassigner_kaspa::sighash::personal_message_hash(&self.buffers.request[..self.msg_len])
+    }
+
+    /// The hash taken when the message's first page went up, if the text is
+    /// still that one.
+    fn shown_hash(&self) -> Option<[u8; 32]> {
+        self.msg_hash.filter(|&shown| shown == self.message_hash())
+    }
+
+    /// The text changed in memory since its first page was shown: dropped,
+    /// with any signature made of it before, and refused, as a transaction is
+    /// ([`Refusal::RequestChanged`]).
+    fn message_changed(&mut self) {
+        wipe::wipe(self.buffers.reply);
+        self.leave_message(State::Home);
+        self.refuse(Refusal::RequestChanged);
     }
 
     /// The signature, then the signing address; SAVE SD writes the
@@ -582,7 +623,9 @@ impl<'b, const N: usize> Flow<'b, N> {
         self.refuse(Refusal::NotDrawn);
     }
 
-    /// Out of Sign Message, to `next`: the text and the signature dropped.
+    /// Out of Sign Message, to `next`: the text wiped, the signature let go
+    /// by its length alone. Its hex, no secret, stays in the reply buffer
+    /// until something writes over it or wipes it.
     pub(super) fn leave_message(&mut self, next: State) {
         self.drop_message();
         self.sig_len = 0;
@@ -607,6 +650,7 @@ impl<'b, const N: usize> Flow<'b, N> {
         wipe::wipe(&mut self.buffers.document[..shown]);
         self.msg_held = 0;
         self.msg_read = 0;
+        self.msg_hash = None;
         self.msg_len = 0;
         self.record_len = 0;
         self.shown_len = 0;

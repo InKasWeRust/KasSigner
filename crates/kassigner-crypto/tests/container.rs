@@ -651,6 +651,62 @@ fn argon2id_parameters_and_derivation_are_pinned() {
 /// KiB, t = 4, p = 1, 32 bytes, Argon2id v19. Regenerate only with a new id.
 const ARGON2ID_SEED_KEY: &str = "6f83ff50485e5557126a4a7dec6bfd8b535b60667b6b02e16c72729ceca234c3";
 
+/// The abandon 12 seed's backup under [`PASSWORD`], salt `10..1f` and nonce
+/// `80..8b`, one file a derivation, by a program outside this tree: Python's
+/// `hashlib` and libargon2 for the key, OpenSSL for AES-256-GCM, and the
+/// layout as `kassigner_protocol::container` documents it. A file here that
+/// stops matching is every such card in people's drawers.
+const PBKDF2_CARD: &str = concat!(
+    "4b4153060101011800101112131415161718191a1b1c1d1e1f80818283848586",
+    "8788898a8b17d929b6a09a1dfbfd00185c70d4e868cc344f437efd525e630d12",
+    "51cbd7c2eb8858e3327e05a5ac",
+);
+const ARGON2ID_CARD: &str = concat!(
+    "4b4153060101021800101112131415161718191a1b1c1d1e1f80818283848586",
+    "8788898a8b5b72ee670e4a7cb883046a31d2bbb56b4ff8dfa208dc1fcaed1e61",
+    "360e01868c124eaafed80810d8",
+);
+
+/// A backup is these bytes, from the password on, whichever derivation:
+/// sealed here it matches a file this crate had no part in, and that file
+/// opens to the words.
+#[test]
+fn a_backup_matches_an_independent_programs_file() {
+    let salt: [u8; SALT_SIZE] = core::array::from_fn(|i| 0x10 + i as u8);
+    let nonce: [u8; NONCE_SIZE] = core::array::from_fn(|i| 0x80 + i as u8);
+    // Word indices, two little-endian bytes each: eleven 0 and a 3.
+    let mut words = [0u8; 24];
+    words[22] = 3;
+    let mut memory = argon2_memory();
+    for (name, card) in [("PBKDF2", PBKDF2_CARD), ("Argon2id", ARGON2ID_CARD)] {
+        let argon2id = name == "Argon2id";
+        let card = hex::decode(card).unwrap();
+        let mut file = vec![0u8; file_size(words.len())];
+        let kdf = if argon2id {
+            SealKdf::Argon2id(&mut memory)
+        } else {
+            SealKdf::Pbkdf2Sha256
+        };
+        let n = seal(
+            Purpose::Seed,
+            &words,
+            PASSWORD,
+            &salt,
+            &nonce,
+            kdf,
+            &mut file,
+        )
+        .unwrap();
+        assert_eq!(file[..n], card[..], "{name}: what is written changed");
+
+        let mut out = [0u8; 24];
+        let lent = argon2id.then_some(&mut memory[..]);
+        let opened = open(&card, PASSWORD, &mut out, lent).unwrap();
+        assert_eq!(opened.purpose, Purpose::Seed, "{name}");
+        assert_eq!(out, words, "{name}: an existing card reads differently");
+    }
+}
+
 /// The fixed-salt derivation belongs to a layout this crate does not write,
 /// so sealing with a key under it is refused.
 #[test]

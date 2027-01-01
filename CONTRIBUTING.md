@@ -67,7 +67,7 @@ Some things will not be merged, however well they are done:
 - coins other than Kaspa;
 - anything that turns on a radio, or moves data over a cable;
 - anything written to the unit's flash;
-- rules of our own on top of Kaspa's: rusty-kaspa decides;
+- Kaspa rules of our own: rusty-kaspa decides;
 - telemetry, accounts, or anything that reports home.
 
 ## How to contribute
@@ -89,7 +89,8 @@ Some things will not be merged, however well they are done:
 
    | You touched | Run |
    | --- | --- |
-   | The SDK packages, or a dependency | `sh crates/kassigner-sdk-wasm/build.sh`, `sh crates/kassigner-sdk-wasm/build.sh watch`, `sh crates/kassigner-sdk-ffi/build.sh` and `sh release/notices.sh --check` |
+   | The SDK packages, or a dependency | `sh crates/kassigner-sdk-wasm/build.sh`, `sh crates/kassigner-sdk-wasm/build.sh watch`, `cargo +esp195 test --locked -p kassigner-sdk-wasm --no-default-features`, `sh crates/kassigner-sdk-ffi/build.sh` and `sh release/notices.sh --check` |
+   | Code that reads data from outside: a QR, a request, a card, a photo, a node's answer | `cargo +esp195 fuzz-all` |
    | A shell script, or a workflow | `shellcheck` on the scripts, and `actionlint` |
    | `vendor/rqrr` | `cargo test` and `cargo clippy --all-targets -- -D warnings`, from that folder |
 
@@ -116,9 +117,8 @@ Some things will not be merged, however well they are done:
 - Each crate sits at a level, listed in the root `Cargo.toml`, and depends only
   on its own level and those below: 0 someone else's specification, 1 this
   project's design, 2 key material, 3 the boards, the flow and the SDK, 4 the
-  program. Anything that holds or moves private key material is level 2. The
-  SDK never reaches level 2, and `crates/kassigner-sdk/tests/no_keys.rs`
-  checks it.
+  program. Making, deriving and signing with private keys is level 2. The SDK
+  never reaches level 2, and `crates/kassigner-sdk/tests/no_keys.rs` checks it.
 - `kassigner-kaspa` follows rusty-kaspa 2.3.0 and is tested against it. Where
   the two disagree, rusty-kaspa is right.
 - `unsafe` lives only in `kassigner-hal-esp32s3` and `kassigner-hal-esp32p4`,
@@ -129,12 +129,13 @@ Some things will not be merged, however well they are done:
   what only `unsafe` gives, `kassigner-hal` defines a safe trait, each board
   implements it, and the logic lives once in `kassigner-fw`.
 - A type that holds a secret wipes itself when dropped. A secret leaves the
-  unit sealed, or in the clear to the person (words, SeedQR). It never goes
-  in the clear to the console, and to a card only as a seed backup its owner
-  chose to save with no password, past the warning.
+  unit sealed, or in the clear to the person: a seed's words or a private key,
+  as text or as a code on the screen. It never goes in the clear to the
+  console, and to a card only as a seed backup its owner chose to save with no
+  password, past the warning.
 - No network-capable dependencies in the firmware.
-- A new board is a new crate under `firmware/`. `kassigner-fw` never names a
-  board.
+- A new board is a new crate under `firmware/`. No code in `kassigner-fw`
+  depends on which board it runs on. A message may name one.
 - Zero warnings: clippy runs with `-D warnings`.
 
 ## Building and testing
@@ -160,9 +161,15 @@ sh firmware/kassigner-hal-esp32p4/esp-hal-fork/fork.sh
 ```
 
 It makes the esp-hal fork, from crates.io sources checked against the index.
-Its fixes switch on only in the P4 revision 1.3 build; every other build gets
-esp-hal as published. Until it has run, no cargo command in the workspace
-resolves.
+Five of its fixes switch on only in the P4 revision 1.3 build. The sixth,
+limits in time on the SD card's waits and on the start of a DMA transfer, is
+in both P4 builds. The S3 builds get esp-hal as published. Until it has run,
+no cargo command in the workspace resolves.
+
+Whenever esp-hal changes, compare the fuse positions the P4 takes from it
+(`firmware/kassigner-hal-esp32p4/src/efuse.rs`) with Espressif's two tables,
+`esp_efuse_table.csv` and `esp_efuse_table_v3.0.csv` in ESP-IDF's
+`components/efuse/esp32p4/`: no test notices a wrong one.
 
 For the SDK packages, also the browser target on the same Rust and the two
 tools their build checks at exact versions:
@@ -212,7 +219,7 @@ From `firmware/kassigner-signer`:
 
 | Probe | What it is for | Lines | Explained in |
 | --- | --- | --- | --- |
-| Wipe | The firmware searching its own memory for a published test seed's values: with the seed held, after it is deleted, after a wipe | `m5-wipeprobe`, `ws-af-wipeprobe`, `ws-ff-wipeprobe`; the same three ending in `-build`, `p4-wipeprobe-build`, `p4v3-wipeprobe-build` | `src/device/wipeprobe.rs` |
+| Wipe | The firmware searching its own memory for the values of a published test seed, with and without a passphrase: with it held, after it is deleted, after a wipe | `m5-wipeprobe`, `ws-af-wipeprobe`, `ws-ff-wipeprobe`; the same three ending in `-build`, `p4-wipeprobe-build`, `p4v3-wipeprobe-build` | `src/device/wipeprobe.rs` |
 | Seed | A fixed seed stored, derived from and scrubbed, then the stack and PSRAM searched for what is left | `m5-seedprobe`, `ws-seedprobe`, `p4-seedprobe` | `examples/seed_probe.rs` |
 | Panic | A marker planted, a panic on either core, then what the panic left | `m5-panicprobe`, `ws-panicprobe`, `p4-panicprobe`; the same three ending in `1` for core 1 | `examples/panic_probe.rs` |
 | Watchdog | The loop stops feeding the watchdog, which resets the chip | `m5-wdtprobe`, `ws-wdtprobe`, `p4-wdtprobe`, `p4v3-wdtprobe` | `Cargo.toml`, the `wdtprobe` feature |
@@ -229,13 +236,14 @@ From the two board crates, besides the hardware tests:
 | Captures, S3 units | Raw samples of the camera, the chip's generator, touch and the IMU, and QR frames | `m5-capture-cam`, `-rng`, `-touch`, `-imu`, `-qr`, `-qr-read`; the same six starting `ws-` | `firmware/kassigner-hal-esp32s3/examples/m5_capture.rs`, `waveshare_capture.rs` |
 | Unit, P4 | The layer the flow talks to: bring-up, viewfinder, decoder, touch | `p4-unit`, `p4v3-unit` | `firmware/kassigner-hal-esp32p4/examples/p4_unit.rs` |
 | Entropy, P4 | The chip's generator, raw | `p4-entropy`, `p4v3-entropy` | `firmware/kassigner-hal-esp32p4/examples/p4_entropy.rs` |
-| Camera capture, P4 | Raw camera samples, for a locked unit | `p4-capture-build`, `p4v3-capture-build` | `firmware/kassigner-hal-esp32p4/examples/p4_capture.rs` |
+| Capture, P4 | Raw camera or touch samples, for a locked unit | `p4-capture-build`, `p4v3-capture-build` | `firmware/kassigner-hal-esp32p4/examples/p4_capture.rs` |
 
-The wipe probe is loaded with one seed only, the published test seed its
-notes give in words. Never load another on it: its console stays open on a
-locked unit too. The stack probe likewise takes the abandon test seeds only.
-Of the Waveshare lines, only the wipe probe's name the camera module; the
-other `ws-` lines build for the autofocus one.
+The wipe probe is loaded with two seeds only, the published test words its
+notes give, with no passphrase and with the one they name. Never load another
+on it: its console stays open on a locked unit too. The stack probe likewise
+takes the abandon test seeds only. Of the Waveshare lines, only the wipe
+probe's name the camera module; the other `ws-` lines build for the autofocus
+one.
 
 ### Auto-generated files
 

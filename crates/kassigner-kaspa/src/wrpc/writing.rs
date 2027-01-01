@@ -30,6 +30,19 @@ pub enum Params<'a> {
         storage_mass: u64,
         allow_orphan: bool,
     },
+    /// Covenant ids, and which of the coins bound to them: locked by one of
+    /// `scripts` (none for every one), accepted from one DAA score to another,
+    /// both included, from `cursor` on. `budget` is the work the node may do
+    /// for the page, 10 for a search and 1 for a coin. An option left out is
+    /// the node's own: every score, the start, 1,000.
+    GetUtxosByCovenantIds {
+        covenant_ids: &'a [[u8; 32]],
+        scripts: &'a [ScriptPublicKey<'a>],
+        from_daa_score: Option<u64>,
+        to_daa_score: Option<u64>,
+        cursor: Option<Cursor<'a>>,
+        budget: Option<u32>,
+    },
 }
 
 impl Params<'_> {
@@ -40,15 +53,16 @@ impl Params<'_> {
             Params::GetFeeEstimate => Call::GetFeeEstimate,
             Params::GetUtxosByAddresses { .. } => Call::GetUtxosByAddresses,
             Params::SubmitTransaction { .. } => Call::SubmitTransaction,
+            Params::GetUtxosByCovenantIds { .. } => Call::GetUtxosByCovenantIds,
         }
     }
 }
 
-fn put(s: &mut Sink<'_>, bytes: &[u8]) -> Result<(), WrpcError> {
+pub(super) fn put(s: &mut Sink<'_>, bytes: &[u8]) -> Result<(), WrpcError> {
     Ok(s.put(bytes)?)
 }
 
-fn length(n: usize) -> Result<[u8; 4], WrpcError> {
+pub(super) fn length(n: usize) -> Result<[u8; 4], WrpcError> {
     Ok(u32::try_from(n)
         .map_err(|_| WrpcError::TooLong)?
         .to_le_bytes())
@@ -169,6 +183,21 @@ fn rpc_transaction(
     put(s, &NONE)
 }
 
+/// An `Option<u64>`, or an `Option<usize>`, which Borsh writes as one.
+fn borsh_option(s: &mut Sink<'_>, v: Option<u64>) -> Result<(), WrpcError> {
+    put(s, &[u8::from(v.is_some())])?;
+    v.map_or(Ok(()), |v| put(s, &v.to_le_bytes()))
+}
+
+/// The same in JSON, after its `name` and what comes before it.
+fn json_option(s: &mut Sink<'_>, name: &[u8], v: Option<u64>) -> Result<(), WrpcError> {
+    put(s, name)?;
+    match v {
+        Some(v) => Ok(s.number(v)?),
+        None => put(s, b"null"),
+    }
+}
+
 fn write_params(p: &Params<'_>, encoding: Encoding, s: &mut Sink<'_>) -> Result<(), WrpcError> {
     match (encoding, p) {
         (Encoding::Borsh, Params::GetServerInfo | Params::GetFeeEstimate) => {
@@ -228,6 +257,83 @@ fn write_params(p: &Params<'_>, encoding: Encoding, s: &mut Sink<'_>) -> Result<
             Shape::Rpc,
             s,
         )?),
+        // More than a node takes, or does for one page.
+        (
+            _,
+            Params::GetUtxosByCovenantIds {
+                covenant_ids,
+                scripts,
+                budget,
+                ..
+            },
+        ) if covenant_ids.len() > MAX_PAGE
+            || scripts.len() > MAX_PAGE
+            || budget.is_some_and(|n| n as usize > MAX_PAGE) =>
+        {
+            Err(WrpcError::TooLong)
+        }
+        (
+            Encoding::Borsh,
+            Params::GetUtxosByCovenantIds {
+                covenant_ids,
+                scripts,
+                from_daa_score,
+                to_daa_score,
+                cursor,
+                budget,
+            },
+        ) => payload(s, |s| {
+            put(s, &1u16.to_le_bytes())?;
+            put(s, &length(covenant_ids.len())?)?;
+            covenant_ids.iter().try_for_each(|id| put(s, id))?;
+            put(s, &length(scripts.len())?)?;
+            for spk in scripts.iter() {
+                put(s, &spk.version.to_le_bytes())?;
+                vec(s, spk.script)?;
+            }
+            borsh_option(s, *from_daa_score)?;
+            borsh_option(s, *to_daa_score)?;
+            put(s, &[u8::from(cursor.is_some())])?;
+            if let Some(c) = cursor {
+                c.write_borsh(s)?;
+            }
+            borsh_option(s, budget.map(u64::from))
+        }),
+        (
+            Encoding::Json,
+            Params::GetUtxosByCovenantIds {
+                covenant_ids,
+                scripts,
+                from_daa_score,
+                to_daa_score,
+                cursor,
+                budget,
+            },
+        ) => {
+            put(s, b"{\"covenantIds\":[")?;
+            for (index, id) in covenant_ids.iter().enumerate() {
+                if index > 0 {
+                    put(s, b",")?;
+                }
+                s.hex(id)?;
+            }
+            put(s, b"],\"scriptPublicKeys\":[")?;
+            for (index, spk) in scripts.iter().enumerate() {
+                put(s, if index > 0 { b",\"" } else { b"\"" })?;
+                s.hex_bare(&spk.version.to_be_bytes())?;
+                s.hex_bare(spk.script)?;
+                put(s, b"\"")?;
+            }
+            json_option(s, b"],\"fromDaaScore\":", *from_daa_score)?;
+            json_option(s, b",\"toDaaScore\":", *to_daa_score)?;
+            put(s, b",\"cursor\":")?;
+            match cursor {
+                Some(c) => c.write_json(s)?,
+                None => put(s, b"null")?,
+            }
+            json_option(s, b",\"budget\":", budget.map(u64::from))?;
+            put(s, b"}")
+        }
     }
 }
 
@@ -272,8 +378,8 @@ pub fn params_len(p: &Params<'_>, encoding: Encoding) -> Result<usize, WrpcError
 ///
 /// # Errors
 ///
-/// `Address { index, error }` for an address that does not decode;
-/// `BufferTooSmall` under [`params_len`].
+/// `Address { index, error }` for an address that does not decode; `TooLong`
+/// for more than a node takes at once; `BufferTooSmall` under [`params_len`].
 pub fn params(p: &Params<'_>, encoding: Encoding, out: &mut [u8]) -> Result<usize, WrpcError> {
     let mut s = Sink::writing(out);
     write_params(p, encoding, &mut s)?;
@@ -327,8 +433,8 @@ pub fn request_len(id: u64, p: &Params<'_>, encoding: Encoding) -> Result<usize,
 ///
 /// # Errors
 ///
-/// `Address { index, error }` for an address that does not decode;
-/// `BufferTooSmall` under [`request_len`].
+/// `Address { index, error }` for an address that does not decode; `TooLong`
+/// for more than a node takes at once; `BufferTooSmall` under [`request_len`].
 pub fn request(
     id: u64,
     p: &Params<'_>,

@@ -280,7 +280,7 @@ fn a_groups_keys_are_scanned() {
 }
 
 /// A group's key scanned on KEY k/N, through COSIGNER KEY.
-fn scan_cosigner<const N: usize>(f: &mut Flow<'_, N>, code: &[u8]) -> Screen {
+pub(crate) fn scan_cosigner<const N: usize>(f: &mut Flow<'_, N>, code: &[u8]) -> Screen {
     f.step(
         item(&kassigner_fw::ui::multisig::add_key(1, 1), 0),
         &mut Live,
@@ -292,7 +292,7 @@ fn scan_cosigner<const N: usize>(f: &mut Flow<'_, N>, code: &[u8]) -> Screen {
 }
 
 /// CREATE MULTISIG at `m` of `n`, from Home, and NEXT: KEY 1/N.
-fn create_group<const N: usize>(f: &mut Flow<'_, N>, m: u8, n: u8) {
+pub(crate) fn create_group<const N: usize>(f: &mut Flow<'_, N>, m: u8, n: u8) {
     use kassigner_fw::ui::multisig::{zone, Row, Target};
     let tap = |f: &mut Flow<'_, N>, t| {
         f.step(tap_in(zone(SCALE, t).unwrap()), &mut Live);
@@ -429,7 +429,7 @@ fn a_group_is_held_with_the_seed_in_uses_place() {
         settled(&mut f, tapped).screen,
         Screen::Descriptor { own: Some(2) }
     );
-    assert_eq!(f.step(back_button(), &mut Live).screen, out);
+    assert_eq!(f.touch(back_button()).screen, out);
 
     f.step(home_button(), &mut Live);
     create_group(&mut f, 1, 1);
@@ -1005,6 +1005,7 @@ fn the_group_address_is_shown_and_saved() {
     f.step(key(page, keyboard::Key::Ok), &mut Live);
     job(&mut f, &mut sd, Job::Exists);
     assert_eq!(f.state(), State::KpubEncrypt);
+    read(&mut f);
     f.touch(answer(dialog::Target::Accept));
     job(&mut f, &mut sd, Job::Write);
     assert_eq!(f.saved_text(), "!! Address Saved !!");
@@ -1090,9 +1091,9 @@ fn the_descriptor_shows_the_held_group() {
         Screen::Descriptor { own: Some(2) },
         "its Back, the seed in use's key still marked"
     );
-    assert_eq!(f.step(back_button(), &mut Live).screen, listed);
+    assert_eq!(f.touch(back_button()).screen, listed);
     open(&mut f);
-    f.step(home_button(), &mut Live);
+    f.touch(home_button());
     assert_eq!(f.state(), State::Home);
 
     // A group none of whose keys is the seed in use's: nothing marked.
@@ -1256,6 +1257,7 @@ fn the_descriptor_is_saved_plain_or_sealed() {
     // Plain, from ENCRYPT FILE?.
     let plain = |f: &mut Flow<'_, 6>, sd: &mut Sd| {
         assert_eq!(f.state(), State::KpubEncrypt);
+        read(f);
         assert_eq!(
             f.touch(answer_at(dialog::Target::Accept)).command,
             Some(Command::Card(Job::Write))
@@ -1269,7 +1271,7 @@ fn the_descriptor_is_saved_plain_or_sealed() {
         first_tick(f);
         f.step(Event::Tick { now_us: *t }, &mut Live);
         assert_eq!(f.state(), State::Descriptor, "DESCRIPTOR again");
-        f.step(back_button(), &mut Live);
+        f.touch(back_button());
         assert_eq!(
             f.state(),
             State::Menu {
@@ -1336,11 +1338,13 @@ fn the_descriptor_is_saved_plain_or_sealed() {
     press(&mut f, keyboard::Key::Ok);
     run_job(&mut f, &mut sd, Job::Exists);
     assert_eq!(f.state(), State::KpubEncrypt);
+    super::read(&mut f);
     f.touch(answer_at(dialog::Target::Cancel));
     for _ in 0..2 {
         type_on(&mut f, password);
         press(&mut f, keyboard::Key::Ok);
     }
+    use_typed(&mut f);
     while matches!(f.state(), State::BackupSealing { .. }) {
         f.step(Event::Tick { now_us: t }, &mut Live);
     }
@@ -1507,7 +1511,7 @@ fn a_descriptor_is_loaded_from_the_card() {
     assert_eq!(opened(&mut f, &mut sd, b""), asked);
     assert_eq!(take(&mut f), Screen::Descriptor { own: Some(2) });
     assert_eq!(f.group(), Some(&group_of(&three)));
-    f.step(back_button(), &mut Live);
+    f.touch(back_button());
     assert_eq!(
         open_group_address(&mut f),
         Screen::GroupDeriving { done: 0, total: 9 }
@@ -1539,7 +1543,7 @@ fn a_descriptor_is_loaded_from_the_card() {
         }
     );
     take(&mut f);
-    f.step(back_button(), &mut Live);
+    f.touch(back_button());
     assert_eq!(
         open_group_address(&mut f),
         Screen::GroupAddress {
@@ -1586,7 +1590,7 @@ fn a_descriptor_is_loaded_from_the_card() {
     let Event::Tap { x, y } = answer(dialog::Target::Accept) else {
         unreachable!()
     };
-    f.step(answer(dialog::Target::Accept), &mut Live);
+    f.touch(answer(dialog::Target::Accept));
     let now_us = f.now_us() + 1_000_000;
     f.step(Event::Tick { now_us }, &mut Live);
     f.step(Event::Press { x, y }, &mut Live);
@@ -1807,7 +1811,7 @@ fn a_multisig_address_is_read_from_the_card() {
     let Event::Tap { x, y } = answer(dialog::Target::Accept) else {
         unreachable!()
     };
-    f.step(answer(dialog::Target::Accept), &mut Live);
+    f.touch(answer(dialog::Target::Accept));
     let now_us = f.now_us() + 1_000_000;
     f.step(Event::Tick { now_us }, &mut Live);
     f.step(Event::Press { x, y }, &mut Live);
@@ -1911,7 +1915,7 @@ fn a_descriptor_is_loaded_from_the_scanner() {
         Screen::Descriptor { own: Some(2) }
     );
     assert_eq!(f.group(), Some(&group_of(&three)));
-    f.step(home_button(), &mut Live);
+    f.touch(home_button());
 
     // A unit's frames, and v1.0.7's, which come as text.
     assert_eq!(
@@ -2503,4 +2507,99 @@ fn a_coin_past_the_groups_branches_is_not_the_groups() {
             );
         }
     }
+}
+
+/// `m` of the kpubs in `keys`, as a descriptor's text.
+fn descriptor_of(m: usize, keys: &[&str]) -> String {
+    format!("multi_hd45({m},{})", keys.join(","))
+}
+
+/// A descriptor scanned on Home and loaded, to MULTISIG.
+fn load_descriptor(f: &mut Flow<'_, 6>, text: &str) {
+    f.step(scan(), &mut Live);
+    f.step(Event::Code(text.as_bytes()), &mut Live);
+    assert_eq!(f.state(), State::LoadGroup);
+    f.touch(answer(dialog::Target::Accept));
+    assert_eq!(f.state(), State::Descriptor);
+    f.touch(back_button());
+}
+
+/// **A loaded group's address is its own, not the last group's.** Multisig
+/// Address keeps a group's keys worked down to every branch; loading another
+/// of as many keys lets them go. Each address is compared with the one made
+/// from its descriptor alone.
+#[test]
+fn a_loaded_groups_address_is_its_own() {
+    use kassigner_fw::flow::HeldGroup;
+    use kassigner_kaspa::address::{Prefix, MAX_ADDRESS_LEN};
+    let mut m = Memory::new();
+    let mut f: Flow<'_, 6> = booted(&mut m, &[]);
+    let mut seen = Vec::new();
+    for keys in [
+        [ABANDON12_KPUB45, ABANDON24_KPUB45],
+        [ABANDON12_KPUB45, ZOO12_KPUB45],
+    ] {
+        let text = descriptor_of(2, &keys);
+        load_descriptor(&mut f, &text);
+        open_group_address(&mut f);
+        group_derived(&mut f);
+        let mut want = [0u8; MAX_ADDRESS_LEN];
+        let n = HeldGroup::from_descriptor(&text)
+            .unwrap()
+            .address(Prefix::Mainnet, 0, 0, 0, &mut want)
+            .unwrap();
+        assert_eq!(f.address_text().as_bytes(), &want[..n]);
+        seen.push(f.address_text().to_string());
+        f.step(home_button(), &mut Live);
+    }
+    assert_ne!(seen[0], seen[1], "two groups, two addresses");
+}
+
+/// **A seed made here with no backup gives no cosigner key**: picked on
+/// SELECT SEED it is refused, and the group being made has nothing of it.
+#[test]
+fn a_seed_with_no_backup_joins_no_group() {
+    let mut m = Memory::new();
+    let mut f: Flow<'_, 6> = booted(&mut m, &[]);
+    crate::backup_check::child_unchecked(&mut f);
+    f.step(home_button(), &mut Live);
+    create_group(&mut f, 1, 1);
+    f.step(
+        item(&kassigner_fw::ui::multisig::add_key(1, 1), 1),
+        &mut Live,
+    );
+    let n = f.seed_count();
+    let row = (0..n).find(|&r| f.seed(r).unwrap().active).unwrap();
+    let out = f.step(
+        tap_in(seeds::pick_zone(SCALE, n, 0, seeds::Pick::Row(row)).unwrap()),
+        &mut Live,
+    );
+    settled(&mut f, out);
+    assert_eq!(f.state(), State::Refused(Refusal::NotBackedUp));
+    assert!(f.group().is_none(), "no group made of it");
+    assert!(f.forming().unwrap().keys().is_empty(), "nor its key kept");
+}
+
+/// **DESCRIPTOR's answers count only where the finger went down**: a slide
+/// between Save to SD and Show QR, or onto Back, does nothing.
+#[test]
+fn a_slide_on_descriptor_answers_nothing() {
+    let mut m = Memory::new();
+    let mut f: Flow<'_, 6> = booted(&mut m, &[]);
+    f.step(scan(), &mut Live);
+    let text = descriptor_of(2, &[ABANDON12_KPUB45, ZOO12_KPUB45]);
+    f.step(Event::Code(text.as_bytes()), &mut Live);
+    f.touch(answer(dialog::Target::Accept));
+    let (save, show, back) = (
+        point(answer(dialog::Target::Cancel)),
+        point(answer(dialog::Target::Accept)),
+        point(back_button()),
+    );
+    for (from, to) in [(save, show), (show, save), (save, back), ((160, 120), save)] {
+        let out = slide(&mut f, from, to);
+        assert_eq!(f.state(), State::Descriptor, "{from:?} to {to:?}");
+        assert_eq!(out.command, None);
+    }
+    f.touch(answer(dialog::Target::Accept));
+    assert_eq!(f.state(), State::DescriptorFormat, "Show QR, down and up");
 }

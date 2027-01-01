@@ -50,26 +50,37 @@ tests, except those in `src/geometry.rs`.
 - **`src/galois.rs`** (new): GF(2^8) and GF(2^4) arithmetic with upstream's
   moduli (`0x11D` and `0x13`), replacing the `g2p` crate.
 - **`src/decode.rs`**: works in the lent buffers and leaves them wiped, as
-  one code it reads is a SeedQR.
+  one code it reads is a SeedQR. A repair past what the standard allows is
+  refused: the wrong codewords of a block (ISO/IEC 18004:2015, Table 9), and
+  3 bits of the format. The last data codeword of a block longer than the
+  others is taken from its right place. A stored number too large for the
+  digits or letters it stands for is refused. Tests of its own.
 - **`src/prepare.rs`**: a fixed-size LRU of upstream's 251 entries for the
   `lru` crate; `BorrowedImageBuffer`, an image over the caller's pixels; a
   `denom` for the threshold window, rounded to a power of two so the
   binarizer shifts instead of dividing (its thresholds differ slightly from
   upstream's), with a contiguous-row path bit for bit the generic one and
   its row accumulator in the caller's `Scratch`; the first plausible
-  capstone group taken unvalidated; a new region's flood fill capped at
-  5,000 pixels.
+  capstone group taken unvalidated, and at most 8 groups a picture; a new
+  region's flood fill stopped at 5,000 pixels, more in a picture of more than
+  240 by 240; any fill takes no more places to go on from past 2,048 pending.
+  Tests of its own.
 - **`src/detect.rs`**: at most `MAX_CAPSTONES` (256) finder patterns a frame;
   finder runs checked without rounding.
 - **`src/geometry.rs`**: `f32` for upstream's `f64`; a point is rounded
   without upstream's range asserts.
 - **`src/identify/grid.rs`**: `f32`; a grid outside 21 to 69 modules a side
   (versions 1 to 13) is refused; two upstream panics, an `expect` turning a
-  capstone and an assert on the timing pattern, are refusals; the
-  alignment-pattern search has its arithmetic, its band and its reach
-  bounded. Tests of its own.
+  capstone and an assert on the timing pattern, are refusals; the timing
+  pattern's edges are between white and not white, not between two colours;
+  the alignment-pattern search has its arithmetic and its reach bounded, goes
+  on past a region already claimed, where upstream's stands still, and the
+  sizes it accepts are measured from the finder patterns, unrounded, and
+  are wider than upstream's; the fit of the grid is refined in 2 rounds, not
+  5. Tests of its own.
 - **`src/identify/match_capstones.rs`**: `f32`; each finder pattern's list
-  of neighbours bounded to 32, the closest kept. Tests of its own.
+  of neighbours bounded to 32, the closest kept; their pairs ranked by a sort
+  that does not call itself, equal scores in a fixed order. Tests of its own.
 - **`rust-toolchain.toml`** (new): pins this crate's clippy to 1.85.0, and
   says why.
 

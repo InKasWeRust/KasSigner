@@ -63,6 +63,14 @@ fn face(key: Key) -> (i32, i32, i32, i32) {
     (55 + (i % 3) * 75, 76 + (i / 3) * 34, 65, 30)
 }
 
+/// The number's field, in design pixels.
+const FIELD: (i32, i32, i32, i32) = (80, 42, 160, 28);
+
+/// Where the number typed is drawn: all a key changes.
+pub const fn field_area(scale: Scale) -> Zone {
+    scale.zone(FIELD.0, FIELD.1, FIELD.2, FIELD.3)
+}
+
 /// Where a target counts: a key as drawn and half the gaps around it.
 pub fn zone(scale: Scale, target: Target) -> Option<Zone> {
     match target {
@@ -100,8 +108,7 @@ pub fn draw(band: &mut Band<'_>, scale: Scale, kit: &Kit, title: &str, typed: &s
     header(band, scale, kit, title);
     buttons(band, scale);
     let mid = scale.x(160);
-    let field = scale.zone(80, 42, 160, 28);
-    card(band, field, scale.len(4), CARD, TEAL, 1);
+    card(band, field_area(scale), scale.len(4), CARD, TEAL, 1);
     let shown = if typed.is_empty() { "_" } else { typed };
     band.text_centered(kit.title, mid, scale.y(62), TEXT, shown);
     for key in KEYS {

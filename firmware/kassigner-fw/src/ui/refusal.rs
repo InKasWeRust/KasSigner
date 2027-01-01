@@ -102,6 +102,8 @@ pub const INPUT_UNSIGNED: &str = "An input has no signature";
 pub const NOT_THE_GROUPS: &str = "An input is not this group's";
 /// A reply larger than the unit shows.
 pub const TOO_LARGE: &str = "Too much data";
+/// A transmission in more frames than the unit's scan holds.
+pub const TOO_MANY_FRAMES: Words = (TOO_LARGE, "");
 /// A bundle with more than one transaction.
 pub const NOT_ONE_TRANSACTION: &str = "One transaction at a time";
 pub const SIGHASH_NOT_ALL: &str = "Only SIGHASH_ALL is signed";
@@ -124,7 +126,7 @@ pub const NO_REDEEM_SCRIPT: &str = "No redeem script";
 /// A reply that did not check out when read back.
 pub const NOT_VERIFIED: Words = ("Signing failed", "The reply did not check out");
 /// A request whose bytes changed since its review started, found at
-/// CONFIRM SEND? or at signing.
+/// CONFIRM SEND? or around signing, or a message's since it was shown.
 pub const REQUEST_CHANGED: Words = ("Signing failed", "Request changed after review");
 /// A SeedQR, or seed words, that are not a seed phrase.
 pub const NOT_A_SEED: Words = ("Invalid seed phrase", "");
@@ -174,11 +176,13 @@ pub const DECLINED: Words = ("TX Cancelled", "");
 pub const NO_CAMERA: Words = ("Camera failed", "No picture from the camera");
 /// A file that could not be sealed or made.
 pub const NOT_SAVED: Words = ("File not saved", "");
+/// A descriptor to hide a backup under with two spaces together.
+pub const TWO_SPACES: Words = ("Two spaces together", "Use one between words");
 /// Steganography's refusals.
 pub const NOT_A_JPEG: Words = ("Not a JPEG", "The file is not a photo");
 pub const PROGRESSIVE_JPEG: Words = ("Progressive JPEG", "Save it as a baseline JPEG");
 pub const PHOTO_TOO_SMALL: Words = ("Photo too small", "Not enough detail to hide in");
-pub const PHOTO_TOO_LARGE: Words = ("Photo too large", "Over what the unit holds");
+pub const PHOTO_TOO_LARGE: Words = ("Photo too large", "Use a smaller one");
 pub const PHOTO_DAMAGED: Words = ("Photo damaged", "The file does not decode");
 pub const EXIF_FAILED: Words = ("EXIF failed", "No metadata block could be built");
 pub const VERIFY_FAILED: Words = ("Verify failed", "Nothing was written");
@@ -193,8 +197,10 @@ pub const WRONG_WORD: Words = ("Wrong word", "Check your copy of the words");
 pub const NOT_THIS_SEED: Words = ("Not this seed", "Scan the copy you made");
 /// Stego Import found a payload that did not open under the descriptor.
 pub const WRONG_DESCRIPTOR: Words = ("Wrong descriptor", "Or the photo is damaged");
-/// Stego Import found a payload in a layout this unit does not open.
-pub const UNKNOWN_FORMAT: Words = ("Unknown format", "");
+/// Stego Import, or the check before an overwrite, found what looks like a
+/// payload in no layout this unit opens: a backup of v1.0.4 or earlier, a
+/// damaged one, or, rarely, a photo's own comment that begins with a `0`.
+pub const UNKNOWN_FORMAT: Words = ("Unknown format", "May be from 1.0.4 or earlier");
 pub const NOT_DERIVED: Words = ("Key derivation failed", "");
 /// A message too long to sign, save or show.
 pub const TOO_LONG: Words = ("Message too long", "");

@@ -565,21 +565,23 @@ fn the_stego_targets_are_apart_and_its_texts_fit() {
             &"a".repeat(64),
             &"ab ".repeat(21),
         ] {
-            let d = preview(text);
-            let joined: String = lines(text).concat();
+            let d = preview(kit, scale, text);
             assert_eq!(
-                joined.replace(' ', ""),
-                text.replace(' ', ""),
-                "{text:?} wraps without loss"
+                lines(kit, scale, text).concat(),
+                text,
+                "wraps without loss at {size:?}"
             );
             for (line, _) in d.lines {
                 assert!(
-                    kit.body.width(line) <= scale.len(300),
+                    kit.body.width(line.trim_end()) <= scale.len(300),
                     "{line:?} at {size:?}"
                 );
             }
         }
-        assert_eq!(preview("Rocky").lines[3].0, "This caption is the password");
+        assert_eq!(
+            preview(kit, scale, "Rocky").lines[3].0,
+            "This caption is the password"
+        );
         // ADD HINT?, HIDE BACKUP? and the hint menu's rows fit.
         for (line, _) in kassigner_fw::ui::stego::add_hint().lines {
             assert!(
@@ -600,7 +602,7 @@ fn the_stego_targets_are_apart_and_its_texts_fit() {
         assert!(kit.body.width(cut) <= scale.len(300), "{cut} at {size:?}");
         let long = "a".repeat(64);
         for hint in [true, false] {
-            let d = kassigner_fw::ui::stego::confirm(photo, Carrier::Both, &long, hint);
+            let d = kassigner_fw::ui::stego::confirm(kit, scale, photo, Carrier::Both, &long, hint);
             for (line, _) in d.lines {
                 assert!(
                     kit.body.width(line) <= scale.len(300),
@@ -692,21 +694,18 @@ fn the_stego_targets_are_apart_and_its_texts_fit() {
             .copied()
             .chain(["x".repeat(64).as_str(), "ab ".repeat(21).as_str()])
         {
-            let d = kassigner_fw::ui::stego::hint_shown(hint);
+            let d = kassigner_fw::ui::stego::hint_shown(kit, scale, hint);
             let shown: String = d.lines.iter().map(|(l, _)| *l).collect();
-            assert!(
-                shown.replace(' ', "").contains(&hint.replace(' ', "")),
-                "{hint:?} shown whole"
-            );
+            assert!(shown.starts_with(hint), "{hint:?} shown whole");
             for (line, _) in d.lines {
                 assert!(
-                    kit.body.width(line) <= scale.len(300),
+                    kit.body.width(line.trim_end()) <= scale.len(300),
                     "{line:?} at {size:?}"
                 );
             }
         }
         assert_eq!(
-            kassigner_fw::ui::stego::hint_shown("Name of my loved one?").lines[3].0,
+            kassigner_fw::ui::stego::hint_shown(kit, scale, "Name of my loved one?").lines[3].0,
             "Its answer is your 25th word"
         );
         // OVERWRITE?: the longest 8.3 name and its lines inside the dialog.
@@ -715,6 +714,181 @@ fn the_stego_targets_are_apart_and_its_texts_fit() {
                 kit.body.width(line) <= scale.len(300),
                 "{line:?} at {size:?}"
             );
+        }
+    }
+}
+
+/// **A descriptor's preview and a hint leave nothing out**, on both panels:
+/// four lines hold all of a text of the most characters, whatever they are,
+/// inside the dialog, whole words kept together while they fit in four
+/// lines and cut where they do not.
+#[test]
+fn a_descriptor_and_a_hint_are_shown_whole() {
+    use kassigner_fw::ui::stego::{hint_shown, lines, preview};
+    let (x, m) = ("x".repeat(24), "M".repeat(24));
+    let mut texts: Vec<String> = (0x20u8..=0x7E)
+        .map(|c| char::from(c).to_string().repeat(64))
+        .collect();
+    texts.extend([
+        format!("a {x} b {x} cccccccccc"),
+        format!("a {m} b {m} MMMMMMMMMM"),
+        // A hint may hold runs of spaces, and end in one.
+        format!("Which{}lake?", " ".repeat(54)),
+        "Where  we met, the second  time around, by the old mill?  ".into(),
+    ]);
+    for size in SIZES {
+        let (scale, kit) = (Scale::for_panel(size), kit(size));
+        for text in &texts {
+            assert!(text.len() <= 64);
+            let broken = lines(kit, scale, text);
+            assert_eq!(&broken.concat(), text, "at {size:?}");
+            let four = !broken[3].is_empty();
+            for d in [preview(kit, scale, text), hint_shown(kit, scale, text)] {
+                let shown: String = d
+                    .lines
+                    .iter()
+                    .take(if four { 4 } else { 3 })
+                    .map(|(line, _)| *line)
+                    .collect();
+                assert_eq!(&shown, text, "at {size:?}");
+                for (line, _) in d.lines {
+                    // One space at a line's end may stand past its room.
+                    let line = line.strip_suffix(' ').unwrap_or(line);
+                    assert!(
+                        kit.body.width(line) <= scale.len(300),
+                        "{line:?} at {size:?}"
+                    );
+                }
+            }
+        }
+        // Whole words while they fit.
+        assert_eq!(
+            lines(
+                kit,
+                scale,
+                "Rocky at the beach with Ana, the summer of 2024"
+            ),
+            [
+                "Rocky at the beach with Ana, the summer of ",
+                "2024",
+                "",
+                ""
+            ],
+            "at {size:?}"
+        );
+    }
+}
+
+/// **What was typed twice is shown whole, with its count under it**, on both
+/// panels: 64 of any character, the widest too, in four lines with nothing cut.
+/// With a line free the count follows, dimmed, a space at the end counted; one
+/// line of text stands on the second. The titles fit between the corners.
+#[test]
+fn what_was_typed_twice_is_shown_whole() {
+    use dialog::{use_typed, COUNT};
+    use kassigner_fw::ui::color::{TEXT, TEXT_DIM};
+    let word = "x".repeat(20);
+    let mut texts: Vec<String> = (0x20u8..=0x7E)
+        .flat_map(|c| [1, 2, 63, 64].map(|n| char::from(c).to_string().repeat(n)))
+        .collect();
+    texts.extend([
+        "kaspa".into(),
+        "kaspa ".into(),
+        "  kas  pa  ".into(),
+        format!("{word} {word} {word} "),
+        format!("Which{}lake?", " ".repeat(54)),
+    ]);
+    for size in SIZES {
+        let (scale, kit) = (Scale::for_panel(size), kit(size));
+        for (password, title) in [
+            (false, "USE THIS PASSPHRASE?"),
+            (true, "USE THIS PASSWORD?"),
+        ] {
+            let mut by_lines = [0; 5];
+            for text in &texts {
+                let mut count = [0u8; COUNT];
+                let d = use_typed(kit, scale, password, text, &mut count);
+                assert_eq!((d.title, d.cancel, d.accept), (title, "EDIT", "OK"));
+                let shown = d.lines.iter().filter(|(_, ink)| *ink == TEXT);
+                let shown: Vec<&str> = shown.map(|(l, _)| *l).filter(|l| !l.is_empty()).collect();
+                assert_eq!(&shown.concat(), text, "at {size:?}");
+                for line in &shown {
+                    // One space at a line's end may stand past its room.
+                    let line = line.strip_suffix(' ').unwrap_or(line);
+                    assert!(kit.body.width(line) <= scale.len(300), "{line:?}");
+                }
+                by_lines[shown.len()] += 1;
+
+                let words = match text.len() {
+                    1 => "1 character".to_string(),
+                    n => format!("{n} characters"),
+                };
+                let said = (words.as_str(), TEXT_DIM);
+                match shown.len() {
+                    1 => {
+                        assert_eq!(d.lines[0].0, "");
+                        assert_eq!(d.lines[1].0, text);
+                        assert_eq!((d.lines[2], d.lines[3].0), (said, ""));
+                    }
+                    2 => assert_eq!((d.lines[2], d.lines[3].0), (said, "")),
+                    3 => assert_eq!(d.lines[3], said),
+                    _ => assert_eq!(d.lines[3], (shown[3], TEXT), "no room for it"),
+                }
+            }
+            assert!(by_lines[1..].iter().all(|&n| n > 0), "{by_lines:?}");
+            let back = kassigner_fw::ui::chrome::corner(scale, Nav::Back);
+            let home = kassigner_fw::ui::chrome::corner(scale, Nav::Home);
+            let room = i32::from(home.x) - i32::from(back.x + back.width);
+            let w = kit.header.width(title);
+            assert!(w <= room, "{title} is {w} wide in {room} at {size:?}");
+        }
+        let mut count = [0u8; COUNT];
+        let d = use_typed(kit, scale, false, "kaspa ", &mut count);
+        assert_eq!(d.lines[2].0, "6 characters", "the space too");
+    }
+}
+
+/// A saved backup's question and why it was not checked fit both panels:
+/// every line, each title between the corners and each answer in its button.
+/// The reasons are the check's own and the ones a card gives.
+#[test]
+fn a_saved_backup_s_check_fits() {
+    use kassigner_fat32::block::Error as Block;
+    use kassigner_fw::card::{Error, Outcome};
+    use kassigner_fw::ui::sd_card::why;
+    let reasons = [
+        Outcome::Failed(Error::Backup("Wrong password or damaged file")),
+        Outcome::Absent,
+        Outcome::Failed(Error::Device(Block::Io)),
+        Outcome::Failed(Error::Device(Block::OutOfRange {
+            block: 0,
+            blocks: 0,
+        })),
+        Outcome::Failed(Error::Filesystem("File too large")),
+        Outcome::Failed(Error::Data),
+    ];
+    let failed = reasons.map(|r| dialog::reopen_failed(why(r)));
+    assert_eq!(failed[0].lines[0].0, "Wrong password or damaged file");
+    let asked = [dialog::reopen(false), dialog::reopen(true)];
+    for d in &asked {
+        assert_eq!(d.lines[0].0, "Check this backup?");
+        assert_eq!((d.cancel, d.accept), ("Yes", "Later"));
+    }
+    for size in SIZES {
+        let (scale, kit) = (Scale::for_panel(size), kit(size));
+        let button = dialog::zone(scale, dialog::Target::Cancel).unwrap();
+        for d in asked.iter().chain(&failed) {
+            for (line, _) in d.lines {
+                assert!(
+                    kit.body.width(line) <= scale.len(300),
+                    "{line:?} at {size:?}"
+                );
+            }
+            assert!(kit.header.width(d.title) <= scale.len(200), "{}", d.title);
+            for answer in [d.cancel, d.accept] {
+                let room = i32::from(button.width) - scale.len(12);
+                assert!(kit.title.width(answer) <= room, "{answer:?} at {size:?}");
+            }
         }
     }
 }

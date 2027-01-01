@@ -14,8 +14,8 @@
 // You should have received a copy of the GNU General Public License
 // along with this program. If not, see <https://www.gnu.org/licenses/>.
 
-//! Settings' Display, Audio and camera tuning screens, and the page of
-//! Settings each goes back to.
+//! Settings' Display, Audio, Touch filter and camera tuning screens, and the
+//! page of Settings each goes back to.
 
 use super::*;
 
@@ -59,6 +59,26 @@ impl<'b, const N: usize> Flow<'b, N> {
                 Some(Command::Backlight(next))
             }
         }
+    }
+
+    /// Touch filter: the button turns it the other way. The unit's loop asks
+    /// [`Flow::touch_filter`] at every pass, before it reads its panel, so
+    /// there is no command.
+    pub(super) fn on_touch_filter(&mut self, event: Event<'_>) -> Option<Command> {
+        let Event::Tap { x, y } = event else {
+            return None;
+        };
+        match touch_filter::target(self.scale, x, y)? {
+            touch_filter::Target::Nav(Nav::Home) => self.state = State::Home,
+            touch_filter::Target::Nav(_) => self.state = self.settings_at(Setting::TouchFilter),
+            touch_filter::Target::Switch => self.touch_filter = !self.touch_filter,
+        }
+        None
+    }
+
+    /// Whether the touch filter is on, for a unit whose panel has one.
+    pub const fn touch_filter(&self) -> bool {
+        self.touch_filter
     }
 
     /// The tuning screen. A lift answers every button; a finger down on or

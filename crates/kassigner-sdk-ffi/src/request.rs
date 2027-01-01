@@ -80,7 +80,10 @@ pub struct RequestBuilder {
 
 #[uniffi::export]
 impl RequestBuilder {
-    /// An empty request.
+    /// An empty request, with no change address: until
+    /// [`RequestBuilder::change_to_account`] or
+    /// [`RequestBuilder::change_to_group`] names one, everything the coins
+    /// hold over the payments goes to the fee.
     #[uniffi::constructor]
     pub fn new() -> RequestBuilder {
         RequestBuilder::default()
@@ -269,7 +272,8 @@ impl RequestBuilder {
     }
 
     /// Send everything the coins hold, less the fee, to `address`, instead
-    /// of `pay` and a change.
+    /// of `pay` and a change: with a payment too, every build refuses,
+    /// `PaymentAndSweep`; a change address is not used.
     ///
     /// # Errors
     ///
@@ -320,15 +324,19 @@ impl RequestBuilder {
     }
 
     /// Build the request, a KSPT, at `fee_rate` sompi a gram (never under
-    /// the minimum relay fee), over `rates` and within `profile`.
+    /// the minimum relay fee), over `rates` and within `profile`. With no
+    /// change address, everything over the payments goes to the fee:
+    /// [`Request`] says how much.
     ///
     /// # Errors
     ///
+    /// `PaymentAndSweep` for a builder with both, then
     /// `ImmatureCoinbase { coin }` ([`RequestBuilder::at_daa_score`]),
     /// then the SDK's `RequestError`: `Empty`, `TooMany`,
     /// `CovenantBound { coin }`, `BadBinding { output }`,
     /// `Insufficient { have, need }`,
-    /// `Dust { output }`, `TooLong { len, limit }`...
+    /// `NotStandard { output }`, `Dust { output }`,
+    /// `TooLong { len, limit }`...
     pub fn build(&self, fee_rate: u64, rates: &Rates, profile: &Profile) -> Result<Request, Fault> {
         Ok(lock(&self.inner)
             .build(fee_rate, rates.inner(), profile.inner())?
@@ -337,6 +345,12 @@ impl RequestBuilder {
 
     /// As [`RequestBuilder::build`], as a rusty-kaspa bundle (PSKB) with
     /// every coin's entry, shown to the unit as format `pskb`.
+    ///
+    /// For few coins: with one payment and a change, at most 6 of a `44'`
+    /// account or 4 of a 2-of-3 group (3 if one cosigner's signed bundle is
+    /// passed to the next), fewer with more outputs or a larger group. The
+    /// unit refuses more after the scan, and no build checks it:
+    /// use [`RequestBuilder::build`] for more.
     ///
     /// # Errors
     ///
@@ -403,7 +417,8 @@ impl From<host::Request> for Request {
 /// One output, as [`summary`] reads it.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct OutputSummary {
-    /// The mainnet address it pays; none for a script with no address.
+    /// The mainnet address it pays; none for a script with no address, or
+    /// one under a script version other than 0.
     pub address: Option<String>,
     /// The locking script.
     pub script: Vec<u8>,
@@ -429,7 +444,8 @@ pub struct Summary {
     pub outputs: Vec<OutputSummary>,
     /// Sompi the outputs pay.
     pub total_out: u64,
-    /// The fee: in less out.
+    /// The fee: in less out, or 0 for outputs worth more than the inputs, a
+    /// transaction that can never be valid.
     pub fee: u64,
     /// Signatures carried: none on a request.
     pub signatures: u32,
@@ -465,7 +481,8 @@ impl From<host::Summary> for Summary {
     }
 }
 
-/// Read `kspt`, a request or a reply, without verifying it.
+/// Read `kspt`, a request or a reply, without verifying it. A covenant that
+/// ends and a payload are left out.
 ///
 /// # Errors
 ///

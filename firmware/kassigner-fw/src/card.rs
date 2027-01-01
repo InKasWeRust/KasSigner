@@ -24,7 +24,7 @@
 //! a session that would not start is [`Outcome::Absent`].
 
 use kassigner_fat32::block::{self, BlockDevice};
-use kassigner_fat32::fat32::{self, Fat32Error};
+use kassigner_fat32::fat32::{self, Erased, Fat32Error};
 
 /// What kind of card answered, as the boards' drivers return it.
 pub use kassigner_hal::card::Kind;
@@ -55,7 +55,8 @@ pub enum Job {
     /// Whether [`Request::name`] is already in the root.
     Exists,
     /// Write [`Request::file`]'s first [`Request::len`] bytes as
-    /// [`Request::name`] ([`write()`]).
+    /// [`Request::name`] ([`write()`]), over a file of that name only if
+    /// [`Request::replace`] says so.
     Write,
     /// Text files of [`Request::name`]'s extension ([`list_text`]).
     ListText,
@@ -91,6 +92,8 @@ pub struct Request<'r> {
     /// [`Job::Read`] reads to.
     pub file: &'r mut [u8],
     pub len: usize,
+    /// Whether the person agreed to write over a file of that name.
+    pub replace: bool,
     /// Where a list's names go.
     pub names: &'r mut [[u8; 11]],
     /// Each listed photo's name as a computer shows it, [`LONG_SLOT`] bytes
@@ -196,8 +199,12 @@ pub enum Outcome {
     Listed { count: u8, extra: u16 },
     /// The file was read: its length.
     Read(usize),
-    /// The file was deleted.
+    /// The file was deleted, every byte of it written over with zeros and
+    /// the zeros read back.
     Deleted,
+    /// The file was deleted, but some or all of its old bytes may still be
+    /// on the card ([`fat32::Erased::NotAll`]).
+    NotErased,
     /// The job failed, and why.
     Failed(Error),
 }
@@ -216,6 +223,7 @@ impl Outcome {
                 | Outcome::Listed { .. }
                 | Outcome::Read(_)
                 | Outcome::Deleted
+                | Outcome::NotErased
         )
     }
 }
@@ -284,19 +292,80 @@ pub const TEST_DATA: &[u8] = b"KasSigner SD test 1234567890ABCDEF";
 /// A card that says it is alive: `alive` is called before every transfer.
 ///
 /// For the binary's watchdog: a job can outrun its timeout (formatting a
-/// 32 GB card on the M5 takes 35.6 s, a 64 GB one twice that). A job still
+/// 32 GB card on the M5 takes 70 s, a 64 GB one twice that). A job still
 /// moving blocks is not hung; one that stops calling `alive` lets the
-/// watchdog reset the unit, as for a hung loop. A transfer of several
-/// blocks is one call.
+/// watchdog reset the unit, as for a hung loop.
+///
+/// A transfer of several blocks goes to the card [`TRANSFER_BLOCKS`] at a
+/// time, `alive` before each: the boards' drivers wait up to a second for
+/// every block written and half a second for every one read, so a whole
+/// cluster of a very slow card could outlast the watchdog in one call.
 pub struct Alive<'a, D> {
     dev: &'a mut D,
     alive: &'a mut dyn FnMut(),
+    /// How many times a read is tried, in all.
+    tries: u32,
 }
+
+/// The most blocks [`Alive`] moves in one transfer.
+const TRANSFER_BLOCKS: usize = 32;
+
+/// How many times [`Alive::reading_again`] has a read tried, in all.
+const READ_TRIES: u32 = 3;
 
 impl<'a, D: BlockDevice> Alive<'a, D> {
     /// `dev`, calling `alive` on every transfer.
     pub fn new(dev: &'a mut D, alive: &'a mut dyn FnMut()) -> Self {
-        Self { dev, alive }
+        Self {
+            dev,
+            alive,
+            tries: 1,
+        }
+    }
+
+    /// The same, with a read that the card failed ([`block::Error::Io`])
+    /// tried again, [`READ_TRIES`] times in all, `alive` before each: a card
+    /// was seen to accept a read, send nothing, and send it when asked again.
+    /// A card that is gone or a request that is wrong is not tried again, and
+    /// a write never is.
+    ///
+    /// Only for a board whose driver has ended the transfer when it reports
+    /// a failed read. Where the card or the controller may still be sending,
+    /// the next read could take what is left of the last one for its own.
+    /// The filesystem asks for a sector it reads back after a delete or a
+    /// format once more by itself, on every board.
+    pub fn reading_again(mut self) -> Self {
+        self.tries = READ_TRIES;
+        self
+    }
+
+    /// One transfer from the card, by `read`, as often as `tries` allows.
+    fn try_read(
+        &mut self,
+        mut read: impl FnMut(&mut D) -> Result<(), block::Error>,
+    ) -> Result<(), block::Error> {
+        for _ in 1..self.tries {
+            (self.alive)();
+            match read(self.dev) {
+                Err(block::Error::Io) => {}
+                done => return done,
+            }
+        }
+        (self.alive)();
+        read(self.dev)
+    }
+
+    /// Whether `len` bytes from block `at` are a transfer the card takes,
+    /// asked of the whole before any part of it goes.
+    fn check(&self, at: u32, len: usize) -> Result<(), block::Error> {
+        let count = block::whole_blocks(len)?;
+        self.check_range(at, count)?;
+        // A card of unknown size passes that: its last block's number must
+        // still exist.
+        let blocks = self.blocks();
+        let last = at.checked_add(count - 1);
+        last.map(|_| ())
+            .ok_or(block::Error::OutOfRange { block: at, blocks })
     }
 }
 
@@ -306,8 +375,7 @@ impl<D: BlockDevice> BlockDevice for Alive<'_, D> {
     }
 
     fn read(&mut self, at: u32, buf: &mut [u8; block::BLOCK_SIZE]) -> Result<(), block::Error> {
-        (self.alive)();
-        self.dev.read(at, buf)
+        self.try_read(|dev| dev.read(at, buf))
     }
 
     fn write(&mut self, at: u32, data: &[u8; block::BLOCK_SIZE]) -> Result<(), block::Error> {
@@ -316,13 +384,25 @@ impl<D: BlockDevice> BlockDevice for Alive<'_, D> {
     }
 
     fn read_many(&mut self, at: u32, out: &mut [u8]) -> Result<(), block::Error> {
-        (self.alive)();
-        self.dev.read_many(at, out)
+        self.check(at, out.len())?;
+        for (i, part) in out
+            .chunks_mut(TRANSFER_BLOCKS * block::BLOCK_SIZE)
+            .enumerate()
+        {
+            let at = at + (i * TRANSFER_BLOCKS) as u32;
+            self.try_read(|dev| dev.read_many(at, part))?;
+        }
+        Ok(())
     }
 
     fn write_many(&mut self, at: u32, data: &[u8]) -> Result<(), block::Error> {
-        (self.alive)();
-        self.dev.write_many(at, data)
+        self.check(at, data.len())?;
+        for (i, part) in data.chunks(TRANSFER_BLOCKS * block::BLOCK_SIZE).enumerate() {
+            let at = at + (i * TRANSFER_BLOCKS) as u32;
+            (self.alive)();
+            self.dev.write_many(at, part)?;
+        }
+        Ok(())
     }
 }
 
@@ -341,8 +421,13 @@ pub fn run<D: BlockDevice>(
     match job {
         Job::NextName => next_name(dev, &request.name).map_or_else(failed, Outcome::NextName),
         Job::Exists => exists(dev, &request.name).map_or_else(failed, Outcome::Exists),
-        Job::Write => write(dev, &request.name, &request.file[..request.len])
-            .map_or_else(failed, |()| Outcome::Written),
+        Job::Write => write(
+            dev,
+            &request.name,
+            &request.file[..request.len],
+            request.replace,
+        )
+        .map_or_else(failed, |()| Outcome::Written),
         Job::ListText => list_text(dev, &request.name, request.file.len(), request.names)
             .map_or_else(failed, listed),
         Job::ListPhotos => list_photos(dev, request.file.len(), request.names, request.long)
@@ -356,7 +441,10 @@ pub fn run<D: BlockDevice>(
         }
         Job::ListCards => list_cards(dev, &request.name, request.names).map_or_else(failed, listed),
         Job::Read => read(dev, &request.name, request.file).map_or_else(failed, Outcome::Read),
-        Job::Delete => delete(dev, &request.name).map_or_else(failed, |()| Outcome::Deleted),
+        Job::Delete => delete(dev, &request.name).map_or_else(failed, |erased| match erased {
+            Erased::All => Outcome::Deleted,
+            Erased::NotAll => Outcome::NotErased,
+        }),
         Job::Probe => Outcome::Present(kind),
         Job::Test => match test(dev) {
             Ok((bytes, files)) => Outcome::Tested { bytes, files },
@@ -379,7 +467,7 @@ pub fn run<D: BlockDevice>(
 /// The step that failed; nothing after it runs, and a file already written
 /// is left on the card.
 pub fn test<D: BlockDevice>(dev: &mut D) -> Result<(usize, u32), Error> {
-    let info = fat32::mount_fat32(dev)?;
+    let info = fat32::mount_to_write(dev)?;
     fat32::overwrite_file(dev, &info, &TEST_NAME, TEST_DATA)?;
     let (entry, _, _) = fat32::find_file_in_root(dev, &info, &TEST_NAME)?;
     if entry.file_size as usize != TEST_DATA.len() {
@@ -398,7 +486,8 @@ pub fn test<D: BlockDevice>(dev: &mut D) -> Result<(usize, u32), Error> {
         files = files.saturating_add(1);
         true
     })?;
-    fat32::delete_file(dev, &info, &TEST_NAME)?;
+    // Whether its bytes are gone does not matter: they are no secret.
+    let _ = fat32::delete_file(dev, &info, &TEST_NAME)?;
     Ok((read, files))
 }
 
@@ -435,22 +524,54 @@ pub fn exists<D: BlockDevice>(dev: &mut D, name: &[u8; 11]) -> Result<bool, Erro
     }
 }
 
-/// Write `data` as `name`, replacing a file of that name, then read it back
-/// and compare: a card that keeps other bytes (worn or counterfeit) is
-/// caught at the save, not when the backup is needed. Every save comes here.
+/// Write `data` as `name`, over a file of that name only if `replace`, then
+/// read it back and compare: a card that keeps other bytes, as a worn one
+/// can, is caught at the save, not when the backup is needed. Every save
+/// comes here.
+///
+/// The card is asked if a name is taken before the person is ([`exists`]),
+/// and the answer can be wrong. So whether they agreed comes with the save,
+/// and a name that turns out to be taken is refused if they did not.
+///
+/// The card's layout is read twice before the first write
+/// ([`fat32::mount_to_write`]), and again for the read-back, so the file is
+/// looked for where the next job will look.
+///
+/// Not caught: a counterfeit card that says it is larger than it is and
+/// sends blocks past its real end back to its start. It gives back what was
+/// written, from over something else.
 ///
 /// # Errors
 ///
-/// As the filesystem says; [`Error::Data`] for a file that reads back other
-/// bytes or another size. A new file is then left on the card as written.
-/// A file it was to replace is as it was when the new contents read back
-/// wrong before the name moved ([`fat32::overwrite_file`]), which is where
-/// a card that keeps other bytes is caught. The read here, after the move,
-/// is of the file as its name now finds it: a card that read back right
-/// then and wrong now fails the save with the old file already replaced.
-pub fn write<D: BlockDevice>(dev: &mut D, name: &[u8; 11], data: &[u8]) -> Result<(), Error> {
+/// `Filesystem("Name already in use")` for a name that is taken without
+/// `replace`, before anything is written. As the filesystem says;
+/// [`Error::Data`] for a file that reads back other bytes or another size, or
+/// whose space the card's table does not say is used. A new file is then left
+/// on the card as written. A file it was to replace is as it was when the new
+/// contents read back wrong before the name moved
+/// ([`fat32::overwrite_file`]), which is where a card that keeps other bytes
+/// is caught. The read here, after the move, is of the file as its name now
+/// finds it: a card that read back right then and wrong now fails the save
+/// with the old file already replaced.
+pub fn write<D: BlockDevice>(
+    dev: &mut D,
+    name: &[u8; 11],
+    data: &[u8],
+    replace: bool,
+) -> Result<(), Error> {
+    let info = fat32::mount_to_write(dev)?;
+    if replace {
+        fat32::overwrite_file(dev, &info, name, data)?;
+    } else {
+        // Asked here, and by `create_file`'s own walk again.
+        match fat32::find_file_in_root(dev, &info, name) {
+            Ok(_) => return Err(Error::Filesystem("Name already in use")),
+            Err(Fat32Error::Format("File not found")) => {}
+            Err(e) => return Err(e.into()),
+        }
+        fat32::create_file(dev, &info, name, data)?;
+    }
     let info = fat32::mount_fat32(dev)?;
-    fat32::overwrite_file(dev, &info, name, data)?;
     let (entry, _, _) = fat32::find_file_in_root(dev, &info, name)?;
     if !fat32::file_holds(dev, &info, &entry, data)? {
         return Err(Error::Data);
@@ -472,21 +593,10 @@ pub fn list_text<D: BlockDevice>(
     max: usize,
     names: &mut [[u8; 11]],
 ) -> Result<(usize, u16), Error> {
-    let info = fat32::mount_fat32(dev)?;
-    let (mut found, mut extra) = (0usize, 0u16);
-    fat32::list_root_dir(dev, &info, |entry| {
+    kept(dev, names, |_, _, entry| {
         let size = entry.file_size as usize;
-        if entry.name[8..] == pattern[8..] && size > 0 && size <= max {
-            if found < names.len() {
-                names[found] = entry.name;
-                found += 1;
-            } else {
-                extra = extra.saturating_add(1);
-            }
-        }
-        true
-    })?;
-    Ok((found, extra))
+        entry.name[8..] == pattern[8..] && size > 0 && size <= max
+    })
 }
 
 /// The backups, into `names`: `.KAS` files of one block at most whose
@@ -547,8 +657,8 @@ pub fn list<D: BlockDevice>(
     })
 }
 
-/// The `.JPG` and `.JPE` files of 1 to `max` bytes (the photo buffer, so
-/// none is offered that the unit cannot hold): their 8.3 names into `names`,
+/// The `.JPG` and `.JPE` files of 1 to `max` bytes (the buffer lent for one,
+/// so none is offered that cannot be read): their 8.3 names into `names`,
 /// and beside each, while `long` has room, the name a computer shows: its
 /// long name where the card holds all of it, else `NAME.EXT`
 /// ([`fat32::list_root_dir_lfn`]).
@@ -698,7 +808,8 @@ fn named_text<D: BlockDevice>(
 
 /// The root's files `keep` takes, walked once in directory order, into
 /// `names`: the count listed and the count over. `keep` may read the file;
-/// the walk keeps its place ([`fat32::RootCursor`]).
+/// the walk keeps its place ([`fat32::RootCursor`]). The files macOS leaves
+/// beside others are passed over unread, as [`list_photos`]' walk does.
 ///
 /// # Errors
 ///
@@ -712,7 +823,7 @@ fn kept<D: BlockDevice>(
     let (mut found, mut extra) = (0usize, 0u16);
     let mut root = fat32::RootCursor::new(&info);
     while let Some(entry) = root.next(dev, &info)? {
-        if !keep(dev, &info, &entry) {
+        if root.from_macos() || !keep(dev, &info, &entry) {
             continue;
         }
         if found < names.len() {
@@ -740,15 +851,14 @@ pub fn read<D: BlockDevice>(dev: &mut D, name: &[u8; 11], out: &mut [u8]) -> Res
     Ok(fat32::read_file(dev, &info, &entry, out)?)
 }
 
-/// Delete `name` from the root.
+/// Delete `name` from the root. Says whether every byte of it was erased.
 ///
 /// # Errors
 ///
 /// As the filesystem says.
-pub fn delete<D: BlockDevice>(dev: &mut D, name: &[u8; 11]) -> Result<(), Error> {
-    let info = fat32::mount_fat32(dev)?;
-    fat32::delete_file(dev, &info, name)?;
-    Ok(())
+pub fn delete<D: BlockDevice>(dev: &mut D, name: &[u8; 11]) -> Result<Erased, Error> {
+    let info = fat32::mount_to_write(dev)?;
+    Ok(fat32::delete_file(dev, &info, name)?)
 }
 
 /// Format the whole card FAT32, then mount it: a format that does not mount

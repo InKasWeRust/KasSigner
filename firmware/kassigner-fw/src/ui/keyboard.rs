@@ -246,11 +246,18 @@ const COMPACT: Grid = Grid {
     action_h: 32,
 };
 
-/// The suggestions' row: up to three, each this wide, from x 4.
+/// The suggestions' row: up to three, each this wide, from this column.
+const CHIP_X: i32 = 4;
 const CHIP_Y: i32 = 72;
 const CHIP_H: i32 = 24;
 const CHIP_W: i32 = 102;
 const CHIP_PITCH: i32 = 106;
+
+/// Where the typed line is drawn, in design pixels: its columns, from the `<`
+/// before hidden text to a cursor at the end of a full line, and its rows,
+/// the highest character's and the lowest's.
+const LINE: (i32, i32) = (2, 312);
+const LINE_ROWS: (i32, i32) = (45, 68);
 
 /// The left edge of key `i` in a row of `n` that starts with `lead` keys'
 /// room (the page key's, on the third row).
@@ -296,7 +303,7 @@ fn face(page: u8, key: Key, grid: Grid) -> Option<(i32, i32, i32, i32)> {
 
 /// Where a suggestion is drawn and counts, in design pixels.
 const fn chip(i: u8) -> (i32, i32, i32, i32) {
-    (4 + i as i32 * CHIP_PITCH, CHIP_Y, CHIP_W, CHIP_H)
+    (CHIP_X + i as i32 * CHIP_PITCH, CHIP_Y, CHIP_W, CHIP_H)
 }
 
 /// Where a target counts on `page` of the full grid, if it is on it.
@@ -343,6 +350,28 @@ pub fn zone_in(scale: Scale, page: u8, mode: Mode, target: Target) -> Option<Zon
         (top, (y + h + reach).min(action_top) - top)
     };
     Some(scale.zone(x, y, w, h))
+}
+
+/// Where the typed line is drawn, with its note, its cursor and, for a word,
+/// the suggestions or status under it: all a key changes but the keys it
+/// turns on or off ([`turned`]).
+pub const fn line_area(scale: Scale, mode: Mode) -> Zone {
+    let (right, bottom) = match mode {
+        // Out to the third suggestion and down to the foot of the row.
+        Mode::Word { .. } => (CHIP_X + 2 * CHIP_PITCH + CHIP_W, CHIP_Y + CHIP_H),
+        _ => (LINE.1, LINE_ROWS.1),
+    };
+    let (left, top) = (LINE.0, LINE_ROWS.0);
+    scale.zone(left, top, right - left, bottom - top)
+}
+
+/// Where the keys of `page` are drawn that `mode` turns on or off, `was`
+/// being the mode they were last drawn in.
+pub fn turned(scale: Scale, page: u8, was: Mode, mode: Mode) -> impl Iterator<Item = Zone> {
+    keys(page)
+        .filter(move |&key| was.takes(key) != mode.takes(key))
+        .filter_map(move |key| face(page, key, mode.grid()))
+        .map(move |(x, y, w, h)| scale.zone(x, y, w, h))
 }
 
 /// Every key on `page`.

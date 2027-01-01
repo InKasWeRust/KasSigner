@@ -143,11 +143,11 @@ impl<'b, const N: usize> Flow<'b, N> {
         &mut self,
         event: Event<'_>,
         index: usize,
-        armed: bool,
-        held_since: Option<u64>,
+        (armed, held_since): (bool, Option<u64>),
+        pressed_at: Option<(u16, u16)>,
     ) -> Option<Command> {
         let cancel = State::Seeds { page: 0 };
-        match self.hold(event, armed, held_since) {
+        match self.hold(event, armed, held_since, pressed_at) {
             Hold::Nothing => {}
             Hold::Cancel => self.state = cancel,
             Hold::Home => self.state = State::Home,
@@ -276,8 +276,10 @@ impl<'b, const N: usize> Flow<'b, N> {
     /// The passphrase, typed twice, as a backup's password is, so a key hit
     /// by mistake cannot open another wallet: OK with nothing typed stores
     /// the waiting seed with none; typed, the first OK asks for it `again`,
-    /// and the second stores the seed only if both match; a mismatch starts
-    /// both again. Back or Home drops the seed and both, wiped.
+    /// and the second, if both match, shows it before the seed is stored
+    /// ([`Flow::on_use_typed`]); a mismatch starts both again, OK doing
+    /// nothing while "No match" shows. Back or Home drops the seed and both,
+    /// wiped.
     pub(super) fn on_passphrase(
         &mut self,
         event: Event<'_>,
@@ -288,22 +290,26 @@ impl<'b, const N: usize> Flow<'b, N> {
             return None;
         };
         let target = keyboard::target(self.scale, page, self.text_keys(), x, y)?;
-        if let keyboard::Target::Key(_) = target {
+        // "No match" goes with the first key that changes the screen. It comes
+        // with an empty line, where Delete and the arrows do nothing, and OK,
+        // which would store the seed with no passphrase, is held off below.
+        if let keyboard::Target::Key(
+            keyboard::Key::Char(_) | keyboard::Key::Space | keyboard::Key::Page,
+        ) = target
+        {
             self.mismatch = false;
         }
         let key = match target {
             keyboard::Target::Nav(_) => {
-                self.pending = None;
-                self.typed.clear();
-                self.first.clear();
-                self.mismatch = false;
-                self.state = State::Home;
+                self.leave_passphrase();
                 return None;
             }
             keyboard::Target::Chip(_) => return None,
             keyboard::Target::Key(key) => key,
         };
         match key {
+            // A double tap on the OK that found no match.
+            keyboard::Key::Ok if self.mismatch => {}
             keyboard::Key::Char(c) => {
                 self.typed.insert(c);
             }
@@ -331,16 +337,68 @@ impl<'b, const N: usize> Flow<'b, N> {
                 self.mismatch = true;
                 self.state = State::Passphrase { page };
             }
-            // Nothing typed the first time, or the same twice.
-            keyboard::Key::Ok => {
-                self.first.clear();
-                let mut passphrase = core::mem::take(&mut self.typed);
-                if let Some(mut m) = self.take_pending() {
-                    self.store(&mut m, passphrase.as_bytes());
+            // The same twice.
+            keyboard::Key::Ok if again => self.ask_typed(false),
+            // Nothing typed.
+            keyboard::Key::Ok => self.store_typed(),
+        }
+        None
+    }
+
+    /// Leave a passphrase unanswered: the seed dropped, and what was typed.
+    fn leave_passphrase(&mut self) {
+        self.pending = None;
+        self.typed.clear();
+        self.first.clear();
+        self.mismatch = false;
+        self.state = State::Home;
+    }
+
+    /// Store the waiting seed under the passphrase typed, or none.
+    fn store_typed(&mut self) {
+        let mut passphrase = core::mem::take(&mut self.typed);
+        if let Some(mut m) = self.take_pending() {
+            self.store(&mut m, passphrase.as_bytes());
+        } else {
+            self.state = State::Home;
+        }
+        passphrase.clear();
+    }
+
+    /// Both entries match: show the text before it is used. The second stays
+    /// on the line it was typed on, for the drawing ([`Flow::typed`]).
+    pub(super) fn ask_typed(&mut self, password: bool) {
+        self.first.clear();
+        self.state = State::UseTyped { password };
+    }
+
+    /// USE THIS PASSPHRASE? or USE THIS PASSWORD?: a key missed or hit wrong
+    /// the same way twice matches, so the text is read before it counts. OK
+    /// stores the seed, or seals the file; EDIT and Back are the first entry
+    /// again, the text on it; Home leaves as the keyboard's does.
+    pub(super) fn on_use_typed(
+        &mut self,
+        event: Event<'_>,
+        password: bool,
+        pressed_at: Option<(u16, u16)>,
+    ) -> Option<Command> {
+        let Event::Tap { x, y } = event else {
+            return None;
+        };
+        match tapped(pressed_at, (x, y), |x, y| dialog::target(self.scale, x, y))? {
+            dialog::Target::Accept if password => self.start_sealing(),
+            dialog::Target::Accept => self.store_typed(),
+            dialog::Target::Nav(Nav::Home) if password => self.leave_saving(),
+            dialog::Target::Nav(Nav::Home) => self.leave_passphrase(),
+            dialog::Target::Cancel | dialog::Target::Nav(_) => {
+                self.state = if password {
+                    State::BackupPassword {
+                        page: 0,
+                        again: false,
+                    }
                 } else {
-                    self.state = State::Home;
-                }
-                passphrase.clear();
+                    State::Passphrase { page: 0 }
+                };
             }
         }
         None

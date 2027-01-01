@@ -30,9 +30,11 @@
 //! - [`brand`], [`menu`], [`seeds`], [`dialog`], [`camera`], [`backup`],
 //!   [`loading`], [`settings`], [`camtune`], [`sd_card`], [`keyboard`],
 //!   [`words`], [`address`], [`keypad`], [`dice`], [`bip85`], [`seedqr`],
-//!   [`kpub`], [`multisig`], [`stego`], [`review`], [`savings`] and
-//!   [`refusal`]: the screens. Each places its tappable things in one
-//!   function that its drawing and the touch both call.
+//!   [`kpub`], [`multisig`], [`stego`], [`review`], [`savings`],
+//!   [`touch_filter`] and [`refusal`]: the screens. Each says where its
+//!   tappable things count in one function, which the touch asks. The drawing
+//!   asks it too, but where a target counts past what is drawn: that has a
+//!   place of its own, inside it.
 //! - `gen`: tables written by `tests/ui_assets.rs` from `assets/`.
 //!
 //! Nothing here knows a board: a panel is `kassigner_hal::display::Display`,
@@ -67,4 +69,5 @@ pub mod seedqr;
 pub mod seeds;
 pub mod settings;
 pub mod stego;
+pub mod touch_filter;
 pub mod words;

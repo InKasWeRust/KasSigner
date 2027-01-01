@@ -90,12 +90,27 @@ impl<'b, const N: usize> Flow<'b, N> {
         None
     }
 
-    /// Which word keys act at this point of the typing.
+    /// Places `action` types words into: the whole phrase, or for Calc Last
+    /// Word all but its last.
+    const fn places(&self, action: WordsFor) -> usize {
+        match action {
+            WordsFor::Import => self.word_count,
+            WordsFor::LastWord => self.word_count - 1,
+        }
+    }
+
+    /// Which word keys act at this point of the typing. Right goes to a word
+    /// entered or the next empty place, never past the last place: the
+    /// phrase has no room there.
     pub(super) fn word_mode(&self) -> keyboard::Mode {
         let found = lookup(self.typed.as_str());
+        let places = match self.state {
+            State::Words { action } => self.places(action),
+            _ => 0,
+        };
         keyboard::Mode::Word {
             back: self.word_pos > 0,
-            on: self.word_pos < self.word_filled,
+            on: self.word_pos < self.word_filled && self.word_pos + 1 < places,
             take: found.taken().is_some(),
             chips: if found.count > 1 {
                 found.shown as u8
@@ -126,10 +141,7 @@ impl<'b, const N: usize> Flow<'b, N> {
         let pos = self.word_pos;
         self.phrase[pos] = i;
         self.word_filled = self.word_filled.max(pos + 1);
-        let needed = match action {
-            WordsFor::Import => self.word_count,
-            WordsFor::LastWord => self.word_count - 1,
-        };
+        let needed = self.places(action);
         if pos + 1 < needed {
             self.show_word(pos + 1);
             return;
@@ -160,8 +172,9 @@ impl<'b, const N: usize> Flow<'b, N> {
     }
 
     /// Calc Last Word's last word: the arrows step through the valid ones,
-    /// wrapping; OK takes it, on to the passphrase. Back goes to the word
-    /// before.
+    /// wrapping; OK takes it, and the seed goes on as a dice seed does: its
+    /// words shown, BACKUP CHECK, then its passphrase. The unit made its last
+    /// word, so no backup has it yet. Back goes to the word before.
     pub(super) fn on_last_word(&mut self, event: Event<'_>, choice: u16) -> Option<Command> {
         let Event::Tap { x, y } = event else {
             return None;
@@ -181,20 +194,13 @@ impl<'b, const N: usize> Flow<'b, N> {
                 }
             }
             word_screens::Target::Ok => {
-                let words = bip39::last_word(&self.phrase[..first], choice)
-                    .ok()
-                    .and_then(|last| {
-                        self.phrase[first] = last;
-                        bip39::from_indices(&self.phrase[..self.word_count]).ok()
-                    });
-                match words {
-                    Some(m) => {
-                        self.hold_loaded(m);
-                        // The words wiped, the passphrase next.
-                        self.leave_words(State::Home);
-                        self.ask_passphrase();
-                    }
-                    None => self.leave_words(seed_tools(CountFor::Words(WordsFor::LastWord))),
+                let phrase = &mut self.phrase[..self.word_count];
+                if last_word_into(phrase, choice, &mut self.pending) {
+                    // What was typed wiped, the seed's words next.
+                    self.leave_words(State::Home);
+                    self.show_pending_words(AfterWords::LastWord);
+                } else {
+                    self.leave_words(seed_tools(CountFor::Words(WordsFor::LastWord)));
                 }
             }
             word_screens::Target::Nav(_) => {
@@ -256,4 +262,23 @@ impl<'b, const N: usize> Flow<'b, N> {
         let last = bip39::last_word(&self.phrase[..first], choice).ok()?;
         Some((index_to_word(last)?, choice, choices))
     }
+}
+
+/// Calc Last Word's seed into `held`: `phrase` with its last place filled by
+/// the `choice`th valid word. False, nothing held, if there is none.
+///
+/// A frame of its own, the seed never passing through the caller's: moved
+/// through it, an optimised build left a copy of the words in the flow, in
+/// the unused bytes of the [`State`] written next.
+#[inline(never)]
+fn last_word_into(phrase: &mut [u16], choice: u16, held: &mut Option<Mnemonic>) -> bool {
+    let Some((last, first)) = phrase.split_last_mut() else {
+        return false;
+    };
+    let Ok(word) = bip39::last_word(first, choice) else {
+        return false;
+    };
+    *last = word;
+    *held = bip39::from_indices(phrase).ok();
+    held.is_some()
 }

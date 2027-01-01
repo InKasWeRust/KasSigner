@@ -9,7 +9,7 @@
 //! the mapping, so what is checked is what a reader gets.
 
 use kassigner_kaspa::sighash::{schnorr_signature_hash, Hash, SIG_HASH_ALL};
-use kassigner_kaspa::tx::{CovenantBinding, Transaction};
+use kassigner_kaspa::tx::{CovenantBinding, Transaction, TransactionInput, TransactionOutput};
 use kassigner_protocol::kspt::transaction::{build, fill};
 use kassigner_protocol::kspt::{
     self, legacy, write, written_len, Field, InputSignature, Kspt, KsptError, Mismatch, Record,
@@ -26,6 +26,11 @@ use transaction::arrays;
 
 const P: Profile = Profile::ESP32S3;
 const SPK: [u8; 34] = [0x20u8; 34];
+
+/// One field changed, in a transaction, an input or an output.
+type ChangeTx = fn(&mut Transaction<'_>);
+type ChangeInput = fn(&mut TransactionInput<'_>);
+type ChangeOutput = fn(&mut TransactionOutput<'_>);
 
 /// Map a payload and hand the transaction to `f`.
 fn with_tx<R>(k: &Kspt<'_>, f: impl FnOnce(&Transaction<'_>) -> R) -> R {
@@ -562,6 +567,72 @@ fn a_different_transaction_is_refused() {
             at: Mismatch::Counts
         })
     );
+}
+
+/// The fields [`a_different_transaction_is_refused`] leaves, one changed at
+/// a time, on the second input and output: each is refused where it is. The
+/// outputs' covenants are the next test's.
+#[test]
+fn every_field_is_held_to_the_sources() {
+    const OTHER_SPK: &[u8] = &[0x21; 34];
+    let bytes = Canon::new(&[100_000, 50_000], &[120_000, 20_000]).bytes();
+    let k = kspt::parse(&bytes, &P).expect("parse");
+    let (mut ins, mut outs) = arrays();
+    let (ni, no) = fill(&k, &mut ins, &mut outs).expect("fill");
+    let tx = build(&k, &ins[..ni], &outs[..no]);
+    let refusal = |t: &Transaction<'_>| written_len(&k, t, &[], &P).err();
+    assert_eq!(refusal(&tx), None, "the real one is accepted");
+    let mismatch = |at| Some(KsptError::SourceMismatch { at });
+
+    let globals: [(&str, ChangeTx); 4] = [
+        ("version", |t| t.version ^= 1),
+        ("subnetwork", |t| t.subnetwork_id[0] ^= 1),
+        ("gas", |t| t.gas += 1),
+        ("payload", |t| t.payload = &[0xAA]),
+    ];
+    for (what, change) in globals {
+        let mut other = tx;
+        change(&mut other);
+        assert_eq!(refusal(&other), mismatch(Mismatch::Global), "{what}");
+    }
+
+    let inputs: [(&str, ChangeInput); 6] = [
+        ("outpoint id", |i| {
+            i.previous_outpoint.transaction_id[0] ^= 1;
+        }),
+        ("outpoint index", |i| i.previous_outpoint.index += 1),
+        ("sequence", |i| i.sequence += 1),
+        ("signature operations", |i| i.sig_op_count += 1),
+        ("script version", |i| {
+            i.utxo_entry.script_public_key.version += 1;
+        }),
+        ("script", |i| {
+            i.utxo_entry.script_public_key.script = OTHER_SPK;
+        }),
+    ];
+    for (what, change) in inputs {
+        let mut other = ins;
+        change(&mut other[1]);
+        let other = Transaction {
+            inputs: &other[..ni],
+            ..tx
+        };
+        assert_eq!(refusal(&other), mismatch(Mismatch::Input(1)), "{what}");
+    }
+
+    let outputs: [(&str, ChangeOutput); 2] = [
+        ("script version", |o| o.script_public_key.version += 1),
+        ("script", |o| o.script_public_key.script = OTHER_SPK),
+    ];
+    for (what, change) in outputs {
+        let mut other = outs;
+        change(&mut other[1]);
+        let other = Transaction {
+            outputs: &other[..no],
+            ..tx
+        };
+        assert_eq!(refusal(&other), mismatch(Mismatch::Output(1)), "{what}");
+    }
 }
 
 /// A covenant binding other than the source's is refused: changed, dropped,

@@ -72,17 +72,75 @@ check(sdk.codes(new TextEncoder().encode(line), "opaque", p).frames >= 1, "the b
 const node = new sdk.Node("borsh");
 check(node.getServerInfo(1).length > 0, "a node's server info request");
 check(node.getUtxosByAddresses(2, [receive0]).length > 0, "a node's coins request");
+const covenant = "c0".repeat(32);
+check(node.getUtxosByCovenantIds(3, [covenant], [a.script(0, 0)]).length > 0, "a covenant's coins request");
+const answered = (name) => node.read(new Uint8Array(readFileSync(join(vectors, "node", name))));
+const paged = answered("covenant_utxos.reply.borsh");
+check(paged.utxos.length === 6 && paged.nextCursor.startsWith("{"), "a page of them");
+check(answered("covenant_utxos_no_index.error.borsh").missingIndex === "covenant", "no covenant index");
 check(node.submitTransaction === undefined, "Node.submitTransaction is not in the watch-only package");
 
-// Nothing that builds, checks, finishes or sends a transaction.
-for (const name of [
-  "RequestBuilder", "Request", "Rates", "summary",
-  "readReply", "readSignedReply", "mergeReplies", "mergeSignedReplies",
-  "finalizeReply", "finalizeSignedReply", "finalizeSafeJson",
-  "prepareBundle", "readBundle", "readSignedBundle", "mergeBundles", "mergeSignedBundles",
-  "finalizeBundle", "finalizeSignedBundle", "bundleSummary", "Hints", "Prepared", "Checked", "Finalized",
-]) {
-  check(sdk[name] === undefined, `${name} is not in the watch-only package`);
+// Numbers from JavaScript, as in `check.mjs`: a `u32` takes a whole `Number` in
+// range and a `u64` a `BigInt` in range, and anything else is refused by the
+// argument's name.
+function badNumber(argument, values, f) {
+  for (const value of values) {
+    let said = "nothing";
+    try {
+      f(value);
+    } catch (e) {
+      said = e.message;
+    }
+    check(said === `BadNumber { argument: "${argument}" }`, `${argument} of ${typeof value} ${String(value)}: ${said}`);
+  }
 }
+const NOT_U32 = [undefined, null, NaN, Infinity, 1.5, -1, 2 ** 32, 2 ** 32 + 5, "3", "x", "", true, {}, [4], 5n];
+const NOT_U64 = [undefined, null, 5, 1.5, "5", true, {}, -1n, 2n ** 64n, 2n ** 64n + KAS];
+const id = "01".repeat(32);
+const shown = sdk.codes(new Uint8Array(5), "opaque", p);
+badNumber("chain", NOT_U32, (x) => a.address(x, 0));
+badNumber("index", NOT_U32, (x) => a.address(0, x));
+badNumber("cosigner", NOT_U32, (x) => one.address(x, 0, 0));
+badNumber("index", NOT_U32, (x) => one.oneOfOneAddress(0, 0, x));
+badNumber("index", NOT_U32, (x) => new sdk.Coin(id, x, KAS));
+badNumber("amount", NOT_U64, (x) => new sdk.Coin(id, 0, x));
+badNumber("block_daa_score", NOT_U64, (x) => sdk.Coin.withEntry(id, 0, KAS, x, true));
+badNumber("daa_score", NOT_U64, (x) => reward.spendableAt(x));
+badNumber("day", NOT_U32, (x) => sdk.Card.savings(receive0, undefined, x, 1, 2030, 12, 30));
+badNumber("minute", NOT_U32, (x) => sdk.Card.savings(receive0, undefined, 1, 1, 2030, 12, x));
+badNumber("depth", NOT_U32, (x) => card.signer(a, x));
+badNumber("slot", NOT_U32, (x) => new sdk.Reader(p, x));
+badNumber("index", NOT_U32, (x) => shown.bytes(x));
+badNumber("module", NOT_U32, (x) => shown.matrix(0).svg(x));
+badNumber("denom", NOT_U32, (x) => sdk.decodeQr(new Uint8Array(100), 10, 10, x));
+badNumber("id", NOT_U32, (x) => node.getFeeEstimate(x));
+const given = (all) => all.filter((x) => x !== undefined && x !== null); // left out, an option is none
+badNumber("id", NOT_U32, (x) => node.getUtxosByCovenantIds(x, [covenant], []));
+badNumber("from_daa_score", given(NOT_U64), (x) => node.getUtxosByCovenantIds(1, [covenant], [], x));
+badNumber("to_daa_score", given(NOT_U64), (x) => node.getUtxosByCovenantIds(1, [covenant], [], 1n, x));
+badNumber("budget", given(NOT_U32), (x) => node.getUtxosByCovenantIds(1, [covenant], [], 1n, 2n, undefined, x));
+const U32_MAX = 2 ** 32 - 1, U64_MAX = 2n ** 64n - 1n;
+const most = sdk.Coin.withEntry(id, U32_MAX, U64_MAX, U64_MAX, true);
+check(most.index === U32_MAX && most.amount === U64_MAX && most.blockDaaScore === U64_MAX, "the largest numbers");
+const module0 = shown.matrix(0);
+check(module0.dark(0, 0), "the corner of a code is dark");
+for (const far of [module0.size, 255, 256, 2 ** 32, -1, -256])
+  check(!module0.dark(far, 0) && !module0.dark(0, far), `light at ${far}`);
+badNumber("x", [undefined, null, NaN, Infinity, 0.5, "0", 0n], (x) => module0.dark(x, 0));
+
+// Nothing that builds, checks, finishes or sends a transaction: what the
+// package exports is this and no more. A name added to the package is added
+// here once it is known to belong in the one that only watches.
+const MAY_HAVE = [
+  "Account", "Answer", "Bucket", "Card", "CardSigner", "Codes", "Coin", "FeeEstimate", "Group", "Imported",
+  "Kcc3Address", "Matrix", "Node", "Profile", "Reader", "Record", "ServerInfo", "Taken", "Utxo", "Verified",
+  "addressOfScript", "codes", "decodeQr", "default", "initSync", "isText", "messageCodes", "readImport",
+  "scriptOfAddress", "verifyMessage", "verifyMessageAgainst", "version",
+];
+const has = Object.keys(sdk);
+const extra = has.filter((name) => !MAY_HAVE.includes(name));
+const missing = MAY_HAVE.filter((name) => !has.includes(name));
+check(extra.length === 0, `not for the watch-only package: ${extra.join(", ")}`);
+check(missing.length === 0, `missing from the watch-only package: ${missing.join(", ")}`);
 
 console.log("the watch-only package: it watches, and holds nothing a transaction is made or sent with");

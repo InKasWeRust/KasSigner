@@ -88,6 +88,23 @@ impl Entropy for AllOnes {
     }
 }
 
+/// Good for `good` fills, then a source that answers with every bit clear.
+struct ZerosAfter {
+    inner: Xorshift,
+    good: u32,
+}
+
+impl Entropy for ZerosAfter {
+    fn fill(&mut self, out: &mut [u8]) -> Result<(), Error> {
+        if self.good > 0 {
+            self.good -= 1;
+            return self.inner.fill(out);
+        }
+        out.fill(0);
+        Ok(())
+    }
+}
+
 #[test]
 fn chacha20_rfc8439_vector() {
     assert!(chacha20::known_answer());
@@ -198,6 +215,31 @@ fn drbg_over_a_dead_source_is_born_poisoned() {
     let mut d = Drbg::new(AllOnes).unwrap();
     assert_eq!(d.poisoned(), Some(DrbgError::SeedDegenerate));
     assert!(d.next_u32().is_err());
+}
+
+/// A source that answers with nothing but zeros, as one that died after its
+/// own tests would, poisons the generator, from the start or at a reseed.
+#[test]
+fn a_seed_of_zeros_is_refused() {
+    let zeros_after = |good| {
+        Drbg::new(ZerosAfter {
+            inner: Xorshift(5),
+            good,
+        })
+        .unwrap()
+    };
+    let mut out = [0xFFu8; 8];
+
+    let mut d = zeros_after(0);
+    assert_eq!(d.poisoned(), Some(DrbgError::SeedDegenerate));
+    assert_eq!(d.fill(&mut out), Err(DrbgError::SeedDegenerate));
+    assert_eq!(out, [0u8; 8]);
+
+    let mut d = zeros_after(1);
+    assert_eq!(d.fill(&mut out), Ok(()), "its first seed was good");
+    assert_eq!(d.reseed_now(), Err(DrbgError::SeedDegenerate));
+    assert_eq!(d.fill(&mut out), Err(DrbgError::SeedDegenerate));
+    assert_eq!(out, [0u8; 8]);
 }
 
 /// The generator is an [`Entropy`] to the flow, failing with `Unavailable`

@@ -1282,6 +1282,31 @@ fn the_sdk_refuses_what_the_unit_would() {
         Some(RequestError::BadHint { coin: 0 })
     );
     assert_eq!(request(&[], pay(&half)).err(), Some(RequestError::Empty));
+    // A script of no standard form, paid or swept to.
+    let odd = [0u8; 34];
+    let to_odd = [
+        half[0],
+        Pay {
+            script: &odd,
+            value: KAS / 4,
+            own: None,
+        },
+    ];
+    assert_eq!(
+        request(&[coin(0, KAS)], pay(&to_odd)).err(),
+        Some(RequestError::NotStandard { output: 1 })
+    );
+    assert_eq!(
+        request(
+            &[coin(0, KAS)],
+            Payment::Sweep {
+                to: &odd,
+                own: Change::None,
+            }
+        )
+        .err(),
+        Some(RequestError::NotStandard { output: 0 })
+    );
     // Change that would be dust goes to the fee, and no change output is
     // written.
     let (r, bytes) = request(
@@ -3086,6 +3111,355 @@ fn the_app_refuses_what_the_unit_refuses_in_a_bundle() {
         )
         .err(),
         Some(BundleError::Hint { input: 3 })
+    );
+}
+
+/// A KSPT request signed by `w`, for as many coins as a request holds: the
+/// reply the unit shows.
+fn unit_signs_many(bytes: &[u8], w: &Wallet) -> Vec<u8> {
+    let k = kspt::parse(bytes, &P).expect("the unit parses it");
+    let mut ins = [Buffers::new().inputs[0]; 32];
+    let mut outs = Buffers::new().outputs;
+    let (ni, no) = kspt_tx::fill(&k, &mut ins, &mut outs).expect("fill");
+    let tx = kspt_tx::build(&k, &ins[..ni], &outs[..no]);
+    let mut s = Session::new(tx).expect("session");
+    let keys = Keyring::new(w).expect("keyring");
+    let mut sigs = [InputSignature::EMPTY; 32];
+    reply::plan_kspt(&s, &k, &keys, &P, DISPLAY_BYTES, &mut sigs).expect("the unit plans it");
+    while let Some((i, _)) = s.next_page() {
+        s.page_shown(i).expect("mark");
+    }
+    s.decide(Decision::Confirm).expect("confirm");
+    let mut out = vec![0u8; DISPLAY_BYTES];
+    let r = reply::kspt(&s, &k, &keys, &P, &mut Live, &mut sigs, &mut out).expect("the unit signs");
+    out.truncate(r.len);
+    out
+}
+
+/// The most bytes a reply takes on a unit's screen: 64 frames of 225, less
+/// the digest frame 0 carries.
+const DISPLAY_BYTES: usize = kassigner_protocol::frame::payload_capacity(64, 225);
+
+/// The figure the SDK's comments give, and each board's tests hold it to.
+const _: () = assert!(DISPLAY_BYTES == 14_397);
+
+/// A group's spend whose merged reply is longer than a camera reassembles is
+/// merged and finished: each cosigner's reply fits the unit's screen, and the
+/// merged one is never scanned. 27 coins of a 5-of-5 group, each cosigner
+/// signing the request itself.
+#[test]
+fn a_merged_reply_may_be_longer_than_a_scan() {
+    use kassigner_crypto::bip32::ExtendedPrivateKey;
+    use kassigner_kaspa::bip32_public::{ChildNumber, Prefix};
+    use kassigner_sdk_host::reply::{finalize_reply, merge_replies, merge_signed_replies};
+    use kassigner_sdk_host::request::{Coin as HostCoin, RequestBuilder};
+    use kassigner_sdk_host::{hex, watch, Profile as HostProfile, Rates};
+
+    let hard = |n: u32| ChildNumber(n | 0x8000_0000);
+    let mut scratch = vec![0u8; bip39::scratch_for(0)];
+    let (mut wallets, mut kpubs) = (Vec::new(), Vec::new());
+    for n in 1..=5u8 {
+        let words = bip39::from_entropy(&[n; 16]).unwrap();
+        let seed = bip39::to_seed(&words, "", &mut scratch).unwrap();
+        let key = ExtendedPrivateKey::from_seed(seed.as_bytes())
+            .and_then(|k| k.derive_path(&[hard(45), hard(111_111), hard(0)]))
+            .unwrap()
+            .to_extended_public_key();
+        let mut text = [0u8; 128];
+        let len = key.to_text(Prefix::Kpub, &mut text).unwrap();
+        kpubs.push(String::from_utf8(text[..len].to_vec()).unwrap());
+        wallets.push(Wallet::open(&Slot::mnemonic(words, b"").unwrap(), &mut scratch).unwrap());
+    }
+    let g = watch::Group::from_descriptor(&format!("multi_hd45(5,{})", kpubs.join(","))).unwrap();
+    let (p, rates) = (HostProfile::esp32s3(), Rates::mainnet());
+    let mut b = RequestBuilder::new();
+    for n in 1..=27u8 {
+        let coin = HostCoin::new(&hex(&[n; 32]), 0, 10 * KAS).unwrap();
+        b.spend_group(&g, 0, RECEIVE, u32::from(n), &coin);
+    }
+    b.sweep_to_group(&g, 0, CHANGE, 0).unwrap();
+    let request = b.build(100, &rates, &p).unwrap();
+    let replies: Vec<Vec<u8>> = wallets
+        .iter()
+        .map(|w| unit_signs_many(&request.bytes, w))
+        .collect();
+    let refs: Vec<&[u8]> = replies.iter().map(Vec::as_slice).collect();
+
+    let merged = merge_replies(&request.bytes, &refs, &p).expect("merged");
+    assert!(merged.len() > P.max_reassembled, "{}", merged.len());
+    assert_eq!(merge_signed_replies(&refs, &p).expect("merged"), merged);
+    let f = finalize_reply(&request.bytes, &merged, false, &rates, &p).expect("finished");
+    assert_eq!((f.fee, f.unlocks.len()), (request.fee, 27));
+}
+
+/// How many coins a bundle can spend, one payment and a change, as the SDK's
+/// comments and README say: 6 of a `44'` account, 4 of a 2-of-3 group, or 3
+/// when one cosigner's signed bundle is passed to the next. One more is built
+/// and fits the request's frames, and the unit refuses it: the signed reply
+/// would not fit its screen, as it counts it. The same coins in a KSPT are
+/// signed.
+#[test]
+fn a_bundle_spends_as_many_coins_as_documented() {
+    use kassigner_sdk_host::request::{Coin as HostCoin, Request, RequestBuilder};
+    use kassigner_sdk_host::{hex, transport::codes, watch, Profile as HostProfile, Rates};
+
+    let p = HostProfile::esp32s3();
+    let a = watch::Account::from_kpub(ABANDON12_KPUB44).unwrap();
+    let g = watch::Group::from_descriptor(&format!(
+        "multi_hd45(2,{ABANDON12_KPUB45},{ABANDON24_KPUB45},{ZOO12_KPUB45})"
+    ))
+    .unwrap();
+    let w = wallet(ABANDON12);
+    let to = wallet(ZOO12).signing_key(Path::receive(0)).unwrap();
+    let to = kassigner_kaspa::script::pay_to_pubkey(&to.x_only());
+    let build = |coins: u8, of_group: bool| -> [Request; 2] {
+        let mut b = RequestBuilder::new();
+        for n in 1..=coins {
+            let coin =
+                HostCoin::with_entry(&hex(&[n; 32]), u32::from(n), 100 * KAS, 90_000_000, false)
+                    .unwrap();
+            if of_group {
+                b.spend_group(&g, 0, RECEIVE, u32::from(n), &coin);
+            } else {
+                b.spend_account(&a, RECEIVE, u32::from(n), &coin);
+            }
+        }
+        b.pay_script(&to, 50 * KAS);
+        if of_group {
+            b.change_to_group(&g, 0, CHANGE, 0);
+        } else {
+            b.change_to_account(&a, CHANGE, 0);
+        }
+        [
+            b.build_bundle(100, &Rates::mainnet(), &p).unwrap(),
+            b.build(100, &Rates::mainnet(), &p).unwrap(),
+        ]
+    };
+    let planned = |bundle: &[u8], w: &Wallet| {
+        codes(bundle, "pskb", &p).expect("fits the frames");
+        let doc = unwrap(bundle);
+        let mut ins = [Buffers::new().inputs[0]; 32];
+        let mut outs = Buffers::new().outputs;
+        let mut bytes = [0u8; 4096];
+        let f = kassigner_kaspa::pskb::transaction::fill(&doc, 0, &mut ins, &mut outs, &mut bytes)
+            .expect("fill");
+        let tx = kassigner_kaspa::pskb::transaction::build(
+            &f.header,
+            &ins[..f.inputs],
+            &outs[..f.outputs],
+        );
+        let s = Session::new(tx).expect("session");
+        let keys = Keyring::new(w).expect("keyring");
+        let mut redeem = [0u8; 512];
+        reply::plan_pskb(&s, &doc, &keys, DISPLAY_BYTES, &mut redeem).map(|plan| plan.signatures)
+    };
+    let refused = |planned| matches!(planned, Err(reply::Error::TooLargeToShow { .. }));
+    for (of_group, most) in [(false, 6u8), (true, 4)] {
+        let [bundle, _] = build(most, of_group);
+        assert_eq!(planned(&bundle.bytes, &w), Ok(usize::from(most)));
+        let [bundle, kspt] = build(most + 1, of_group);
+        assert!(
+            refused(planned(&bundle.bytes, &w)),
+            "{} coins, group {of_group}",
+            most + 1
+        );
+        unit_signs_many(&kspt.bytes, &w);
+    }
+    // One cosigner's signed bundle passed to the next, which adds its own.
+    let second = wallet(ZOO12);
+    for (coins, fits) in [(3u8, true), (4, false)] {
+        let [bundle, _] = build(coins, true);
+        let first = unit_signs_bundle(&bundle.bytes, &w);
+        let next = planned(&first, &second);
+        if fits {
+            assert_eq!(next, Ok(usize::from(coins)));
+        } else {
+            assert!(refused(next), "{coins} coins passed on");
+        }
+    }
+}
+
+/// `signed`, a safe JSON, with `edit` made to it and written again, so its id
+/// is its own.
+fn edited_safe_json(
+    signed: &[u8],
+    edit: impl FnOnce(
+        &mut kassigner_kaspa::safe_json::Header<'_>,
+        &mut Vec<TransactionInput<'_>>,
+        &mut Vec<EntryDetails>,
+        &mut Vec<TransactionOutput<'_>>,
+    ),
+) -> Vec<u8> {
+    use kassigner_kaspa::safe_json::{build, fill, write, written_len};
+    let (mut ins, mut outs) = (Buffers::new().inputs, Buffers::new().outputs);
+    let mut details = [entry_details(0); 8];
+    let mut bytes = vec![0u8; signed.len() / 2];
+    let mut f = fill(signed, &mut ins, &mut details, &mut outs, &mut bytes).expect("reads");
+    let mut inputs = ins[..f.inputs].to_vec();
+    let mut details = details[..f.inputs].to_vec();
+    let mut outputs = outs[..f.outputs].to_vec();
+    edit(&mut f.header, &mut inputs, &mut details, &mut outputs);
+    let tx = build(&f.header, &inputs, &outputs);
+    let mut out = vec![0u8; written_len(&tx, &details, f.storage_mass).unwrap()];
+    write(&tx, &details, f.storage_mass, &mut out).unwrap();
+    out
+}
+
+/// A signed safe JSON is held to its request field by field: whatever else a
+/// wallet hands back, under an id that is its own, is another transaction.
+/// Nothing else guards it, since its signatures are a node's to verify.
+#[test]
+fn a_signed_safe_json_is_held_to_every_field_of_its_request() {
+    type Edit = fn(
+        &mut kassigner_kaspa::safe_json::Header<'_>,
+        &mut Vec<TransactionInput<'_>>,
+        &mut Vec<EntryDetails>,
+        &mut Vec<TransactionOutput<'_>>,
+    );
+    const OTHER_SCRIPT: [u8; 34] = [0x20; 34];
+    let edits: [(&str, Edit); 21] = [
+        ("another transaction's coin", |_, i, _, _| {
+            i[1].previous_outpoint.transaction_id[0] ^= 1;
+        }),
+        ("another output of the same transaction", |_, i, _, _| {
+            i[1].previous_outpoint.index += 1;
+        }),
+        ("the sequence", |_, i, _, _| i[1].sequence = 1),
+        ("the signature operations", |_, i, _, _| {
+            i[1].sig_op_count ^= 1
+        }),
+        ("the compute budget", |_, i, _, _| i[1].compute_budget += 1),
+        ("the coin's amount", |_, i, _, _| {
+            i[1].utxo_entry.amount += 1
+        }),
+        ("the coin's script", |_, i, _, _| {
+            i[1].utxo_entry.script_public_key.script = &OTHER_SCRIPT;
+        }),
+        ("the coin's script version", |_, i, _, _| {
+            i[1].utxo_entry.script_public_key.version = 1;
+        }),
+        ("the version", |h, _, _, _| h.version ^= 1),
+        ("the lock time", |h, _, _, _| h.lock_time += 1),
+        ("the subnetwork", |h, _, _, _| h.subnetwork_id[0] ^= 1),
+        ("the gas", |h, _, _, _| h.gas += 1),
+        ("the payload", |h, _, _, _| h.payload = &[1]),
+        ("a coin more", |_, i, d, _| {
+            let mut more = i[1];
+            more.previous_outpoint.index += 7;
+            i.push(more);
+            d.push(d[1]);
+        }),
+        ("a coin less", |_, i, d, _| {
+            i.pop();
+            d.pop();
+        }),
+        ("an entry's DAA score", |_, _, d, _| {
+            d[1].block_daa_score += 1;
+        }),
+        ("an output's value", |_, _, _, o| o[0].value -= 1),
+        ("an output's script", |_, _, _, o| {
+            o[0].script_public_key.script = &OTHER_SCRIPT;
+        }),
+        ("an output's binding", |_, _, _, o| {
+            o[0].covenant = match o[0].covenant {
+                Some(_) => None,
+                None => Some(kassigner_kaspa::tx::CovenantBinding {
+                    authorizing_input: 0,
+                    covenant_id: [9; 32],
+                }),
+            };
+        }),
+        ("an output more", |_, _, _, o| o.push(o[0])),
+        ("an output less", |_, _, _, o| {
+            o.pop();
+        }),
+    ];
+    // Version 0, and version 1, whose inputs commit a compute budget.
+    let [single, _, _] = the_three(safe_request);
+    let [_, bound] = covenant_requests(safe_request);
+    for (_, request) in [single.unwrap(), bound.unwrap()] {
+        let signed = wallet_signs_safe_json(&request, &[vec![0x41; 66], vec![0x41; 66]]);
+        assert_eq!(edited_safe_json(&signed, |_, _, _, _| {}), signed);
+        app_finalizes_safe_json(&request, &signed).expect("the request's own");
+        for (what, edit) in edits {
+            let other = edited_safe_json(&signed, edit);
+            assert_ne!(other, signed, "{what}");
+            assert_eq!(
+                app_finalizes_safe_json(&request, &other).err(),
+                Some(ReplyError::NotTheRequest),
+                "{what}"
+            );
+        }
+    }
+}
+
+/// A bundle reply with a signature that does not verify, or another sighash
+/// type, is refused by name wherever an app hands it in first: read, merged
+/// or finished.
+#[test]
+fn a_bundle_reply_is_verified_wherever_it_is_taken() {
+    use kassigner_protocol::check::Error;
+    let [single, _, _] = the_three(bundle_request);
+    let request = single.expect("built").1;
+    let reply = unit_signs_bundle(&request, &wallet(ABANDON12));
+    app_finalizes_bundle(&request, &reply).expect("finished");
+    let doc = String::from_utf8(unwrap(&reply)).unwrap();
+    assert_eq!(doc.matches("\"schnorr\":\"").count(), 2, "both inputs");
+
+    let mut wrong = doc.clone().into_bytes();
+    let at = doc.rfind("\"schnorr\":\"").unwrap() + 11;
+    wrong[at] = if wrong[at] == b'0' { b'1' } else { b'0' };
+    let typed = doc.rfind("\"sighashType\":1").unwrap() + 14;
+    let mut none = doc.clone().into_bytes();
+    none[typed] = b'2';
+    for (doc, refused) in [
+        (wrong, Error::BadSignature { input: 1 }),
+        (none, Error::SighashNotAll { input: 1 }),
+    ] {
+        let other = envelope(&doc);
+        let refused = Some(BundleError::Check(refused));
+        assert_eq!(app_reads_bundle(&request, &other).err(), refused, "read");
+        assert_eq!(
+            app_merges_bundles(&request, &[&other]).err(),
+            refused,
+            "merged"
+        );
+        assert_eq!(
+            app_finalizes_bundle(&request, &other).err(),
+            refused,
+            "finished"
+        );
+    }
+}
+
+/// `prepare` refuses an input that commits too few signature operations, and
+/// a signature already there that does not verify; one that does is passed.
+#[test]
+fn prepare_checks_what_an_input_already_holds() {
+    use kassigner_protocol::check::Error;
+    let doc = String::from_utf8(unwrap(PSKB_SEND)).unwrap();
+    assert_eq!(doc.matches("\"sigOpCount\":1").count(), 1);
+    let none = envelope(
+        doc.replace("\"sigOpCount\":1", "\"sigOpCount\":0")
+            .as_bytes(),
+    );
+    assert_eq!(
+        app_prepares(&none, &[]).err(),
+        Some(BundleError::Check(Error::NoSigOp { input: 0 }))
+    );
+    let (_, prepared) = app_prepares(PSKB_SEND, &[]).expect("prepared");
+    let signed = unit_signs_bundle(&prepared, &wallet(ABANDON12));
+    app_prepares(&signed, &[]).expect("a good signature passes");
+    let mut doc = unwrap(&signed);
+    let at = String::from_utf8(doc.clone())
+        .unwrap()
+        .find("\"schnorr\":\"")
+        .expect("signed")
+        + 11;
+    doc[at] = if doc[at] == b'0' { b'1' } else { b'0' };
+    assert_eq!(
+        app_prepares(&envelope(&doc), &[]).err(),
+        Some(BundleError::Check(Error::BadSignature { input: 0 }))
     );
 }
 

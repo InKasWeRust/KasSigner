@@ -192,12 +192,52 @@ pub fn sign(
     sig[..32].copy_from_slice(&rx);
     sig[32..].copy_from_slice(&s.to_bytes());
 
-    // Verify before releasing: a faulted signature is not merely invalid,
-    // it can disclose the key. One verification.
-    if !bip340::verify(&px, message, &sig) {
+    verified(&px, message, &mut sig)
+}
+
+/// The finished bytes as a [`Signature`], once they verify against the
+/// signer's own public key: a faulted signature is not merely invalid, it can
+/// disclose the key. [`sign`]'s only way to a [`Signature`].
+///
+/// # Errors
+///
+/// `VerificationFailed`, with `sig` wiped.
+fn verified(
+    public_key: &[u8; XONLY_SIZE],
+    message: &[u8; 32],
+    sig: &mut [u8; SIGNATURE_SIZE],
+) -> Result<Signature, SignError> {
+    if !bip340::verify(public_key, message, sig) {
         sig.zeroize();
         return Err(SignError::VerificationFailed);
     }
+    Ok(Signature(*sig))
+}
 
-    Ok(Signature(sig))
+#[cfg(test)]
+mod tests {
+    use super::{verified, SignError, Signature, SIGNATURE_SIZE};
+    use crate::kat::{BIP340_PUBLIC_KEY, BIP340_SIGNATURE};
+
+    /// BIP340's vector 0 is released as it is; with one bit changed, in
+    /// either half, it is refused and its bytes wiped.
+    #[test]
+    fn a_signature_that_does_not_verify_is_wiped_not_released() {
+        let message = [0u8; 32];
+        let mut sig = BIP340_SIGNATURE;
+        assert_eq!(
+            verified(&BIP340_PUBLIC_KEY, &message, &mut sig),
+            Ok(Signature(BIP340_SIGNATURE))
+        );
+        for at in [0, SIGNATURE_SIZE - 1] {
+            let mut sig = BIP340_SIGNATURE;
+            sig[at] ^= 1;
+            assert_eq!(
+                verified(&BIP340_PUBLIC_KEY, &message, &mut sig),
+                Err(SignError::VerificationFailed),
+                "byte {at}"
+            );
+            assert_eq!(sig, [0u8; SIGNATURE_SIZE], "byte {at}: wiped");
+        }
+    }
 }

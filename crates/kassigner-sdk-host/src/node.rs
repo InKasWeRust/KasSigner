@@ -22,12 +22,18 @@
 //! ```
 //!
 //! The ids are the app's, any `u32`, and come back on the answers.
+//!
+//! The coins of a covenant come in pages
+//! ([`get_utxos_by_covenant_ids`](Node::get_utxos_by_covenant_ids)). An
+//! [`Answer`] with a `next_cursor` has more after it: the same request with
+//! that cursor asks for them.
 
-use kassigner_sdk::node::{self, Call, Encoding, Kind, Message, Params};
+use kassigner_kaspa::tx::ScriptPublicKey;
+use kassigner_sdk::node::{self, Call, Cursor, Encoding, Index, Kind, Message, Params};
 
 use crate::reply::Finalized;
 use crate::request::Coin;
-use crate::{hex, Fault};
+use crate::{hex, unhex, Fault};
 
 /// A node's wRPC port, by the encoding it speaks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,6 +114,58 @@ impl Node {
         Ok(out)
     }
 
+    /// Request `id`, `getUtxosByCovenantIds`: a page of the coins bound to
+    /// `covenant_ids`, hex, which a node of 2.3.0 or later answers when run
+    /// with `--utxoindex` and `--covenant-index`.
+    ///
+    /// Only coins locked by one of `scripts`, of script version 0, unless it
+    /// is empty, and accepted from `from_daa_score` to `to_daa_score`, both
+    /// included, if given. `cursor` is the last answer's `next_cursor`, with
+    /// everything else as it was in that request; none asks for the first
+    /// page. `budget` is how much work the node may do for the page, 10 for
+    /// each search and 1 for each coin, 1,000 if none: a page can come back
+    /// empty and still have a next one.
+    ///
+    /// # Errors
+    ///
+    /// An id that is not 32 bytes of hex; `Malformed { at }` for a `cursor`
+    /// that is not one; `TooLong` for more than 5,000 ids or scripts or a
+    /// `budget` over 5,000, which a node refuses.
+    #[allow(clippy::too_many_arguments)] // The node's own parameters.
+    pub fn get_utxos_by_covenant_ids(
+        &self,
+        id: u32,
+        covenant_ids: &[String],
+        scripts: &[Vec<u8>],
+        from_daa_score: Option<u64>,
+        to_daa_score: Option<u64>,
+        cursor: Option<&str>,
+        budget: Option<u32>,
+    ) -> Result<Vec<u8>, Fault> {
+        let covenant_ids: Vec<[u8; 32]> = covenant_ids
+            .iter()
+            .map(|id| unhex(id))
+            .collect::<Result<_, _>>()?;
+        let scripts: Vec<ScriptPublicKey<'_>> = scripts
+            .iter()
+            .map(|script| ScriptPublicKey { version: 0, script })
+            .collect();
+        let cursor = cursor
+            .map(|text| Cursor::read(text.as_bytes()).map_err(Fault::of))
+            .transpose()?;
+        self.request(
+            id,
+            &Params::GetUtxosByCovenantIds {
+                covenant_ids: &covenant_ids,
+                scripts: &scripts,
+                from_daa_score,
+                to_daa_score,
+                cursor,
+                budget,
+            },
+        )
+    }
+
     /// Read `message`, which arrived from the node.
     ///
     /// # Errors
@@ -136,11 +194,22 @@ pub struct Answer {
     pub server_info: Option<ServerInfo>,
     /// On a `getFeeEstimate` reply.
     pub fee_estimate: Option<FeeEstimate>,
-    /// On a `getUtxosByAddresses` reply, every coin, in the node's order.
+    /// On a `getUtxosByAddresses` reply, every coin, in the node's order; on a
+    /// `getUtxosByCovenantIds` reply, the page's.
     pub utxos: Option<Vec<Utxo>>,
     /// On a `submitTransaction` reply, the id of the transaction the node
     /// accepted, hex.
     pub transaction_id: Option<String>,
+    /// On a `getUtxosByCovenantIds` reply, where the next page starts, to hand
+    /// back as it is; none on the last page. Go by this and not by `utxos`: a
+    /// page can be empty with more after it.
+    pub next_cursor: Option<String>,
+    /// On an error for want of an index, the one the node runs without:
+    /// `utxo` (`--utxoindex`) or `covenant` (`--covenant-index`, which needs
+    /// the other). So either one, to `getUtxosByCovenantIds`, is a node with no
+    /// covenant index. With the index and nothing to list, a node answers with
+    /// empty `utxos`.
+    pub missing_index: Option<String>,
 }
 
 impl Answer {
@@ -162,6 +231,14 @@ impl Answer {
             fee_estimate: None,
             utxos: None,
             transaction_id: None,
+            next_cursor: None,
+            missing_index: m.missing_index().map(|i| {
+                match i {
+                    Index::Utxo => "utxo",
+                    Index::Covenant => "covenant",
+                }
+                .to_string()
+            }),
         };
         if m.kind != Kind::Reply {
             return Ok(a);
@@ -184,6 +261,15 @@ impl Answer {
             Some(Call::SubmitTransaction) => {
                 a.transaction_id = Some(hex(&m.transaction_id().map_err(Fault::of)?));
             }
+            Some(Call::GetUtxosByCovenantIds) => {
+                let page = m.page().map_err(Fault::of)?;
+                a.utxos = Some(page.utxos.map(|u| Utxo::of(&u)).collect());
+                if let Some(cursor) = page.next_cursor {
+                    let mut text = vec![0u8; cursor.text_len().map_err(Fault::of)?];
+                    cursor.text(&mut text).map_err(Fault::of)?;
+                    a.next_cursor = Some(crate::watch::text(&text));
+                }
+            }
             None => {}
         }
         Ok(a)
@@ -201,7 +287,9 @@ pub struct ServerInfo {
     /// The network it follows, as it names itself, such as `mainnet` or
     /// `testnet-10`. An app refuses any but `mainnet`.
     pub network: String,
-    /// Whether it keeps the UTXO index `getUtxosByAddresses` needs.
+    /// Whether it keeps the UTXO index `getUtxosByAddresses` needs. It says
+    /// nothing of the covenant index: only `getUtxosByCovenantIds` tells
+    /// ([`Answer::missing_index`]).
     pub has_utxo_index: bool,
     /// Whether it has caught up; until then what it lists may be stale.
     pub is_synced: bool,
@@ -263,10 +351,11 @@ impl FeeEstimate {
     }
 }
 
-/// A coin an address holds: upstream's `RpcUtxosByAddressesEntry`.
+/// A coin an address holds, or one bound to a covenant: upstream's
+/// `RpcUtxosByAddressesEntry` and `RpcUtxosByCovenantIdsEntry`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Utxo {
-    /// The address asked about that holds it; a node may leave it out.
+    /// The address that holds it; a node may leave it out.
     pub address: Option<String>,
     /// The output it is: its transaction's id, hex, and its index.
     pub transaction_id: String,
@@ -280,7 +369,9 @@ pub struct Utxo {
     pub block_daa_score: u64,
     /// A block reward, which matures before it can be spent.
     pub is_coinbase: bool,
-    /// The covenant it is bound to, hex; a request spends no bound coin.
+    /// The covenant it is bound to, hex. A request spends such a coin when an
+    /// output continues its covenant, or when it is told it may end one
+    /// ([`RequestBuilder::end_covenants`](crate::request::RequestBuilder::end_covenants)).
     pub covenant_id: Option<String>,
 }
 

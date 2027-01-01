@@ -317,6 +317,18 @@ const V107_CARD_WORDS: [u8; 24] = [
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0,
 ];
 
+/// The same words in the layout a unit writes, `KAS\x06`, under the same key,
+/// salt and nonce: made by a program outside this tree, from the written
+/// format, with OpenSSL's AES-GCM. So a fault the writer and the reader
+/// share shows too.
+const V1_CARD: [u8; 77] = [
+    0x4b, 0x41, 0x53, 0x06, 0x01, 0x01, 0x01, 0x18, 0x00, 0x71, 0x77, 0x7f, 0x85, 0x8d, 0x93, 0x9b,
+    0xa1, 0xa9, 0xaf, 0xb7, 0xbd, 0xc5, 0xcb, 0xd3, 0xd9, 0xd2, 0xdf, 0xea, 0xf7, 0x06, 0x13, 0x1e,
+    0x2b, 0x3a, 0x47, 0x52, 0x5f, 0x54, 0xd5, 0xf2, 0xa8, 0x87, 0xac, 0xb7, 0x6a, 0xcb, 0x51, 0xcd,
+    0xbf, 0xf1, 0x00, 0x91, 0x7a, 0x7b, 0x2e, 0xf7, 0x83, 0xcc, 0x0b, 0x49, 0xe1, 0xfa, 0x79, 0x98,
+    0xd9, 0xd9, 0xaa, 0x97, 0xbd, 0x37, 0x63, 0x48, 0xad, 0x4e, 0x48, 0x89, 0x5d,
+];
+
 /// Sealing and opening a backup: the cipher, the password's derivation and
 /// the container. A wrong answer here is silent: cards a wrong cipher writes
 /// open on no other unit.
@@ -329,8 +341,7 @@ const V107_CARD_WORDS: [u8; 24] = [
 ///    100,000 are longer than a boot can spend.
 /// 5. The seed backup a v1.0.7 unit wrote, opened with its key: its words.
 /// 6. Those words sealed in the current layout under the same key, salt and
-///    nonce, and opened again: a round trip, holding the written layout to
-///    the read one.
+///    nonce: [`V1_CARD`] byte for byte, and opened again to the words.
 ///
 /// Argon2id is [`argon2id`], as it needs memory lent.
 pub fn container() -> (u32, u32) {
@@ -387,7 +398,7 @@ pub fn container() -> (u32, u32) {
                 card.nonce,
                 &mut file,
             );
-            if sealed == Ok(file.len()) {
+            if sealed == Ok(file.len()) && file == V1_CARD {
                 if let Ok(c) = parse(&file) {
                     let opened = open_with_key(&c, &V107_CARD_KEY, &mut words);
                     if matches!(opened, Ok(o) if o.purpose == Purpose::Seed && o.layout == Layout::V1)

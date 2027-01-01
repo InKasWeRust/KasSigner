@@ -5,20 +5,21 @@
 #
 # Makes the esp-hal fork for the ESP32-P4 units. Upstream esp-hal serves
 # chip revision v3.x; rev1.3 silicon (ROM ECO2) it refuses
-# (`min-chip-revision` 300) and mis-serves in five places. Fetches the six
-# crates the root `[patch.crates-io]` names, refuses any whose SHA-256
-# differs from the crates.io index's, unpacks them here, applies
-# `eco2-fix.patch` and two I2S `sed` edits, and checks every fix. The
-# checksums make the gitignored folders the same on every machine, as the
-# lock file does for other crates.
+# (`min-chip-revision` 300) and mis-serves in five places. On both
+# revisions, upstream can wait for ever for an SD card, and for a DMA
+# transfer to start. Fetches the six crates the root `[patch.crates-io]`
+# names, refuses any whose SHA-256 differs from the crates.io index's,
+# unpacks them here, applies `eco2-fix.patch` and two I2S `sed` edits, and
+# checks every fix. The checksums make the gitignored folders the same on
+# every machine, as the lock file does for other crates.
 #
-# The fixes are on only in a build whose minimum chip revision,
+# The five rev1.3 fixes are on only in a build whose minimum chip revision,
 # `ESP_HAL_CONFIG_MIN_CHIP_REVISION`, is below v3.0: the `p4` lines set 0,
 # for rev1.3. The patched build scripts of esp-hal, esp-sync and esp-rom-sys
 # read it and set `kassigner_eco2` (`KASSIGNER_ECO2` in the linker scripts);
 # esp-hal exports it as `esp_hal::KASSIGNER_ECO2`, for the board crate's
-# checks. The `p4v3` lines set 301, v3.1, and get esp-hal as published; the
-# 360 MHz preset is there, unused.
+# checks. The `p4v3` lines set 301, v3.1, and get esp-hal as published but
+# for the limits on those waits; the 360 MHz preset is there, unused.
 #
 # Run it once after a clone, before any cargo command (the Docker build
 # does): the patch table covers the whole workspace, so nothing resolves
@@ -51,6 +52,19 @@
 #   esp-hal/src/clock/mod.rs              as ESP-IDF sets below rev 3.0, and
 #                                         `max()` returns it: v3's 400 runs
 #                                         past ECO2's rating
+#
+# And the sixth, limits in time for every P4 build, by `esp32p4`:
+#   esp-hal/src/dma/mod.rs                a started TX channel (a sound, each
+#                                         part of a picture) was waited for
+#                                         with no limit. After 100 ms it is
+#                                         stopped and reset, an error
+#   esp-hal/src/sdmmc/mod.rs              the blocking SD host's waits have a
+#                                         limit in time: a card busy between
+#                                         two blocks held the data phase for
+#                                         ever, and the wait after a write was
+#                                         a count of tries. After a wait is
+#                                         cut the host is reset, so the next
+#                                         session can start
 set -eu
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -105,7 +119,9 @@ rm -f "$HERE/esp-sync/build.rs.orig" \
       "$HERE/esp-rom-sys/build.rs.orig" \
       "$HERE/esp-rom-sys/ld/esp32p4-eco2/rom-functions.x.orig" \
       "$HERE/esp-hal/build.rs.orig" \
+      "$HERE/esp-hal/src/dma/mod.rs.orig" \
       "$HERE/esp-hal/src/lib.rs.orig" \
+      "$HERE/esp-hal/src/sdmmc/mod.rs.orig" \
       "$HERE/esp-hal/ld/esp32p4/memory.x.orig" \
       "$HERE/esp-hal/src/soc/esp32p4/clocks.rs.orig" \
       "$HERE/esp-hal/src/clock/mod.rs.orig"
@@ -155,9 +171,25 @@ check "$I2S_FILE"                            "KASSIGNER ECO2: XTAL"      2
 check "$SCLK_FILE"                           "I2S runs on XTAL"          1
 check esp-hal/src/soc/esp32p4/clocks.rs      "KASSIGNER ECO2"            2
 check esp-hal/src/clock/mod.rs               "all(esp32p4, kassigner_eco2)"  1
+# The start of a DMA transfer: the limit, on for every P4, and the channel
+# stopped and reset (published, `reset` is there once).
+DMA_FILE=esp-hal/src/dma/mod.rs
+check "$DMA_FILE"                            '#\[cfg(esp32p4)\]'         4
+check "$DMA_FILE"                            "start.elapsed() > START_LIMIT"  1
+check "$DMA_FILE"                            "self.tx_impl.stop();"      1
+check "$DMA_FILE"                            "self.tx_impl.reset();"     2
+check "$DMA_FILE"                            "return Err(DmaError::Timeout)"  1
+# The SD host: each limit where it is used, and the reset after a cut.
+SD_FILE=esp-hal/src/sdmmc/mod.rs
+check "$SD_FILE"                             "cfg!(esp32p4) && start.elapsed() > limit"  1
+check "$SD_FILE"                             "cfg!(esp32p4) && start.elapsed() > STEP_LIMIT"  1
+check "$SD_FILE"                             "return poll_until_timeout(STEP_LIMIT, ready)"  1
+check "$SD_FILE"                             "return poll_until_timeout(CARD_BUSY \* 2, ready)"  1
+check "$SD_FILE"                             "  poll_card(|| "            2
+check "$SD_FILE"                             "session.reset_after_timeout(slot)"  1
 if find "$HERE" -name '*.rej' | grep -q .; then
     echo "fork.sh: a hunk was rejected" >&2
     exit 1
 fi
 
-echo "fork ready in $HERE: six crates from crates.io, five fixes in place, on below chip revision v3.0"
+echo "fork ready in $HERE: six crates from crates.io, five fixes in place, on below chip revision v3.0, and the limits on the SD host's waits and a DMA transfer's start, on for every P4"

@@ -369,6 +369,22 @@ fn the_xprv_text_form_is_upstreams() {
     assert!(ExtendedPrivateKey::from_text(&text[..n]).is_err());
 }
 
+/// The same refused as text: BIP32's own invalid vectors (test vector 5) for
+/// a private key at depth 0 with a parent fingerprint, then a child number.
+#[test]
+fn a_master_key_s_text_names_no_parent() {
+    for text in [
+        "xprv9s2SPatNQ9Vc6GTbVMFPFo7jsaZySyzk7L8n2uqKXJen3KUmvQNTuLh3fhZMBoG3G4ZW1N2kZuHEPY53qmbZzCHshoQnNf4GvELZfqTUrcv",
+        "xprv9s21ZrQH4r4TsiLvyLXqM9P7k1K3EYhA1kkD6xuquB5i39AU8KF42acDyL3qsDbU9NmZn6MsGSUYZEsuoePmjzsB3eFKSUEh3Gu1N3cqVUN",
+    ] {
+        assert_eq!(
+            ExtendedPrivateKey::from_text(text.as_bytes()).err(),
+            Some(Bip32Error::NotAMaster),
+            "{text}"
+        );
+    }
+}
+
 /// A master key names no parent and no child number: BIP32's own invalid
 /// vectors refuse a key at depth 0 with either.
 #[test]

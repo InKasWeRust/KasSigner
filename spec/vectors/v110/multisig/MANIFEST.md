@@ -37,8 +37,9 @@ that wallet stores and shows:
   wallet stored, the same in every member's wallet; and for each member its
   `cosigner_index` and the first three `receive` and `change` addresses its
   own address managers derive.
-- `one_of_one_script_addresses`: each key's 1-of-1 script address at branch
-  0, by rusty-kaspa's `create_multisig_address`. No rusty-kaspa wallet derives
+- `one_of_one_script_addresses`: the first three `receive` and `change`
+  addresses of each key's 1-of-1 script, at branch 0, by rusty-kaspa's
+  `create_multisig_address`. No rusty-kaspa wallet derives
   these for a group of one key (it gives the key's address, `kaspa:q…`); they
   are the addresses KasSigner v1.0.6 to v1.1.1 gave such a group.
 

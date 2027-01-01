@@ -8,11 +8,24 @@
 //! What a unit checks without a key: a request on arrival, a reply when it
 //! is read back. The device's policy over level 0's facts, kept here so a
 //! companion applies the same rules before a unit sees a request and checks
-//! a reply the same way.
+//! a reply the same way. Some of a unit's refusals are made elsewhere, in
+//! `kassigner-fw`, and what they refuse passes these rules, in a companion's
+//! `prepare` too:
 //!
-//! - [`transaction`]: rusty-kaspa 2.3.0's rules on the whole transaction:
-//!   its checks in isolation, a node's standard outputs, the fee and the
-//!   covenant bindings.
+//! - a payload, on arrival (`flow/scanning.rs`);
+//! - a storage mass over a block's limit, as the review is made (`review.rs`).
+//!   The SDK's request builder and finisher check it too, `prepare` does not;
+//! - more pages than a review has room for, 20, there too;
+//! - a signed reply too long for the screen, a bundle's in practice, as the
+//!   reply is planned before the review (`reply.rs`).
+//!
+//! What is here:
+//!
+//! - [`transaction`]: rusty-kaspa 2.3.0's rules on the whole transaction: of
+//!   its checks in isolation the output values, an outpoint spent twice and
+//!   the version with its fields; then a node's standard outputs, the fee
+//!   and the covenant bindings. Not its gas and subnetwork checks: a unit
+//!   refuses any gas and any subnetwork but the native one in its review.
 //! - [`multisig`]: at most [`MAX_MULTISIG_KEYS`] keys, a threshold of at
 //!   least one and no key twice ([`crate::group::repeated_key`]); Kaspa
 //!   allows twenty keys and a threshold of zero. This bounds the keys a

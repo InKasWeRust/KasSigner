@@ -28,8 +28,9 @@
 //!
 //! What is kept belongs to one group: the holder clears it when its group
 //! changes, since nothing here can tell two groups of `n` keys apart.
-//! Public keys only, so nothing needs wiping. At most [`MAX`] keys at
-//! [`MAX`] branches and two chains: 50 keys, 3,800 bytes.
+//! Public keys only, and cleared all the same, since they name the group.
+//! At most [`MAX`] keys at [`MAX`] branches and two chains: 50 keys, 3,800
+//! bytes.
 
 use kassigner_kaspa::bip32_public::{Bip32Error, ChildNumber, ExtendedPublicKey};
 use kassigner_protocol::group::Group;

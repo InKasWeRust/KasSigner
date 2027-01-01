@@ -25,15 +25,6 @@ pub(crate) fn on_seeds(f: &Flow<'_, 6>, t: seeds::Target) -> Event<'static> {
     tap_in(seeds::zone(SCALE, &rows, 6, 0, t).expect("on the seeds screen"))
 }
 
-/// A generator that has died.
-struct Dead;
-
-impl Entropy for Dead {
-    fn fill(&mut self, _: &mut [u8]) -> Result<(), entropy::Error> {
-        Err(entropy::Error::Unhealthy)
-    }
-}
-
 /// A second seed, for the tests that hold two.
 fn other_seedqr() -> Vec<u8> {
     let m = bip39::from_entropy(&[9u8; 16]).unwrap();
@@ -224,13 +215,13 @@ fn a_seed_is_deleted_only_on_delete() {
             hold: None
         }
     );
-    f.step(answer(dialog::Target::Cancel), &mut Live);
+    f.touch(answer(dialog::Target::Cancel));
     assert_eq!(f.state(), State::Seeds { page: 0 });
     assert_eq!(f.seed_count(), 1);
 
     // A tap on Delete arms it, deleting nothing.
     f.step(del, &mut Live);
-    let out = f.step(delete, &mut Live);
+    let out = f.touch(delete);
     assert_eq!(
         out.screen,
         Screen::Deleting {
@@ -255,7 +246,7 @@ fn a_seed_is_deleted_only_on_delete() {
 
     // Slid off before the time: kept.
     f.step(del, &mut Live);
-    f.step(delete, &mut Live);
+    f.touch(delete);
     f.step(Event::Press { x, y }, &mut Live);
     f.step(Event::Drag { x: ox, y: oy }, &mut Live);
     assert_eq!(f.state(), State::Seeds { page: 0 });
@@ -266,7 +257,7 @@ fn a_seed_is_deleted_only_on_delete() {
 
     // Held for the time: gone, with its wallet.
     f.step(del, &mut Live);
-    f.step(delete, &mut Live);
+    f.touch(delete);
     let t = 1_000_000;
     f.step(Event::Tick { now_us: t }, &mut Live);
     f.step(Event::Press { x, y }, &mut Live);
@@ -398,7 +389,7 @@ fn a_loaded_seed_takes_its_passphrase_from_the_keyboard() {
         f.step(key(2, keyboard::Key::Space), &mut Live);
     };
 
-    // Typed twice the same: stored with it, and both wiped.
+    // Typed twice the same, and read: stored with it, and both wiped.
     type_ab1(&mut f);
     assert_eq!(
         f.keyboard_note(),
@@ -409,6 +400,7 @@ fn a_loaded_seed_takes_its_passphrase_from_the_keyboard() {
     type_ab1(&mut f);
     assert_eq!(f.typed(), ("aB 1", 3));
     f.step(key(2, keyboard::Key::Ok), &mut Live);
+    use_typed(&mut f);
     assert!(matches!(f.state(), State::Opening { .. }));
     assert_eq!(f.typed(), ("", 0));
     let seed = f.seed(0).expect("stored");
@@ -433,6 +425,63 @@ fn a_loaded_seed_takes_its_passphrase_from_the_keyboard() {
         assert_eq!(f.typed(), ("", 0));
         assert!(!f.holds_secret(), "the first entry wiped too");
     }
+}
+
+/// **While "No match" shows, OK does nothing**: a double tap on the OK that
+/// found it would store the seed with no passphrase. A character, Space or
+/// the page key takes it away; OK on an empty line then stores the seed with
+/// none, and the same passphrase typed twice with it.
+#[test]
+fn ok_does_nothing_while_no_match_shows() {
+    use keyboard::Key;
+    // "a", then "b": no match, and OK twice more changes nothing.
+    fn no_match(m: &mut Memory) -> Flow<'_, 6> {
+        let mut f = booted(m, &[]);
+        f.step(scan(), &mut Live);
+        f.step(Event::Code(&seedqr()), &mut Live);
+        f.touch(answer(dialog::Target::Accept));
+        let mut out = None;
+        for k in [Key::Char(b'a'), Key::Ok, Key::Char(b'b'), Key::Ok] {
+            out = Some(f.touch(key(0, k)));
+        }
+        let said = out.expect("four keys").screen;
+        for tap in ["the second tap", "the third"] {
+            let out = f.touch(key(0, Key::Ok));
+            assert_eq!(f.seed_count(), 0, "{tap} on OK stored the seed");
+            assert_eq!(f.state(), State::Passphrase { page: 0 }, "{tap}");
+            assert_eq!(f.keyboard_note(), Some(keyboard::Note::NoMatch), "{tap}");
+            assert_eq!(out.screen, said, "{tap}: the same screen");
+        }
+        f
+    }
+
+    // Each key that takes it away, back to an empty line, then OK.
+    for (keys, page) in [
+        (&[Key::Char(b'a'), Key::Delete][..], 0),
+        (&[Key::Space, Key::Delete], 0),
+        (&[Key::Page], 1),
+    ] {
+        let mut m = Memory::new();
+        let mut f = no_match(&mut m);
+        for &k in keys {
+            f.touch(key(0, k));
+            assert_ne!(f.keyboard_note(), Some(keyboard::Note::NoMatch), "{k:?}");
+        }
+        assert_eq!(f.typed(), ("", 0));
+        f.touch(key(page, Key::Ok));
+        let seed = f.seed(0).expect("stored");
+        assert!(!seed.passphrase, "with none, after {keys:?}");
+    }
+
+    let mut m = Memory::new();
+    let mut f = no_match(&mut m);
+    for _ in 0..2 {
+        f.touch(key(0, Key::Char(b'a')));
+        f.touch(key(0, Key::Ok));
+    }
+    use_typed(&mut f);
+    let seed = f.seed(0).expect("stored");
+    assert!(seed.passphrase, "with the one typed twice");
 }
 
 /// A passphrase stops at 64 characters and says so: its count beside the
@@ -491,9 +540,15 @@ fn a_passphrase_at_its_limit_says_so_and_takes_no_more() {
             assert_eq!(f.keyboard_note(), Some(keyboard::Note::Again));
         }
     }
+    assert_eq!(
+        f.state(),
+        State::UseTyped { password: false },
+        "64 and 64 match"
+    );
+    use_typed(&mut f);
     assert!(
         matches!(f.state(), State::Opening { .. }),
-        "64 and 64 match"
+        "and all 64 are stored"
     );
 }
 
@@ -618,6 +673,7 @@ fn a_new_seed_takes_a_passphrase_typed_twice() {
     press(&mut f, keyboard::Key::Ok);
     type_on(&mut f, b"one");
     press(&mut f, keyboard::Key::Ok);
+    use_typed(&mut f);
     assert_eq!(f.seed_count(), 1);
     opened(&mut f);
     let seed = f.seed(0).expect("the seed");
@@ -876,7 +932,7 @@ fn the_last_seed_takes_the_index_and_digits_with_it() {
     // Slot 0 deleted: Delete, then held for the time.
     fn delete_first(f: &mut Flow<'_, 6>, t: u64) {
         f.step(on_seeds(f, seeds::Target::Delete(0)), &mut Live);
-        f.step(answer(dialog::Target::Accept), &mut Live);
+        f.touch(answer(dialog::Target::Accept));
         let Event::Tap { x, y } = answer(dialog::Target::Accept) else {
             unreachable!()
         };

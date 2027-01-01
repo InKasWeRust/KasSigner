@@ -66,7 +66,8 @@ pub enum Refusal {
     /// The reply did not check out when read back.
     NotVerified(reply::Unverified),
     /// The request's bytes changed since its review started (by SHA-256, at
-    /// CONFIRM SEND? and at signing): nothing signed.
+    /// CONFIRM SEND?, and before and after signing), or a message's since its
+    /// first page was shown: no signature leaves the unit.
     RequestChanged,
     /// A SeedQR or seed words with a bad checksum or digit, or not 12 or 24
     /// words.
@@ -132,6 +133,11 @@ pub enum Refusal {
     MessageNotSigned,
     /// The camera stopped giving pictures while it was on.
     NoCamera,
+    /// A transmission in more frames than the unit's scan holds.
+    TooManyFrames,
+    /// A descriptor typed to hide a backup under, with two spaces together:
+    /// the preview and a print cannot show how many there are.
+    TwoSpaces,
     /// A photo the steganography carriers could not take, by name.
     Stego(StegoError),
     /// Stego Import: neither carrier gave a payload. A wrong descriptor gives
@@ -139,8 +145,8 @@ pub enum Refusal {
     NoBackup,
     /// Stego Import: a payload that did not open under the descriptor.
     WrongDescriptor,
-    /// Stego Import: a layout this unit does not open, such as v1.0.5's
-    /// containers under one fixed salt.
+    /// Stego Import: a layout this unit does not open, such as the
+    /// containers of v1.0.4 and earlier, under one fixed salt.
     UnknownFormat,
 }
 
@@ -183,6 +189,7 @@ impl Refusal {
             Refusal::NoEntropy => refusal::NO_ENTROPY,
             Refusal::Declined => refusal::DECLINED,
             Refusal::NotSaved => refusal::NOT_SAVED,
+            Refusal::TwoSpaces => refusal::TWO_SPACES,
             Refusal::Stego(e) => match e {
                 StegoError::NotJpeg => refusal::NOT_A_JPEG,
                 StegoError::Progressive => refusal::PROGRESSIVE_JPEG,
@@ -199,6 +206,7 @@ impl Refusal {
             Refusal::TooLong => refusal::TOO_LONG,
             Refusal::MessageNotSigned => refusal::MESSAGE_NOT_SIGNED,
             Refusal::NoCamera => refusal::NO_CAMERA,
+            Refusal::TooManyFrames => refusal::TOO_MANY_FRAMES,
         }
     }
 }

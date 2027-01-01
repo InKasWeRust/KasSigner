@@ -31,8 +31,8 @@
 //!
 //! Its stack is a static handed to esp-hal, and the guard esp-hal returns is
 //! forgotten, since dropping it parks the core; core 1 stays in the decode
-//! worker. A core that will not start is not an error: the unit decodes on
-//! this core instead, slower, and [`Checks`] says so.
+//! worker. A core that will not start is not an error here: [`Checks`] says
+//! so, and the signer stops the unit on it, as nothing else decodes.
 
 use core::cell::RefCell;
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -90,7 +90,9 @@ pub type Device = RefCellDevice<'static, Recovering<I2c<'static, Blocking>>>;
 /// The camera's own bus.
 pub type CameraBus = I2c<'static, Blocking>;
 
-/// Bytes of stack the decode worker gets on the second core.
+/// Bytes of stack the decode worker gets on the second core: 48 KB. It
+/// peaked at 16,112 when measured, and the depth does not grow with the
+/// picture; the M5's says why.
 pub const CORE1_STACK_BYTES: usize = 49_152;
 
 /// The backlight level the unit comes up at.
@@ -354,8 +356,10 @@ pub fn bring_up(
     // backlight pin is left alone until LEDC takes it, dark, as v1.0.7 leaves
     // it: undriven, it keeps the backlight off.
     //
-    // The card's lines first, set idle with the clocks the SD specification
-    // asks for after power-up, while nothing else drives GPIO 38 and 39.
+    // The card's lines first: their output levels, set idle while nothing
+    // else drives GPIO 38 and 39. No clock reaches the card here, as the
+    // pins' outputs are not on yet; `sdhost` sends the ones the SD
+    // specification asks for after power-up when a card is first used.
     sdhost::sd_pre_init();
     delay.delay_millis(10);
     sdhost::sd_power_up_clocks();

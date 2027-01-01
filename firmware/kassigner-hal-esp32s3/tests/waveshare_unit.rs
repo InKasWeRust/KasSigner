@@ -23,7 +23,7 @@
 #![cfg(feature = "waveshare")]
 
 use kassigner_hal::display::{Backlight as Level, Size};
-use kassigner_hal_esp32s3::waveshare::{backlight, panel, touch};
+use kassigner_hal_esp32s3::waveshare::{backlight, panel, touch, touch_filter};
 
 /// The duty register is Q4, so a level shifts left by four. Without the
 /// shift a level gives a sixteenth of the brightness, which looks like a dim
@@ -46,6 +46,17 @@ fn off_is_dark_here() {
         0,
         "and one is not off"
     );
+}
+
+/// The touch filter's values: its rows on the panel, with four of margin on
+/// each side of those where almost all the touches nobody made were measured to
+/// begin, 108 to 130.
+#[test]
+fn the_touch_filter_has_the_measured_rows_and_their_margin() {
+    use touch_filter::{BOTTOM, SHORTEST_US, STILL_PX, TOP};
+    assert_eq!((TOP, BOTTOM), (108 - 4, 130 + 4));
+    assert_eq!((STILL_PX, SHORTEST_US), (6, 200_000));
+    const { assert!(BOTTOM < panel::SIZE.height) };
 }
 
 /// **A touch lands where the finger is, on a panel mounted turned.** The
@@ -71,8 +82,10 @@ fn the_touch_rotation_matches_the_panel_rotation() {
 
 /// A report off the panel is no point at all. The registers give twelve
 /// bits, so a report can exceed the panel; clamped onto the edge it would
-/// look like a real touch, and this unit's phantom touches are such reports.
-/// Every raw value on the panel lands on it; one past is dropped.
+/// look like a real touch. The touches nobody made that were measured on one of
+/// these boards in December 2026 are not such reports: they are on the panel,
+/// almost all on the rows `touch_filter` names. Every raw value on the panel
+/// lands on it; one past is dropped.
 #[test]
 fn a_report_off_the_panel_is_dropped() {
     let (w, h) = (panel::SIZE.width, panel::SIZE.height);
@@ -117,12 +130,14 @@ fn the_touch_pins_are_in_the_upper_register_bank() {
 }
 
 /// The touch controller on a bus whose reads go as scripted, then answer
-/// with no finger down. It keeps every register write.
+/// with no finger down. It keeps every register write, refused or not.
 #[derive(Default)]
 struct TouchBus {
     /// The reads to come, in order: `true` answers, `false` fails.
     reads: std::collections::VecDeque<bool>,
     writes: Vec<Vec<u8>>,
+    /// A register, and how many of its writes to come are refused.
+    refuse: (u8, u32),
 }
 
 impl embedded_hal::i2c::ErrorType for TouchBus {
@@ -144,7 +159,13 @@ impl embedded_hal::i2c::I2c for TouchBus {
         }
         for op in operations {
             match op {
-                embedded_hal::i2c::Operation::Write(b) if !read => self.writes.push(b.to_vec()),
+                embedded_hal::i2c::Operation::Write(b) if !read => {
+                    self.writes.push(b.to_vec());
+                    if b[0] == self.refuse.0 && self.refuse.1 > 0 {
+                        self.refuse.1 -= 1;
+                        return Err(embedded_hal::i2c::ErrorKind::Bus);
+                    }
+                }
                 embedded_hal::i2c::Operation::Write(_) => {}
                 embedded_hal::i2c::Operation::Read(buf) => buf.fill(0),
             }
@@ -153,18 +174,20 @@ impl embedded_hal::i2c::I2c for TouchBus {
     }
 }
 
-/// **After [`touch::RECONFIGURE_AFTER`] failed reads in a row the settings are
-/// written again; after one fewer they are not.**
+/// The touch driver's only write: the controller kept awake.
+const TOUCH_SETTING: [u8; 2] = [0xFE, 0x01];
+
+/// **After [`touch::RECONFIGURE_AFTER`] failed reads in a row the setting is
+/// written again; after one fewer it is not.**
 ///
 /// The bus frees itself (`i2c_bus`); the driver restores the controller's
-/// settings, which a controller reset behind the errors loses. Those three
-/// are its only writes.
+/// setting, which a controller reset behind the errors loses. It is the
+/// driver's only write.
 #[test]
-fn the_touch_settings_are_written_again_after_failed_reads() {
+fn the_touch_setting_is_written_again_after_failed_reads() {
     use kassigner_hal::input::{Error, State, Touch};
     use touch::WaveshareTouch;
 
-    const SETTINGS: [[u8; 2]; 3] = [[0x05, 0x60], [0x06, 0x30], [0xFE, 0x01]];
     for (failures, times) in [
         (0, 1),
         (touch::RECONFIGURE_AFTER - 1, 1),
@@ -185,13 +208,65 @@ fn the_touch_settings_are_written_again_after_failed_reads() {
             Ok(State::Idle),
             "the read after {failures} failures"
         );
-        let expect: Vec<Vec<u8>> = SETTINGS
-            .iter()
-            .cycle()
-            .take(SETTINGS.len() * times)
-            .map(|s| s.to_vec())
-            .collect();
+        let expect = vec![TOUCH_SETTING.to_vec(); times];
         assert_eq!(t.release().writes, expect, "{failures} failed reads");
+    }
+}
+
+/// **The touch setting counts as written only once it is taken**: refused, it
+/// is written again on the next good read, and not after that.
+#[test]
+fn a_refused_touch_setting_is_written_again() {
+    use kassigner_hal::input::{State, Touch};
+    use touch::WaveshareTouch;
+
+    for times in [1, 5] {
+        let mut t = WaveshareTouch::new(TouchBus {
+            refuse: (TOUCH_SETTING[0], times),
+            ..TouchBus::default()
+        });
+        for _ in 0..1000 {
+            assert_eq!(t.read(), Ok(State::Idle));
+        }
+        let writes = t.release().writes;
+        let expect = vec![TOUCH_SETTING.to_vec(); times as usize + 1];
+        assert_eq!(writes, expect, "refused {times} times");
+    }
+}
+
+/// **A controller that never takes the setting is not asked for ever**: the
+/// first time and five more, then no write on any read until reads fail as a
+/// reset makes them; then as many again.
+#[test]
+fn a_touch_setting_never_taken_is_given_up() {
+    use kassigner_hal::input::Touch;
+    use touch::WaveshareTouch;
+
+    let never = || TouchBus {
+        refuse: (TOUCH_SETTING[0], u32::MAX),
+        ..TouchBus::default()
+    };
+    for (reads, rounds) in [(1, 1), (5, 5), (6, 6), (7, 6), (1000, 6)] {
+        let mut t = WaveshareTouch::new(never());
+        for _ in 0..reads {
+            assert!(t.read().is_ok());
+        }
+        assert_eq!(t.release().writes.len(), rounds, "{reads} good reads");
+    }
+
+    // One failed read short of a reset's changes nothing; those of one do.
+    for (failed, rounds) in [
+        (touch::RECONFIGURE_AFTER - 1, 6),
+        (touch::RECONFIGURE_AFTER, 12),
+    ] {
+        let mut bus = never();
+        bus.reads.extend([true; 1000]);
+        bus.reads.extend(std::iter::repeat_n(false, failed.into()));
+        let mut t = WaveshareTouch::new(bus);
+        for _ in 0..1000 + usize::from(failed) + 1000 {
+            let _ = t.read();
+        }
+        assert_eq!(t.release().writes.len(), rounds, "{failed} failed reads");
     }
 }
 

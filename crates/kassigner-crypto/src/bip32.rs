@@ -293,7 +293,8 @@ impl ExtendedPrivateKey {
     ///
     /// `InvalidParent` for text that is not Base58Check of a 78-byte body
     /// with a known private prefix and a zero byte before the key, or whose
-    /// key is invalid.
+    /// key is invalid; `NotAMaster` for depth 0 with a parent fingerprint or
+    /// a child number.
     pub fn from_text(text: &[u8]) -> Result<(PrivatePrefix, Self), Bip32Error> {
         let mut body = [0u8; base58::decoded_max(XPRV_TEXT_MAX)];
         let r = base58::decode_check(text, &mut body);

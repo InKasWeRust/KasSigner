@@ -85,8 +85,11 @@ fn the_fuses_never_halt() {
     for verdict in [
         Verdict::Blank,
         Verdict::Provisioned,
+        Verdict::Keys(2),
+        Verdict::Keys(3),
         Verdict::Holes(DOWNLOAD_OPEN),
         Verdict::Holes(all),
+        Verdict::Misread,
     ] {
         for image_read in [true, false] {
             let mut m = Memory::new();
@@ -259,15 +262,58 @@ fn a_blank_unit_runs_and_keeps_its_console() {
     stateless_then_home(&mut f);
 }
 
-/// A hole open is red, and red waits for a tap, not time, a press or a
-/// drag. The tap goes home, closing a provisioned unit's console.
+/// **A unit that trusts more than one key goes on as any provisioned one**:
+/// by itself, after the same time, closing its console. It is neither clean
+/// nor red.
 #[test]
-fn a_hole_waits_for_a_tap_and_then_closes_the_console() {
+fn a_unit_with_two_keys_goes_on_and_closes_its_console() {
+    for keys in [2, 3] {
+        let mut m = Memory::new();
+        let mut f: Flow<'_, 1> = flow(&mut m, &[]);
+        f.step(Event::Tick { now_us: 500 }, &mut Live);
+        f.step(boot_with(Verdict::Keys(keys), true), &mut Live);
+        let check = brand::Check {
+            verdict: Verdict::Keys(keys),
+            image_read: true,
+        };
+        assert!(!check.red() && !check.clean());
+        first_tick(&mut f);
+        let out = f.step(
+            Event::Tick {
+                now_us: 500 + VERIFIED_US - 1,
+            },
+            &mut Live,
+        );
+        assert_eq!(f.state(), State::Verified(check));
+        assert_eq!(out.command, None);
+        let out = f.step(
+            Event::Tick {
+                now_us: 500 + VERIFIED_US,
+            },
+            &mut Live,
+        );
+        assert_eq!(f.state(), State::Stateless);
+        assert_eq!(out.command, Some(Command::CloseConsole));
+        stateless_then_home(&mut f);
+    }
+}
+
+/// A hole open is red, and so are fuses that did not read well; red waits
+/// for a tap, not time, a press or a drag. The tap goes home, closing a
+/// provisioned unit's console, and one's that may be.
+#[test]
+fn a_hole_or_a_misread_waits_for_a_tap_and_then_closes_the_console() {
+    for verdict in [Verdict::Holes(DOWNLOAD_OPEN), Verdict::Misread] {
+        red_waits_then_closes(verdict);
+    }
+}
+
+fn red_waits_then_closes(verdict: Verdict) {
     let mut m = Memory::new();
     let mut f: Flow<'_, 1> = flow(&mut m, &[]);
-    f.step(boot_with(Verdict::Holes(DOWNLOAD_OPEN), true), &mut Live);
+    f.step(boot_with(verdict, true), &mut Live);
     let holed = brand::Check {
-        verdict: Verdict::Holes(DOWNLOAD_OPEN),
+        verdict,
         image_read: true,
     };
     assert!(holed.red() && !holed.clean());
@@ -291,7 +337,11 @@ fn a_hole_waits_for_a_tap_and_then_closes_the_console() {
 /// closes its console; a blank one waits and keeps it.
 #[test]
 fn an_unread_hash_waits_for_a_tap() {
-    for (verdict, closes) in [(Verdict::Provisioned, true), (Verdict::Blank, false)] {
+    for (verdict, closes) in [
+        (Verdict::Provisioned, true),
+        (Verdict::Keys(2), true),
+        (Verdict::Blank, false),
+    ] {
         let mut m = Memory::new();
         let mut f: Flow<'_, 1> = flow(&mut m, &[]);
         f.step(boot_with(verdict, false), &mut Live);

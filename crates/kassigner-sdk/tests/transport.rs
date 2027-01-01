@@ -319,6 +319,31 @@ fn the_reader_says_which_frames_are_in() {
     assert_eq!(reader.received(), 0, "a bare reply has no frames");
 }
 
+/// A code too short for a frame's header is something else in view unless it
+/// begins as a frame does, and what is held stays held.
+#[test]
+fn a_short_code_in_view_is_not_a_reply() {
+    let payload = payload(400);
+    let codes = Codes::plan(payload.len(), &P).unwrap();
+    let set = frames(&codes, &payload);
+    let mut room = Room::new();
+    let mut reader = Reader::new(room.buffers(), 225);
+    reader.take(&set[0], P.max_frames).unwrap();
+    for code in [&b""[..], b"h", b"hi", b"1234", b"KSPT", b"PSKB"] {
+        assert_eq!(
+            reader.take(code, P.max_frames),
+            Ok(Progress::NotAReply),
+            "{code:?}"
+        );
+    }
+    assert_eq!(reader.received(), 1);
+    assert_eq!(
+        reader.take(&set[0][..4], P.max_frames),
+        Err(TransportError::Frame(FrameError::TooShort)),
+        "a frame cut short"
+    );
+}
+
 /// Two transmissions never make one reply: a second request's frames replace
 /// the first's.
 #[test]

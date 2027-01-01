@@ -34,7 +34,9 @@ use hex::hex;
 pub mod transaction;
 use transaction::p2pk;
 
-use kassigner_kaspa::pskb::signature::{splices, text_len, Derivation, EditError, PartialSig};
+use kassigner_kaspa::pskb::signature::{
+    hint_splices, hint_text_len, splices, text_len, Derivation, EditError, Hint, PartialSig,
+};
 use kassigner_kaspa::pskb::transaction::{
     build, counts, fill, input_covenant_id, input_extras, Filled, ReadError,
 };
@@ -455,6 +457,55 @@ fn a_bundle_reads_as_upstream_extracts_it() {
     assert!(up.tx.outputs[1].covenant.is_some());
 }
 
+/// **The lock time is the largest `minTime`**, wherever it stands among the
+/// inputs, as upstream takes it.
+#[test]
+fn the_lock_time_is_the_largest_min_time_in_any_order() {
+    for times in [
+        [Some(900), Some(500), Some(700)],
+        [Some(500), Some(900), Some(700)],
+        [Some(500), Some(700), Some(900)],
+        [Some(900), None, None],
+    ] {
+        let mut spec = rich();
+        for (input, time) in spec.inputs.iter_mut().zip(times) {
+            input.min_time = time;
+        }
+        let up = upstream_sign(pskt(&spec), &key(3), None, None);
+        assert_eq!(up.tx.lock_time, 900, "{times:?}");
+        let doc = doc_of(&envelope(pskt(&spec)));
+        ours(&doc, 0, |_, tx| {
+            assert_eq!(tx.lock_time, 900, "{times:?}");
+        });
+        assert_eq!(our_hashes(&doc), up.hashes, "{times:?}");
+    }
+}
+
+/// **An output that names no covenant has none**, whatever the caller's
+/// array held before.
+#[test]
+fn an_output_without_a_covenant_keeps_none_of_the_callers() {
+    let doc = String::from_utf8(doc_of(&envelope(pskt(&plain())))).unwrap();
+    let doc = doc.replace("\"covenant\":null,", "");
+    assert!(!doc.contains("\"covenant\""), "the member is left out");
+    let up = Bundle::deserialize(&to_envelope(doc.as_bytes())).expect("upstream reads it");
+    assert!(up.0[0].outputs[0].covenant.is_none());
+
+    let mut ins = [BLANK_IN; 2];
+    let mut outs = [TransactionOutput {
+        covenant: Some(OurBinding {
+            authorizing_input: 1,
+            covenant_id: [0xc5; 32],
+        }),
+        ..BLANK_OUT
+    }];
+    let mut buf = [0u8; 256];
+    let filled = fill(doc.as_bytes(), 0, &mut ins, &mut outs, &mut buf).expect("reads");
+    assert_eq!(filled.outputs, 1);
+    assert_eq!(outs[0].value, 230_000);
+    assert_eq!(outs[0].covenant, None);
+}
+
 /// `fallbackLockTime` counts only for a bundle with no inputs.
 #[test]
 fn the_fallback_lock_time_only_counts_without_inputs() {
@@ -501,24 +552,30 @@ fn the_payload_needs_bundle_version_one() {
     });
 }
 
-/// An input without its entry stops both readers.
+/// An input without its entry stops both readers: `null`, or not there.
 #[test]
 fn an_input_without_its_entry_stops_both_readers() {
     let mut s = plain();
     s.inputs[1].entry = false;
-    let doc = doc_of(&envelope(pskt(&s)));
-    let mut ins = [BLANK_IN; 8];
-    let mut outs = [BLANK_OUT; 8];
-    let mut buf = [0u8; 1024];
-    assert_eq!(
-        fill(&doc, 0, &mut ins, &mut outs, &mut buf).err(),
-        Some(ReadError::NoUtxoEntry { input: 1 })
-    );
-
-    let p = pskt(&s);
-    let k = key(3);
-    let r = catch_unwind(AssertUnwindSafe(|| upstream_sign(p, &k, None, None)));
-    assert!(r.is_err(), "upstream went past an input with no entry");
+    let null = String::from_utf8(doc_of(&envelope(pskt(&s)))).unwrap();
+    let member = "\"utxoEntry\":null,";
+    assert_eq!(null.matches(member).count(), 1);
+    let absent = null.replace(member, "");
+    for (what, doc) in [("null", &null), ("not there", &absent)] {
+        assert_eq!(
+            read_at(doc.as_bytes(), 0),
+            Err(ReadError::NoUtxoEntry { input: 1 }),
+            "{what}"
+        );
+        let bundle = Bundle::deserialize(&to_envelope(doc.as_bytes())).expect("upstream parses it");
+        let p = PSKT::<Signer>::from(bundle.0[0].clone());
+        let k = key(3);
+        let r = catch_unwind(AssertUnwindSafe(|| upstream_sign(p, &k, None, None)));
+        assert!(
+            r.is_err(),
+            "{what}: upstream went past an input with no entry"
+        );
+    }
 }
 
 /// One bundle, two transactions: each reads as its own.
@@ -871,6 +928,159 @@ fn the_edit_refuses_what_it_cannot_place() {
     );
 }
 
+// ── Hints ───────────────────────────────────────────────────────────────────
+
+/// Run our hints' edit and apply it, returning the document.
+fn apply_hints(doc: &[u8], hints: &[Hint<'_>]) -> Result<Vec<u8>, EditError> {
+    let mut text = vec![0u8; hint_text_len(hints)];
+    let mut edits = vec![Splice::insert_at(0, &[]); hints.len()];
+    let n = hint_splices(check(doc)?, 0, hints, &mut text, &mut edits)?;
+    let len = emitted_len(doc, &edits[..n]).expect("ordered splices");
+    let mut json = vec![0u8; len];
+    assert_eq!(emit(doc, &edits[..n], &mut json).expect("emit"), len);
+    Ok(json)
+}
+
+/// Three signers' keys in key order, each with a key source of its own as
+/// upstream holds it and as [`key_source`] writes it.
+fn hinted_keys() -> Vec<([u8; 33], secp256k1::PublicKey, KeySource, Vec<u8>)> {
+    let mut keys: Vec<_> = [5u8, 6, 7]
+        .into_iter()
+        .map(|seed| {
+            let public = key(seed).public_key();
+            let path: DerivationPath = format!("m/45'/111111'/0'/0/{seed}").parse().unwrap();
+            let steps = [HARD | 45, HARD | 111_111, HARD, 0, u32::from(seed)];
+            let mut out = [0u8; key_source_max(5)];
+            let n = key_source(&[seed; 4], &steps, &mut out).unwrap();
+            (
+                public.serialize(),
+                public,
+                KeySource::new([seed; 4], path),
+                out[..n].to_vec(),
+            )
+        })
+        .collect();
+    keys.sort_by_key(|k| k.0);
+    keys
+}
+
+/// **Hints land as upstream's own insertions**, given in any order: into an
+/// empty map, on two inputs, around a key already there.
+#[test]
+fn hints_land_where_upstream_puts_them() {
+    let keys = hinted_keys();
+    let hint = |input, k: usize| Hint {
+        input,
+        public_key: &keys[k].0,
+        derivation: &keys[k].3,
+    };
+    // The first call's hints, each an input and a key, then a second's into
+    // what it wrote.
+    type Call<'a> = &'a [(usize, usize)];
+    let calls: [(Call<'_>, Call<'_>); 3] = [
+        (&[(0, 1), (0, 0)], &[]),
+        (&[(1, 2), (0, 1), (1, 0), (0, 2)], &[]),
+        (&[(0, 1)], &[(0, 2), (0, 0)]),
+    ];
+    for (first, second) in calls {
+        let mut doc = doc_of(&envelope(pskt(&plain())));
+        let mut up = Bundle::deserialize(&to_envelope(&doc)).expect("upstream reads it");
+        for call in [first, second] {
+            let hints: Vec<Hint<'_>> = call.iter().map(|&(i, k)| hint(i, k)).collect();
+            doc = apply_hints(&doc, &hints).expect("our edit");
+            for &(i, k) in call {
+                up.0[0].inputs[i]
+                    .bip32_derivations
+                    .insert(keys[k].1, Some(keys[k].2.clone()));
+            }
+        }
+        assert_eq!(
+            to_envelope(&doc),
+            up.serialize().expect("upstream writes it"),
+            "{first:?} then {second:?}"
+        );
+    }
+}
+
+/// **Hints for keys a map holds out of order replace each its own**: the
+/// edits go by place in the document, the keys by their order.
+#[test]
+fn hints_replace_keys_a_map_holds_out_of_order() {
+    let keys = hinted_keys();
+    let doc = String::from_utf8(doc_of(&envelope(pskt(&plain())))).unwrap();
+    let (lo, hi) = (hex(&keys[0].0), hex(&keys[1].0));
+    let map = |hi_value: &str, lo_value: &str| {
+        format!("\"bip32Derivations\":{{\"{hi}\":{hi_value},\"{lo}\":{lo_value}}}")
+    };
+    let with = |members: &str| doc.replacen("\"bip32Derivations\":{}", members, 1);
+    let held = with(&map("null", "null"));
+    assert_ne!(held, doc);
+    let hints = [0, 1].map(|k| Hint {
+        input: 0,
+        public_key: &keys[k].0,
+        derivation: &keys[k].3,
+    });
+    let text = |k: usize| core::str::from_utf8(&keys[k].3).unwrap();
+    let want = with(&map(text(1), text(0)));
+    let got = apply_hints(held.as_bytes(), &hints).expect("our edit");
+    assert_eq!(String::from_utf8(got).unwrap(), want);
+}
+
+/// What the hints' edit cannot place, refused, and said where; a buffer too
+/// short before anything is looked at.
+#[test]
+fn the_hints_edit_refuses_what_it_cannot_place() {
+    let doc = doc_of(&envelope(pskt(&plain())));
+    let bundle = check(&doc).unwrap();
+    let pk = key(5).public_key().serialize();
+    let one = |input| Hint {
+        input,
+        public_key: &pk,
+        derivation: b"null",
+    };
+    let edit = |index: usize, hints: &[Hint<'_>]| {
+        let mut text = vec![0u8; hint_text_len(hints)];
+        let mut edits = vec![Splice::insert_at(0, &[]); hints.len()];
+        hint_splices(bundle, index, hints, &mut text, &mut edits)
+    };
+
+    assert_eq!(edit(0, &[one(0)]), Ok(1));
+    assert_eq!(edit(0, &[one(9)]), Err(EditError::NoSuchInput { index: 9 }));
+    assert_eq!(
+        edit(1, &[one(0)]),
+        Err(EditError::NoSuchTransaction { index: 1, count: 1 })
+    );
+    assert_eq!(
+        edit(0, &[one(1), one(1)]),
+        Err(EditError::SameKeyTwice { input: 1 })
+    );
+    for derivation in [&b"{\"open\":"[..], b"null,null", b""] {
+        let bad = Hint {
+            derivation,
+            ..one(0)
+        };
+        assert_eq!(
+            edit(0, &[bad]),
+            Err(EditError::BadDerivation { input: 0 }),
+            "{}",
+            String::from_utf8_lossy(derivation)
+        );
+    }
+
+    let mut short = vec![0u8; hint_text_len(&[one(0)]) - 1];
+    let mut edits = [Splice::insert_at(0, &[])];
+    assert_eq!(
+        hint_splices(bundle, 0, &[one(0)], &mut short, &mut edits),
+        Err(EditError::TextTooSmall)
+    );
+    // An input the bundle lacks, so only the check made first says this.
+    let mut text = vec![0u8; hint_text_len(&[one(9)])];
+    assert_eq!(
+        hint_splices(bundle, 0, &[one(9)], &mut text, &mut []),
+        Err(EditError::SplicesTooSmall)
+    );
+}
+
 // ── Derivations, base58 and paths ───────────────────────────────────────────
 
 use kaspa_bip32::{ExtendedPrivateKey as UpXPrv, Prefix as UpPrefix, SecretKey};
@@ -1041,6 +1251,14 @@ fn a_coins_covenant_id_reads_back() {
         input_covenant_id(bound, 1, 0),
         Err(ReadError::NoSuchTransaction { index: 1, .. })
     ));
+    assert_eq!(
+        input_extras(bound, 0, inputs, &mut buf),
+        Err(ReadError::NoSuchInput { input: inputs })
+    );
+    assert_eq!(
+        input_extras(bound, 1, 0, &mut buf),
+        Err(ReadError::NoSuchTransaction { index: 1, count: 1 })
+    );
 }
 
 /// An input's `bip32Derivations` reads back key by key, in written order.
@@ -2492,6 +2710,24 @@ fn a_value_upstream_cannot_read_is_refused_as_upstream_refuses_it() {
             i0(F::PartialSigs),
         ),
         (
+            "an ECDSA signature padded below zero",
+            first_sig.clone(),
+            r#"{"eCDSA":"30070202ff80020101"}"#.into(),
+            i0(F::PartialSigs),
+        ),
+        (
+            "an ECDSA length past the end",
+            first_sig.clone(),
+            r#"{"eCDSA":"3007020101020101"}"#.into(),
+            i0(F::PartialSigs),
+        ),
+        (
+            "an ECDSA length left open",
+            first_sig.clone(),
+            r#"{"eCDSA":"3080"}"#.into(),
+            i0(F::PartialSigs),
+        ),
+        (
             "an ECDSA length in long form",
             first_sig.clone(),
             r#"{"eCDSA":"308106020101020101"}"#.into(),
@@ -2729,6 +2965,56 @@ fn a_value_upstream_cannot_read_is_refused_as_upstream_refuses_it() {
                 );
             }
         }
+    }
+
+    // A field inside an outpoint or a binding, written twice with one value.
+    let outpoint = r#""previousOutpoint":{"#;
+    let binding = r#""covenant":{"#;
+    let id0 = "01".repeat(32);
+    let id = "c5".repeat(32);
+    let inner: [(&str, String, Scope, Field); 4] = [
+        (
+            outpoint,
+            format!(r#""transactionId":"{id0}""#),
+            S::Input(0),
+            F::PreviousOutpoint,
+        ),
+        (
+            outpoint,
+            r#""index":0"#.into(),
+            S::Input(0),
+            F::PreviousOutpoint,
+        ),
+        (
+            binding,
+            r#""authorizingInput":1"#.into(),
+            S::Output(1),
+            F::Covenant,
+        ),
+        (
+            binding,
+            format!(r#""covenantId":"{id}""#),
+            S::Output(1),
+            F::Covenant,
+        ),
+    ];
+    for (object, member, scope, field) in inner {
+        let at = base.find(object).expect("the object");
+        assert!(object_at(&base[at + object.len() - 1..]).contains(&member));
+        let doc = one(base.clone(), object, &format!("{object}{member},"));
+        let said = Bundle::deserialize(&to_envelope(doc.as_bytes()))
+            .map(|_| ())
+            .expect_err("upstream reads it")
+            .to_string();
+        assert!(
+            said.contains("duplicate field"),
+            "{member}: upstream says {said}"
+        );
+        assert_eq!(
+            read_at(doc.as_bytes(), 0),
+            Err(ReadError::Malformed { scope, field }),
+            "{member}"
+        );
     }
 
     // A number JSON does not have, wherever it stands.
@@ -3177,6 +3463,25 @@ fn an_outputs_key_path_reads_as_written() {
         Some(&b"m/45'/111111'/0'/0/1/0"[..])
     );
     assert_eq!(output_path(bundle, 0, 0), None, "the payment");
+
+    // Its keys all hang from one path; a second key's made another, the first
+    // is still the one read.
+    let path = "m/45'/111111'/0'/0/1/0";
+    let (_, _, outputs) = sections(&doc);
+    let change = object_at(&outputs[1 + object_at(&outputs[1..]).len() + 1..]);
+    let last = change.rfind(path).expect("a key path");
+    assert!(change.matches(path).count() > 1, "more keys than one");
+    let other = format!(
+        "{}m/45'/111111'/0'/0/1/9{}",
+        &change[..last],
+        &change[last + path.len()..]
+    );
+    let two = doc.replacen(change, &other, 1);
+    assert_ne!(two, doc);
+    assert_eq!(
+        output_path(check(two.as_bytes()).unwrap(), 0, 1),
+        Some(path.as_bytes())
+    );
     assert_eq!(output_path(bundle, 0, 2), None, "past the outputs");
     assert_eq!(output_path(bundle, 1, 1), None, "past the transactions");
 }

@@ -37,7 +37,9 @@
 //! stand-by: after CMD3 assigns the address and before CMD7 selects it. At
 //! any other time it times out, so the value is taken then and kept.
 //!
-//! A card that did not answer leaves it zero, which [`BlockDevice::blocks`]
+//! A card that does not answer is refused, since the same reply says how it
+//! is addressed. One whose size no FAT32 volume could have leaves the count
+//! zero, which [`BlockDevice::blocks`]
 //! reports as unknown, not empty: bounds checking is skipped rather than
 //! every access refused, and a read past the end fails at the card.
 

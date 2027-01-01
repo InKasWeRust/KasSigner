@@ -41,7 +41,9 @@
 //!
 //! esp-hal declares `min-chip-revision = 300` for the P4 and will not run on
 //! pre-v3 silicon. The fork in `esp-hal-fork/`, made by its `fork.sh`,
-//! carries five fixes, all required on rev 1.3, all off in the v3 build:
+//! carries five fixes, all required on rev 1.3, all off in the v3 build (a
+//! sixth, limits in time on the SD host's waits and on the start of a DMA
+//! transfer, is on in both):
 //!
 //! 1. **esp-sync**: `SingleCoreInterruptLock::enter()` writes the CLIC
 //!    `mintthresh` register (`csrrw 0x347`, a v3.2/ECO7 Zcmp errata

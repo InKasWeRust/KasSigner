@@ -98,6 +98,17 @@ fn fill_lfn_entry(out: &mut [u8; 32], name: &[u16], seq: usize, last: bool, chec
     }
 }
 
+/// The checksum in `raw`, a directory entry's 32 bytes, if it is the first
+/// part of a long name that starts with `._`: the name macOS gives the file
+/// it leaves beside another's. The first part is the last one written, so it
+/// lies just before the short entry, which is that file's if its name has
+/// this checksum. The first part alone is looked at, so a name longer than
+/// [`MAX_LONG_NAME`] is told too.
+fn macos_checksum(raw: &[u8]) -> Option<u8> {
+    let first = raw[11] == ATTR_LFN && raw[0] & !LFN_LAST == 1;
+    (first && raw[1..5] == [b'.', 0, b'_', 0]).then_some(raw[13])
+}
+
 /// How many long-name entries a name needs.
 fn lfn_entry_count(len: usize) -> usize {
     len.div_ceil(LFN_CHARS_PER_ENTRY)
@@ -145,7 +156,8 @@ pub(super) enum Slot {
 /// # Errors
 ///
 /// `Format("Name already in use")` for a name the root has, a volume label
-/// aside; a root that cannot be walked; a device error.
+/// aside; a root that cannot be walked, or whose FAT calls it free
+/// ([`root_in_use`]); a device error.
 pub(super) fn root_slot<D: BlockDevice>(
     dev: &mut D,
     fat32: &Fat32Info,
@@ -164,6 +176,7 @@ pub(super) fn root_slot<D: BlockDevice>(
                 match buf[off] {
                     // The end: every live entry has been seen.
                     0x00 => {
+                        root_in_use(dev, fat32, cluster)?;
                         return Ok(match free {
                             Some((sector, offset)) => Slot::At(sector, offset),
                             None => Slot::End(cluster, base + s, off),
@@ -182,7 +195,7 @@ pub(super) fn root_slot<D: BlockDevice>(
                 }
             }
         }
-        match next_dir_cluster(dev, fat32, cluster, &mut walked)? {
+        match next_to_write(dev, fat32, cluster, &mut walked)? {
             Some(next) => cluster = next,
             None => {
                 return Ok(match free {
@@ -205,7 +218,8 @@ pub(super) fn root_slot<D: BlockDevice>(
 /// # Errors
 ///
 /// `Format("Circular FAT chain")` if the next cluster is one the root has
-/// already passed (a marker there would hide live entries); a device error.
+/// already passed (a marker there would hide live entries), or that its FAT
+/// calls free ([`root_in_use`]); a device error.
 pub(super) fn slot_after<D: BlockDevice>(
     dev: &mut D,
     fat32: &Fat32Info,
@@ -221,7 +235,7 @@ pub(super) fn slot_after<D: BlockDevice>(
         return Ok(Some((sector + 1, 0)));
     }
     let mut walked = 0u32;
-    let Some(next) = next_dir_cluster(dev, fat32, cluster, &mut walked)? else {
+    let Some(next) = next_to_write(dev, fat32, cluster, &mut walked)? else {
         return Ok(None);
     };
     // The root from its start to `cluster`, under the walk's own bound: a
@@ -240,19 +254,24 @@ pub(super) fn slot_after<D: BlockDevice>(
             None => break,
         }
     }
+    root_in_use(dev, fat32, next)?;
     Ok(Some((fat32.cluster_to_sector(next), 0)))
 }
 
 /// Make the slot at `offset` in `sector` the end of the directory: its
 /// first byte zero. Written only if it is not that already, as on a card
 /// whose slots past the end are zeros.
+///
+/// # Errors
+///
+/// As [`read_to_change`].
 pub(super) fn end_at<D: BlockDevice>(
     dev: &mut D,
     sector: u32,
     offset: usize,
 ) -> Result<(), Fat32Error> {
     let mut buf = [0u8; 512];
-    dev.read(sector, &mut buf)?;
+    read_to_change(dev, sector, &mut buf)?;
     if buf[offset] != 0x00 {
         buf[offset] = 0x00;
         dev.write(sector, &buf)?;
@@ -260,32 +279,48 @@ pub(super) fn end_at<D: BlockDevice>(
     Ok(())
 }
 
+/// Whether the root, `walked` sectors long to its last cluster, may take one
+/// more.
+///
+/// # Errors
+///
+/// `Format("Directory too large")` past [`MAX_DIR_SECTORS`].
+pub(super) fn may_grow(fat32: &Fat32Info, walked: u32) -> Result<(), Fat32Error> {
+    if walked.saturating_add(fat32.sectors_per_cluster as u32) > MAX_DIR_SECTORS {
+        return Err(Fat32Error::Format("Directory too large"));
+    }
+    Ok(())
+}
+
 /// Extend the root by a cluster after `last`, its last, and give the new
-/// cluster's first slot. `walked` is the sectors walked to `last`.
+/// cluster's first slot. The cluster is `free`, one the save's room begins
+/// with ([`find_room`]).
 ///
 /// The cluster is claimed, zeroed, then linked: until linked it is past the
 /// chain's end, where no reader looks, so a cut or failed write leaves the
 /// directory as it was, at worst with a claimed cluster nothing names.
 /// Linked first, a cut before the zeros would end the directory in an old
-/// file's bytes, read as entries. It counts against [`MAX_DIR_SECTORS`]
-/// before it is claimed.
+/// file's bytes, read as entries.
+///
+/// # Errors
+///
+/// `Format("Card misread, try again")` if `last` turns out not to be the
+/// root's last: a link there would cut off the clusters after it. The new
+/// cluster is then left claimed and named by nothing. A device error.
 pub(super) fn grow_root<D: BlockDevice>(
     dev: &mut D,
     fat32: &Fat32Info,
     last: u32,
-    walked: u32,
+    free: u32,
 ) -> Result<(u32, usize), Fat32Error> {
     let spc = fat32.sectors_per_cluster as u32;
-    if walked.saturating_add(spc) > MAX_DIR_SECTORS {
-        return Err(Fat32Error::Format("Directory too large"));
-    }
-    let new_cl = allocate_cluster(dev, fat32, last + 1)?;
+    let new_cl = allocate_cluster(dev, fat32, free)?;
     let zeros = [0u8; 512];
     let new_base = fat32.cluster_to_sector(new_cl);
     for s in 0..spc {
         dev.write(new_base + s, &zeros)?;
     }
-    write_fat_entry(dev, fat32, last, new_cl)?;
+    change_fat_entry(dev, fat32, last, |word| word >= 0x0FFF_FFF8, new_cl)?;
     Ok((new_base, 0))
 }
 
@@ -326,6 +361,9 @@ pub struct RootCursor {
     held: Option<u32>,
     buf: [u8; 512],
     done: bool,
+    /// [`macos_checksum`] of the slot before the next.
+    macos: Option<u8>,
+    from_macos: bool,
 }
 
 impl RootCursor {
@@ -339,7 +377,15 @@ impl RootCursor {
             held: None,
             buf: [0; 512],
             done: false,
+            macos: None,
+            from_macos: false,
         }
+    }
+
+    /// Whether the entry [`RootCursor::next`] gave last is a file macOS
+    /// left beside another: its long name starts with `._`.
+    pub fn from_macos(&self) -> bool {
+        self.from_macos
     }
 
     /// The root's next entry, a file's or a folder's, with deleted entries,
@@ -382,8 +428,11 @@ impl RootCursor {
                 continue;
             }
             self.slot += 1;
-            if let Some(entry) = DirEntry::from_bytes(&self.buf[off..off + 32]) {
+            let raw = &self.buf[off..off + 32];
+            let before = core::mem::replace(&mut self.macos, macos_checksum(raw));
+            if let Some(entry) = DirEntry::from_bytes(raw) {
                 if entry.attr & ATTR_VOLUME_ID == 0 {
+                    self.from_macos = before == Some(lfn_checksum(&entry.name));
                     return Ok(Some(entry));
                 }
             }
@@ -406,6 +455,9 @@ impl RootCursor {
 /// file's set never names what follows. Otherwise, or past
 /// [`MAX_LONG_NAME`], the 8.3 name, not a cut name that could read as
 /// another file's.
+///
+/// The files macOS leaves beside others, whose long name starts with `._`,
+/// are left out, whatever their long name's length.
 pub fn list_root_dir_lfn<D: BlockDevice, F>(
     dev: &mut D,
     fat32: &Fat32Info,
@@ -427,6 +479,8 @@ where
     let mut arrived = 0u8;
     let mut count = 0usize;
     let mut too_long = false;
+    // [`macos_checksum`] of the slot before.
+    let mut macos = None;
     let mut sectors_walked = 0u32;
 
     loop {
@@ -438,6 +492,7 @@ where
                 if buf[off] == 0x00 {
                     return Ok(());
                 }
+                let before = core::mem::replace(&mut macos, macos_checksum(&buf[off..off + 32]));
                 if buf[off] == 0xE5 {
                     count = 0;
                     continue;
@@ -475,6 +530,10 @@ where
                     // Build display name, from a whole set that names this
                     // entry.
                     let sum = lfn_checksum(&entry.name);
+                    if before == Some(sum) {
+                        count = 0;
+                        continue;
+                    }
                     let whole = count > 0
                         && !too_long
                         && u32::from(arrived) == (1u32 << count) - 1
@@ -575,8 +634,9 @@ where
 ///
 /// `Format` if the name is empty or longer than [`MAX_LONG_NAME`], if the
 /// short name starts with a byte the directory reads as a marker, or if the
-/// root has no run of free slots that long or cannot be walked; `Device` on
-/// a device error.
+/// root has no run of free slots that long, cannot be walked or is called
+/// free by its FAT ([`root_in_use`]), or a sector to be written back is not
+/// what it was when read before; `Device` on a device error.
 pub fn write_dir_entry_with_long_name<D: BlockDevice>(
     dev: &mut D,
     fat32: &Fat32Info,
@@ -648,6 +708,12 @@ pub fn write_dir_entry_with_long_name<D: BlockDevice>(
             let Some(start) = run_start.filter(|_| run >= needed) else {
                 continue;
             };
+            root_in_use(dev, fat32, cluster)?;
+            let found = buf;
+            read_to_change(dev, sector, &mut buf)?;
+            if buf != found {
+                return Err(Fat32Error::Format(MISREAD));
+            }
 
             // Long-name entries, highest sequence first. The one written first
             // carries LFN_LAST and holds the *end* of the name.
@@ -684,7 +750,10 @@ pub fn write_dir_entry_with_long_name<D: BlockDevice>(
 
             // The set is past a marker in an earlier sector: lift it.
             if let Some((marked, slot)) = end.filter(|&(marked, _)| marked != sector) {
-                dev.read(marked, &mut buf)?;
+                read_to_change(dev, marked, &mut buf)?;
+                if buf[slot * 32] != 0x00 {
+                    return Err(Fat32Error::Format(MISREAD));
+                }
                 for i in slot..16 {
                     buf[i * 32] = 0xE5;
                 }
@@ -695,7 +764,7 @@ pub fn write_dir_entry_with_long_name<D: BlockDevice>(
 
         // Counted by `next_dir_cluster` alone: counting here too would halve
         // the walk's budget.
-        match next_dir_cluster(dev, fat32, cluster, &mut sectors_walked)? {
+        match next_to_write(dev, fat32, cluster, &mut sectors_walked)? {
             Some(next) => cluster = next,
             None => return Err(Fat32Error::Format("No room for a long name")),
         }

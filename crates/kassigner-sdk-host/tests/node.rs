@@ -168,6 +168,88 @@ fn the_replies_read_as_written() {
     assert_eq!(answers[0][4].call.as_deref(), Some("submitTransaction"));
 }
 
+/// The cursor of the vectors, the node's own JSON.
+fn cursor() -> String {
+    format!(
+        "{{\"startCovenantId\":\"{}\",\"startDaaScore\":1002,\
+         \"startScriptPublicKey\":\"0102aa2033\",\
+         \"startOutpoint\":{{\"transactionId\":\"{}\",\"index\":7}}}}",
+        "c0".repeat(32),
+        "d2".repeat(32)
+    )
+}
+
+/// **A covenant's coins are asked for as the vector**, and what no node takes
+/// is refused before it is sent.
+#[test]
+fn the_request_for_a_covenants_coins_is_the_vector() {
+    let covenants = ["c0".repeat(32), "C1".repeat(32)];
+    let cursor = cursor();
+    for (node, ext) in nodes() {
+        let ask = |covenants: &[String], cursor, budget| {
+            node.get_utxos_by_covenant_ids(
+                ID,
+                covenants,
+                &[vec![0x21; 34]],
+                Some(1_001),
+                Some(u64::MAX),
+                cursor,
+                budget,
+            )
+        };
+        assert_eq!(
+            ask(&covenants, Some(&cursor), Some(250)).unwrap(),
+            node_vector(&format!("covenant_utxos.request.{ext}"))
+        );
+        for (refused, by) in [
+            (ask(&covenants, None, Some(5_001)), "TooLong"),
+            (ask(&covenants, Some("{}"), None), "Malformed { at: "),
+            (ask(&covenants, Some(""), None), "Malformed { at: "),
+            (ask(&["c0".into()], None, None), "expected 32 bytes of hex"),
+        ] {
+            let e = refused.unwrap_err();
+            assert!(e.0.starts_with(by), "{e}");
+        }
+    }
+}
+
+/// **A page says where the next one starts**, and no coins with a cursor, no
+/// more pages and no index are three answers, the same in both encodings.
+#[test]
+fn a_covenants_page_says_where_the_next_one_starts() {
+    let mut answers = Vec::new();
+    for (node, ext) in nodes() {
+        let read = |name: &str| node.read(&node_vector(&format!("{name}.{ext}"))).unwrap();
+        let listed = read("utxos.reply");
+        assert_eq!((&listed.next_cursor, &listed.missing_index), (&None, &None));
+        let first = read("covenant_utxos.reply");
+        assert_eq!(first.call.as_deref(), Some("getUtxosByCovenantIds"));
+        assert_eq!(first.utxos, listed.utxos);
+        assert_eq!(first.next_cursor, Some(cursor()));
+        let last = read("covenant_utxos_last.reply");
+        assert_eq!((&last.utxos, &last.next_cursor), (&listed.utxos, &None));
+        let empty = read("covenant_utxos_empty.reply");
+        assert_eq!(empty.utxos, Some(vec![]));
+        assert_eq!(empty.next_cursor, Some(cursor()));
+        assert_eq!((&empty.error, &empty.missing_index), (&None, &None));
+
+        let mut refused = Vec::new();
+        for (name, index, argument) in [
+            ("covenant_utxos_no_index", "covenant", "--covenant-index"),
+            ("covenant_utxos_no_utxoindex", "utxo", "--utxoindex"),
+        ] {
+            let a = read(&format!("{name}.error"));
+            assert_eq!((a.kind.as_str(), &a.utxos), ("error", &None));
+            assert_eq!(a.missing_index.as_deref(), Some(index));
+            assert!(a.error.as_deref().unwrap().contains(argument));
+            refused.push(a);
+        }
+        assert_eq!(read("submit.error").missing_index, None);
+        answers.push((first, last, empty, refused));
+    }
+    assert_eq!(answers[0], answers[1]);
+}
+
 /// **What is not a node's message is refused by name**, and a reply read
 /// in the other encoding is not one.
 #[test]

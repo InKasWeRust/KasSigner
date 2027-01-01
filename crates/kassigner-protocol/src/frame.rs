@@ -24,9 +24,11 @@
 //!
 //! The magic is one byte checked against one constant rather than a shape
 //! test, which text can pass: in bare hex such as `02ab...` every digit,
-//! `0x30` to `0x39`, reads as a plausible frame count. Nothing else a camera
-//! might catch begins below `0x20`: base58 runs `0x31` to `0x7A`, hex `0x30`
-//! to `0x66`, a mnemonic `0x61` to `0x7A`.
+//! `0x30` to `0x39`, reads as a plausible frame count. No text begins below
+//! `0x20`: base58 runs `0x31` to `0x7A`, hex `0x30` to `0x66`, a mnemonic
+//! `0x61` to `0x7A`. Raw bytes can: a compact SeedQR begins with any byte,
+//! the magic included, a raw kpub with `0x01`, a v1.0.7 frame with its
+//! index. Telling those apart is the scanner's.
 //!
 //! The format is in every frame, so the first one caught, whatever its
 //! index, says what is coming.

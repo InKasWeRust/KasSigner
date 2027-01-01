@@ -22,15 +22,20 @@
 //! [`Reading::verdict`] for the flow, and [`Reading::lines`],
 //! [`Reading::slot`] and the key blocks for the console's boot report.
 //!
-//! # The three verdicts
+//! # The five verdicts
 //!
 //! - **Blank**: Secure Boot is off. Any image runs, so nothing else counts.
 //!   The owner chose this by not provisioning the unit, and the unit says so.
 //! - **Provisioned**: Secure Boot is on and none of the holes below is open.
+//! - **Keys**: the same, and the unit trusts two or three different keys
+//!   ([`Reading::keys_trusted`]). The owner's spare looks the same as a
+//!   stranger's, so the unit says how many and asks its owner to check.
 //! - **Holes**: Secure Boot is on and at least one hole is open; every open
 //!   one is named.
+//! - **Misread**: the reading cannot be relied on ([`Provisioning::read`]),
+//!   whatever it says.
 //!
-//! None of the three stops the unit: the flow decides what each shows and
+//! None of the five stops the unit: the flow decides what each shows and
 //! what the unit does next.
 //!
 //! # The holes
@@ -38,8 +43,9 @@
 //! Three things leave a provisioned unit open, worst first:
 //!
 //! 1. **A key slot.** Secure Boot accepts a signature matching any of three
-//!    burned digests; a slot someone could still fill with their own digest
-//!    is a second root of trust, and their firmware would boot ([`Slot`]).
+//!    burned digests; a slot someone could still fill with their own digest,
+//!    or point at a block already written, is a second root of trust, and
+//!    their firmware would boot ([`Slot`]).
 //! 2. **JTAG, either route.** Pads and USB bridge reach one debug port, and
 //!    whoever reaches it halts the CPU and reads RAM.
 //! 3. **Download mode.** Secure Boot checks images in flash, not a program
@@ -123,6 +129,9 @@ pub struct KeyBlock {
     pub bits: u32,
     /// The block's data write protection is burned.
     pub locked: bool,
+    /// The 256 bits themselves, a key's digest in a block that names a slot,
+    /// only to tell one key from another. Never shown or printed.
+    pub data: [u32; 8],
 }
 
 impl KeyBlock {
@@ -207,13 +216,16 @@ pub struct Reading {
     /// `DIS_USB_SERIAL_JTAG`: USB Serial/JTAG disabled altogether. `None` on
     /// a chip with no such fuse, which the P4 is.
     pub usb_serial_off: Option<bool>,
+    /// This cannot be relied on: the chip reported an error in one of the
+    /// fuses above that it did not put right, or no two readings agreed.
+    pub misread: bool,
 }
 
 /// The holes a provisioned unit has open, each a way around Secure Boot its
 /// fuses left; the module header says what each lets in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Holes {
-    /// A digest slot someone could still fill: see [`Slot::Open`].
+    /// A digest slot someone could still take: see [`Slot::Open`].
     pub key_slot: bool,
     /// JTAG still reachable, by pad or by USB.
     pub jtag: bool,
@@ -251,19 +263,27 @@ pub enum Verdict {
     Blank,
     /// Secure Boot is on and no hole is open.
     Provisioned,
+    /// The same, and the unit trusts this many different keys, 2 or 3: it
+    /// runs what any of them signed. The owner may have burned a spare key,
+    /// or someone else theirs together with the owner's, before the unit was
+    /// locked.
+    Keys(u8),
     /// Secure Boot is on, and these are open; at least one is.
     Holes(Holes),
+    /// The fuses did not read well enough to say ([`Reading::misread`]).
+    Misread,
 }
 
 impl Verdict {
-    /// Whether Secure Boot is on: the unit runs only what its owner signed.
+    /// Whether Secure Boot is on, the unit running only what a key burned in
+    /// it signed, or may be: a misread unit is treated as one that is.
     pub const fn is_provisioned(self) -> bool {
         !matches!(self, Verdict::Blank)
     }
 
     /// Whether it is on with nothing open.
     pub const fn is_closed(self) -> bool {
-        matches!(self, Verdict::Provisioned)
+        matches!(self, Verdict::Provisioned | Verdict::Keys(_))
     }
 
     /// The fuse line, for the console and the verification screen: at most
@@ -272,7 +292,10 @@ impl Verdict {
         match self {
             Verdict::Blank => "eFuse: Secure Boot off",
             Verdict::Provisioned => "eFuse: provisioned",
+            Verdict::Keys(2) => "eFuse: 2 keys trusted",
+            Verdict::Keys(_) => "eFuse: 3 keys trusted",
             Verdict::Holes(holes) => holes.line(),
+            Verdict::Misread => "eFuse: read with errors",
         }
     }
 }
@@ -285,17 +308,23 @@ pub enum Slot {
     /// Held by this key block: the first naming the slot, its data a digest
     /// ([`FILLABLE_BELOW`] bits or more) or locked, so its digest is checked
     /// and nobody can put theirs there. For good if its purpose is locked;
-    /// otherwise only while no later block could be filled and pointed at
-    /// the slot.
+    /// otherwise only while no later block could be pointed at the slot, or
+    /// names it with another key.
     Held(usize),
-    /// No block names it, and none that could be made to can still be
-    /// filled with someone else's digest. Nothing is checked against it.
+    /// No block names it, and none can be made to. Nothing is checked
+    /// against it.
     Unused,
-    /// Through this key block someone with eFuse access can burn their own
-    /// digest and have the ROM accept their signatures: it names the slot or
-    /// can be made to, its data is unlocked with fewer than
-    /// [`FILLABLE_BELOW`] bits set, and no block before it has its purpose
-    /// locked on the slot.
+    /// Through this key block someone with eFuse access can have the ROM
+    /// accept their signatures, as no block before it has its purpose locked
+    /// on the slot, and one of these holds:
+    ///
+    /// - it names the slot, its data unlocked with fewer than
+    ///   [`FILLABLE_BELOW`] bits set, so they can burn their digest;
+    /// - it names the slot after another block whose purpose can move on,
+    ///   and is not known to hold the same key: it is the first then; or
+    /// - it does not name the slot yet and can be made to. Written or not:
+    ///   the digest in it may be theirs already, and this reading cannot
+    ///   tell.
     ///
     /// For each slot not revoked the ROM checks only the first key block,
     /// KEY0 up, whose purpose names it. On the S3, `ets_efuse_find_purpose`
@@ -308,8 +337,9 @@ pub enum Slot {
     /// unlocked closes nothing, as its purpose can move on and a later block
     /// become the first.
     ///
-    /// A read-protected block reads as empty, so counts as fillable unless
-    /// locked: a false alarm at worst, never a false all-clear.
+    /// A read-protected block reads as empty, so one naming the slot counts
+    /// as fillable unless locked: a false alarm at worst, never a false
+    /// all-clear.
     Open(usize),
 }
 
@@ -377,18 +407,24 @@ impl Reading {
         let want = PURPOSE_DIGEST + k as u8;
         let mut held = None;
         for (i, block) in self.keys.iter().enumerate() {
-            // Fillable and pointable, nothing locked on the slot before it:
-            // it can be made the first, and only the first is checked.
-            if block.reaches(k) && block.fillable() {
+            // Nothing locked on the slot before it, so it can be made the
+            // first, and only the first is checked: one that names the slot
+            // and can be filled, or one that can be pointed at it, written
+            // or not, as what is written may be someone else's digest.
+            if block.reaches(k) && (block.purpose != want || block.fillable()) {
                 return Slot::Open(i);
             }
             if block.purpose == want {
-                if block.purpose_locked {
-                    // The first block checked for this slot, for good.
-                    return Slot::Held(i);
-                }
                 // Checked today, until its purpose is moved on.
-                held.get_or_insert(i);
+                let first = *held.get_or_insert(i);
+                // This one is checked then, whoever's key it holds.
+                if first != i && !self.same_key(first, i) {
+                    return Slot::Open(i);
+                }
+                if block.purpose_locked {
+                    // No block after this one can be the first.
+                    return Slot::Held(first);
+                }
             }
         }
         held.map_or(Slot::Unused, Slot::Held)
@@ -397,6 +433,32 @@ impl Reading {
     /// Whether any digest slot is open.
     pub fn digest_slot_open(&self) -> bool {
         (0..DIGEST_SLOTS).any(|k| matches!(self.slot(k), Slot::Open(_)))
+    }
+
+    /// How many different keys the slots not revoked trust, by the whole
+    /// digests in the blocks that hold them ([`Slot::Held`]): the same key in
+    /// two slots is one, and one that cannot be read is another.
+    pub fn keys_trusted(&self) -> u8 {
+        let mut holders = [None; DIGEST_SLOTS];
+        let mut keys = 0;
+        for k in 0..DIGEST_SLOTS {
+            let Slot::Held(i) = self.slot(k) else {
+                continue;
+            };
+            if !holders.iter().flatten().any(|&j| self.same_key(i, j)) {
+                keys += 1;
+            }
+            holders[k] = Some(i);
+        }
+        keys
+    }
+
+    /// Whether key blocks `i` and `j` are known to hold the same key, by the
+    /// whole digest. One reading as zeros is read-protected or empty: its
+    /// key is not known, so it is never the same as another's.
+    fn same_key(&self, i: usize, j: usize) -> bool {
+        let digest = self.keys[i].data;
+        digest != [0; 8] && digest == self.keys[j].data
     }
 
     /// Whether download mode is closed to anything but flash.
@@ -413,17 +475,23 @@ impl Reading {
         }
     }
 
-    /// The verdict: blank without Secure Boot, else provisioned or every
-    /// hole open.
+    /// The verdict: misread before anything else, blank without Secure Boot,
+    /// else every hole open, or provisioned, with its keys counted when it
+    /// trusts more than one.
     pub fn verdict(&self) -> Verdict {
+        if self.misread {
+            return Verdict::Misread;
+        }
         if !self.secure_boot {
             return Verdict::Blank;
         }
         let holes = self.holes();
         if holes.any() {
-            Verdict::Holes(holes)
-        } else {
-            Verdict::Provisioned
+            return Verdict::Holes(holes);
+        }
+        match self.keys_trusted() {
+            0 | 1 => Verdict::Provisioned,
+            keys => Verdict::Keys(keys),
         }
     }
 
@@ -537,12 +605,41 @@ impl Reading {
     }
 }
 
+/// Times the fuses are read at most.
+pub const LOOKS: usize = 3;
+
 /// A board's fuse reader. The fuses are read at boot, as they do not change
 /// while the unit runs. The board reads and this module judges: a board gets
 /// [`Provisioning::verdict`] and does not write its own.
 pub trait Provisioning {
-    /// The fuses, as read.
-    fn read(&self) -> Reading;
+    /// The fuses, read once, [`Reading::misread`] set if the chip reports an
+    /// error in them.
+    fn look(&self) -> Reading;
+
+    /// The fuses: the first reading without an error that agrees with one
+    /// before it. Read twice, or [`LOOKS`] times if it takes that; when no
+    /// two of those agree without an error, the last one, marked
+    /// [`Reading::misread`].
+    ///
+    /// The chip loads its fuses into registers when it starts, and those are
+    /// what is read again. An error made at that load stays until the next
+    /// start: having them loaded again takes a command to the controller that
+    /// burns them, and the firmware gives it none.
+    fn read(&self) -> Reading {
+        let mut before = [None; LOOKS];
+        let mut last = Reading::default();
+        for seen in 0..LOOKS {
+            last = self.look();
+            if !last.misread && before[..seen].contains(&Some(last)) {
+                return last;
+            }
+            before[seen] = Some(last);
+        }
+        Reading {
+            misread: true,
+            ..last
+        }
+    }
 
     /// The verdict on them.
     fn verdict(&self) -> Verdict {

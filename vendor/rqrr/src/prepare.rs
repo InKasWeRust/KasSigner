@@ -332,6 +332,40 @@ fn binarize_rows(pixels: &mut [u8], w: usize, h: usize, shift: usize, acc: &mut 
     }
 }
 
+/// KASSIGNER: the most groups of finder patterns tried in one picture.
+///
+/// Each may be fitted and decoded in full, which costs about what a whole
+/// ordinary picture does, and a sheet of finder patterns makes up to a third
+/// of [`crate::detect::MAX_CAPSTONES`]: seconds in which no other frame is
+/// read.
+///
+/// What this can miss: a picture with many codes may give none. Groups form
+/// in the order their patterns are met, top to bottom, and next to other
+/// codes the first plausible group is often of corners of different codes;
+/// eight such, and no code is read. On a computer, a quarter of the pictures
+/// of 16 to 64 codes that gave one gave none with this limit, and of the
+/// pictures of 2 to 6 codes, none was lost. One code among loose finder
+/// patterns can be missed the same way, if theirs come first.
+const MAX_GROUPS: usize = 8;
+
+/// KASSIGNER: the pixels at which a new region's fill stops, once the run it
+/// is on is painted, where upstream paints them all: background regions,
+/// 10,000 pixels and more at 240 by 240, dominate decode time. It is 5,000 up
+/// to that size, the units', and the same share of any larger picture, about
+/// a twelfth.
+///
+/// A finder pattern's ring has to be painted whole, or it no longer looks
+/// like one. In a code that fills the picture it takes at most an eighteenth
+/// of it (24 modules of version 1's 441), and less with a quiet zone;
+/// alignment patterns take less still. A region cut short counts fewer pixels
+/// than it has, and what the fill did not reach is a region of its own, of
+/// another colour.
+fn paint_limit(w: usize, h: usize) -> usize {
+    // 25 pixels in every 288 are 5,000 in 240 by 240. Divided first: the
+    // product fits 32 bits wherever the picture's own size does.
+    (w * h / 288 * 25).max(5000)
+}
+
 pub trait AreaFiller {
     fn update(&mut self, row: Row);
 }
@@ -492,11 +526,14 @@ where
     /// KASSIGNER: takes the first plausible group, without upstream's check
     /// on a clone of the image (57 KB+ of PSRAM per candidate). Where codes
     /// overlap, or noise looks like a finder pattern, it may pick a wrong
-    /// group, and a code may then not be found.
+    /// group, and a code may then not be found. Stops at [`MAX_GROUPS`].
     fn find_groupings(&mut self, capstones: Vec<crate::CapStone>) -> Vec<CapStoneGroup> {
         let mut used_capstones = Vec::new();
         let mut groups = Vec::new();
         for idx in 0..capstones.len() {
+            if groups.len() == MAX_GROUPS {
+                break;
+            }
             if used_capstones.contains(&idx) {
                 continue;
             }
@@ -575,13 +612,9 @@ where
                     cache_fill as u8
                 };
                 let next_reg_color = PixelColor::Discarded(reg_idx);
-                // Fill at most 5000 pixels: background regions, 10,000 and
-                // more, dominate decode time. A capped count is a lower bound,
-                // and what the fill did not reach is counted later as a region
-                // of its own. Real finder rings (about 3,000 when a code fills
-                // the frame) and alignment patterns stay well under the cap.
+                let most = paint_limit(self.width(), self.height());
                 let counter =
-                    self.repaint_and_apply_max((x, y), next_reg_color, AreaCounter(0), 5000);
+                    self.repaint_and_apply_max((x, y), next_reg_color, AreaCounter(0), most);
                 let new_reg = ColoredRegion::Unclaimed {
                     color: next_reg_color,
                     src_x: x,
@@ -698,8 +731,8 @@ where
                 break;
             }
 
-            // Cap the queue: past 2,048 pending seeds no more are added, so a
-            // ragged region (noise) may be painted only in part.
+            // KASSIGNER: cap the queue: past 2,048 pending seeds no more are
+            // added, so a ragged region (noise) may be painted only in part.
             if queue.len() >= 2048 {
                 continue;
             }
@@ -823,5 +856,48 @@ impl PreparedImage<BasicImageBuffer> {
         let pixels = data.into_boxed_slice();
         let buffer = BasicImageBuffer { w, h, pixels };
         PreparedImage::prepare_with_denom(buffer, denom)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A white picture `side` pixels a side with finder patterns of `scale`
+    /// pixels a module in even rows, one every `step` pixels.
+    fn sheet_of_finders(side: usize, scale: usize, step: usize) -> PreparedImage<BasicImageBuffer> {
+        PreparedImage::prepare_from_bitmap(side, side, |x, y| {
+            let (mx, my) = (x % step / scale, y % step / scale);
+            let ring = mx.max(my) == 6 || mx.min(my) == 0;
+            let core = (2..=4).contains(&mx) && (2..=4).contains(&my);
+            mx < 7 && my < 7 && (ring || core)
+        })
+    }
+
+    /// Every finder pattern of a sheet could belong to a code, and each
+    /// group tried costs as much as a whole ordinary picture: 8 are.
+    #[test]
+    fn a_sheet_of_finder_patterns_gives_eight_groups() {
+        let mut img = sheet_of_finders(240, 2, 24);
+        let stones = crate::capstones_from_image(&mut img);
+        assert_eq!(stones.len(), 100, "finder patterns found");
+        assert_eq!(img.find_groupings(stones).len(), 8);
+    }
+
+    /// The scan for finder patterns stops at 256, though this sheet has 676.
+    #[test]
+    fn a_picture_gives_at_most_256_finder_patterns() {
+        let mut img = sheet_of_finders(240, 1, 9);
+        assert_eq!(crate::capstones_from_image(&mut img).len(), 256);
+    }
+
+    #[test]
+    fn the_paint_limit_is_the_units_up_to_their_size() {
+        for (w, h) in [(240, 240), (240, 231), (480, 120), (1, 1), (1024, 56)] {
+            assert_eq!(paint_limit(w, h), 5000, "{w} by {h}");
+        }
+        // Then about a twelfth of the picture, with sums that fit 32 bits.
+        assert_eq!(paint_limit(480, 480), 20_000);
+        assert_eq!(paint_limit(1024, 1024), 91_000);
     }
 }

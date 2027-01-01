@@ -55,7 +55,10 @@ fn derived<const N: usize>(f: &mut Flow<'_, N>) -> kassigner_fw::flow::Output {
 }
 
 /// Export, Signing Keys, row `row`, from the home grid.
-fn signing_key<const N: usize>(f: &mut Flow<'_, N>, row: usize) -> kassigner_fw::flow::Output {
+pub(crate) fn signing_key<const N: usize>(
+    f: &mut Flow<'_, N>,
+    row: usize,
+) -> kassigner_fw::flow::Output {
     f.step(card(2), &mut Live);
     f.step(item(&menu::TOOLS, 1), &mut Live);
     f.step(
@@ -188,7 +191,7 @@ fn kprv_master_is_rusty_kaspas() {
         Screen::Kprv {
             level: KeyLevel::Master,
             form: KeyForm::Kprv,
-            account: 0
+            account: Hidden(0)
         }
     );
     assert_eq!(
@@ -313,6 +316,7 @@ fn the_passphrase_is_in_every_key() {
         f.step(key(0, keyboard::Key::Char(b'a')), &mut Live);
         f.step(key(0, keyboard::Key::Ok), &mut Live);
     }
+    use_typed(&mut f);
     opened(&mut f);
     f.step(home_button(), &mut Live);
 
@@ -437,7 +441,7 @@ fn signing_keys_shows_the_four_keys() {
         Screen::Kprv {
             level: KeyLevel::Account,
             form: KeyForm::Kprv,
-            account: 0
+            account: Hidden(0)
         }
     );
     let text = f.key_text().unwrap().to_owned();
@@ -707,8 +711,13 @@ fn account_key_takes_the_accounts_number() {
         Screen::Kprv {
             level: KeyLevel::Account,
             form: KeyForm::Kprv,
-            account: 3
+            account: Hidden(3)
         }
+    );
+    assert!(
+        !format!("{:?}", out.screen).contains('3'),
+        "the account's number is not printed: {:?}",
+        out.screen
     );
     let third = master.derive_path(&single_account(3)).unwrap();
     let text = f.key_text().unwrap().to_owned();

@@ -23,9 +23,10 @@
 //! The signature hash commits to every covenanted output, up to eight, so a
 //! confirm screen showing one binding signs up to seven unseen; a screen
 //! added for one field would leave the next new field signed and unseen. So
-//! [`Review`] lists everything a signature commits to, tracks what has been
-//! seen, and refuses to confirm until the two match. It holds no pixels, so it
-//! is testable exactly.
+//! [`Review`] lists the totals and the fee, every savings card, output and
+//! covenant, the lock time and the payload, tracks what has been seen, and
+//! refuses to confirm until all of it has. It holds no pixels, so it is
+//! testable exactly.
 //!
 //! A page is seen when a caller says so, after drawing it: this guarantees no
 //! page was skipped, not that a person looked. Every binding is shown, though
@@ -144,8 +145,13 @@ pub struct Review<'a> {
 }
 
 impl<'a> Review<'a> {
-    /// Enumerate everything a signature will commit to. The fee comes from the
-    /// transaction, not an argument, so a caller cannot pass a wrong total.
+    /// Enumerate the pages a person must see. A signature commits to more: which
+    /// coins are spent, shown as a count and a total; each sequence, a relative
+    /// lock being refused elsewhere ([`kassigner_protocol::check::sequence`]);
+    /// the version and, at version 0, the signature operation counts, on no
+    /// page. A field added to the signature hash needs a page or a refusal.
+    /// The fee comes from the transaction, not an argument, so a caller cannot
+    /// pass a wrong total.
     ///
     /// # Errors
     ///

@@ -67,6 +67,7 @@ pub(super) const CTRL_CONTROLLER_RESET: u32 = 1 << 0;
 pub(super) const CTRL_INT_ENABLE: u32 = 1 << 4;
 
 // RINTSTS interrupt bits
+pub(super) const INT_RE: u32 = 1 << 1; // Response Error
 pub(super) const INT_CD: u32 = 1 << 2; // Command Done
 pub(super) const INT_DTO: u32 = 1 << 3; // Data Transfer Over
 pub(super) const INT_RCRC: u32 = 1 << 6; // Response CRC Error

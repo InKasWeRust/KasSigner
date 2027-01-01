@@ -225,6 +225,35 @@ fn source_error_poisons() {
     assert_eq!(g.next_byte(), Err(HealthError::Source));
 }
 
+/// One sample fails and every one after it is good: the source is refused
+/// all the same. In `poison_is_sticky` it stays bad, so each byte would fail
+/// again by itself.
+#[test]
+fn a_source_that_fails_once_is_refused_after_it_recovers() {
+    struct FailsOnce {
+        inner: Xorshift,
+        good: u32,
+    }
+    impl Entropy for FailsOnce {
+        type Error = ();
+        fn sample(&mut self) -> Result<u32, ()> {
+            self.good = self.good.wrapping_sub(1);
+            if self.good == 0 {
+                return Err(());
+            }
+            self.inner.sample()
+        }
+    }
+    let mut g = Guarded::new(FailsOnce {
+        inner: Xorshift(1),
+        good: 5,
+    });
+    assert_eq!(g.startup(), Err(HealthError::Source));
+    for _ in 0..64 {
+        assert_eq!(g.next_byte(), Err(HealthError::Source));
+    }
+}
+
 #[test]
 fn poison_is_sticky() {
     let mut g = Guarded::new(Dies {

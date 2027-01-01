@@ -20,6 +20,19 @@ use super::*;
 
 // ── What the flow answers ───────────────────────────────────────────────────
 
+/// The passes over a photo that hide a backup in it, a tick each: on a dense
+/// photo one can take an S3 half a minute, and the watchdog, fed between
+/// ticks, waits a minute.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pass {
+    /// What is to change in the photo, worked out.
+    Choose,
+    /// The photo written with the backup in it.
+    Write,
+    /// What was written, read back.
+    Check,
+}
+
 /// Where the flow is. Public so a loop can log it and a test assert it;
 /// only the flow moves it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,8 +62,8 @@ pub enum State {
     /// request buffer's first `len` bytes: CHECKING is up and the next tick
     /// plans it, so a large request's scan does not look frozen.
     Checking { len: usize, card: bool },
-    /// No address checked so far signs the request: search the next batch,
-    /// or not. `next` is where the sweep got to; `kcc3` for the KCC-3 sweep.
+    /// An input is at no address checked so far, others placed or not: search
+    /// the next batch, or not. `next` is where the sweep got to; `kcc3` for the KCC-3 sweep.
     Asking { next: usize, kcc3: bool },
     /// Searching the seed's addresses for a request's keys: the sweep's next
     /// key, where this batch stops, and whether to ask before going past it.
@@ -95,9 +108,14 @@ pub enum State {
     /// nothing typed stores the seed with none; typed, OK asks for it again.
     /// Nothing is stored before.
     Passphrase { page: u8 },
-    /// The passphrase typed again, the keyboard at this page: OK stores the
-    /// seed only if both match; a mismatch starts both again.
+    /// The passphrase typed again, the keyboard at this page: OK shows it, to
+    /// be used, only if both match ([`State::UseTyped`]); a mismatch starts
+    /// both again.
     PassphraseAgain { page: u8 },
+    /// USE THIS PASSPHRASE? or, with `password`, USE THIS PASSWORD?: what was
+    /// typed the same twice, shown before the seed is stored or the file
+    /// sealed. OK goes on, EDIT is the first entry again.
+    UseTyped { password: bool },
     /// Slot `slot`'s wallet being opened, a step per tick so the screen can
     /// say how far.
     Opening { slot: usize },
@@ -113,6 +131,8 @@ pub enum State {
     Display,
     /// Settings' Audio: the volume.
     Audio,
+    /// Settings' Touch filter: on or off.
+    TouchFilter,
     /// Settings' About: the logo screen, until a tap.
     About,
     /// Settings' Camera: the tuning screen, `knob` picked.
@@ -149,6 +169,20 @@ pub enum State {
     /// Sealing the seed under the password: under PBKDF2 a batch of rounds
     /// a tick, `done` so far; under Argon2id one tick, the bar at half.
     BackupSealing { done: u32 },
+    /// Check this backup?: a seed's backup just saved under a password, on a
+    /// unit that seals with Argon2id: opened again now, or LATER.
+    ReopenAsk,
+    /// The saved file read again: its password on the keyboard at this page.
+    /// A photo's descriptor is typed on [`State::StegoKey`].
+    ReopenPassword { page: u8 },
+    /// Its key being made again under Argon2id, in one tick, the bar at half.
+    ReopenOpening,
+    /// The backup did not open, or the card did not read, and why: TRY AGAIN
+    /// or BACK.
+    ReopenFailed(Outcome),
+    /// The backup opened to the seed saved: said for [`CHECKED_US`], then on
+    /// as after a save.
+    Reopened,
     /// SELECT BACKUP, at this page.
     RestoreList { page: usize },
     /// The chosen backup's password on the keyboard.
@@ -236,8 +270,9 @@ pub enum State {
     /// The child being derived, on the next tick.
     Bip85Deriving,
     /// A new seed's words, one at a time, at `pos`, to write down before the
-    /// seed goes on (a new seed or a dice seed to its passphrase, a BIP85
-    /// child stored); or Show Seed Words' for the seed in use.
+    /// seed goes on (a new seed, a dice seed or Calc Last Word's to its
+    /// passphrase, a BIP85 child stored); or Show Seed Words' for the seed in
+    /// use.
     ShowWords { pos: u8 },
     /// BACKUP CHECK: a seed made here, its words or code just shown, checked
     /// now or LATER. Until it is checked, it can only be backed up.
@@ -351,9 +386,9 @@ pub enum State {
     /// The seed and hint being sealed under the descriptor: PBKDF2 in
     /// batches, `done` rounds so far, under ENCRYPTING.
     StegoSealing { done: u32 },
-    /// The photo is read: the next tick hides the payload and reads it
-    /// back, under EMBEDDING.
-    StegoEmbedding,
+    /// The payload going into the photo, under EMBEDDING: a pass over the
+    /// photo a tick, `next` the one the next tick runs.
+    StegoEmbedding { next: Pass },
     /// BACKUP HIDDEN: the photo written; DONE or MORE.
     StegoDone,
     /// Stego Import's IMAGE DESCRIPTOR on the keyboard at this page, typed

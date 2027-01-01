@@ -16,29 +16,28 @@
 // along with this program. If not, see <https://www.gnu.org/licenses/>.
 -->
 
-# Waveshare ESP32-S3-Touch-LCD-2 — Printable Case
+# A printable case for the Waveshare ESP32-S3-Touch-LCD-2
 
-3D-printable enclosure for the KasSigner Waveshare target, with a cradle
-for a LiPo 602030 battery.
+A 3D-printable case for the Waveshare ESP32-S3 board. The board is powered over
+USB.
 
-- Snap-fit closure — no screws.
-- USB-C and button access; reinforced walls for daily carry.
-- Simple PLA print; tolerances chosen for common FDM printers.
+- Snap-fit, no screws.
+- Openings for USB-C and the buttons.
+- Prints in PLA on a common FDM printer.
 
 ## Files
 
 | File | Purpose |
 |---|---|
-| `ESP32-S3-Touch-LCD-2-Rev3-EnclosureButton_Stab_Sockets_v12.stl` | Print-ready mesh (binary STL, 13,524 triangles) |
+| `ESP32-S3-Touch-LCD-2-Rev3-EnclosureButton_Stab_Sockets_v12.stl` | The case, one part, ready to print |
 
-The editable CAD source (Fusion 360 `.f3z` / STEP) is available at the
-design's home page below; it is not vendored here to keep the repository
-lean.
+The editable CAD source (Fusion 360 `.f3z` / STEP) is on the design's own page,
+below. It is not copied here.
 
-## Attribution & License
+## Credit and licence
 
-Design: **"Waveshare ESP32-S3 Jade diy"** by **Sandmann21** on Thingiverse
-— <https://www.thingiverse.com/thing:7184772>
+Design: **"Waveshare ESP32-S3 Jade diy"** by **Sandmann21** on Thingiverse:
+<https://www.thingiverse.com/thing:7184772>
 
 Its Thingiverse page says: "Waveshare ESP32-S3 Jade diy by Sandmann21 is
 licensed under the GNU - GPL license." No version is named there. It is the

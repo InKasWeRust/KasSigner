@@ -9,13 +9,17 @@
 //! `consensus/core/src/constants.rs`): values independent of chain state, a
 //! plain `const` upstream too.
 //!
-//! Kaspa's limits are absent by design: script size, element size,
-//! operations per script, block mass and signature script length live in
-//! `Params`, which a node builds for its network. An air-gapped device has no
-//! chain tip or network handle; a DAA score or network name to pick a limit
-//! by would arrive in the payload, so the attacker would choose the limit,
-//! and the next fork would reopen that. The limits belong where the chain
-//! tip is real, the integrator's side.
+//! Kaspa's other limits are absent by design. Element size and operations
+//! per script are the script engine's, which a signer does not have; script
+//! and signature script length live in `Params`, which a node builds for its
+//! network. An air-gapped device has no chain tip or network handle; a DAA
+//! score or network name to pick a limit by would arrive in the payload, so
+//! the attacker would choose the limit, and the next fork would reopen that.
+//! The limits belong where the chain tip is real, the integrator's side.
+//!
+//! The block's mass limits are the exception, in [`crate::mass`]: the pin has
+//! one value for every network, so nothing in a payload picks it. A unit
+//! refuses by the storage one.
 //!
 //! These are consensus, not device policy, and must not mix with it: a
 //! maximum input count is a memory budget, a supply cap a network rule. A

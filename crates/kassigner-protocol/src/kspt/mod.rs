@@ -108,7 +108,9 @@ pub enum KsptError {
     /// it: an old companion may still send it.
     UnknownRecord { marker: u8, at: usize },
     /// Bytes remain after the last record: a signer must not sign a payload
-    /// it only partly understood.
+    /// it only partly understood. A guard no payload reaches: whatever
+    /// follows the outputs is read as records to the last byte, so such bytes
+    /// are refused there, as `UnknownRecord` or `Truncated`.
     TrailingData { at: usize },
     /// A value, or a running total, exceeds the total supply: amounts each
     /// legal can sum to more than exists.

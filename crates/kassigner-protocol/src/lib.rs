@@ -7,10 +7,10 @@
 
 //! KasSigner's own wire formats.
 //!
-//! Byte layouts and bounds, and the checks a unit makes with no key
-//! ([`check`]), which a companion applies too, before showing a request and
-//! when reading a reply. Kaspa's rules come from `kassigner-kaspa` and are
-//! not restated here. No key material.
+//! Byte layouts and bounds, and the checks a unit makes with no key that a
+//! companion applies too, before showing a request and when reading a reply
+//! ([`check`], which names the refusals a unit makes elsewhere). Kaspa's rules
+//! come from `kassigner-kaspa` and are not restated here. No key material.
 //!
 //! Every line here is a decision of ours, so nothing enters without a
 //! written reason, and a format does not change before its vectors pass.

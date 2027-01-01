@@ -24,9 +24,11 @@
 //!
 //! Device policy at level 2, like [`crate::slot::Passphrase`]'s character
 //! set: enforced where the secret is sealed, so no caller skips it. It
-//! covers every sealed file but a stego backup ([`crate::container::policy`]):
-//! sealing with a key takes a [`crate::container::SealingKey`], which only a
-//! derivation that applied the policy makes.
+//! covers every sealed file but two: a stego backup
+//! ([`crate::container::policy`]), and a seed backup its owner chose to save
+//! with no password ([`crate::backup::password_optional`]). Sealing with a key
+//! takes a [`crate::container::SealingKey`], which only a derivation that
+//! applied these rules makes.
 //!
 //! Length, classes and distinct characters only: dictionary checks (zxcvbn
 //! and its kind) need tables and a heap this crate lacks, so four common

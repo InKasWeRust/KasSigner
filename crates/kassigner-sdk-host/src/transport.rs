@@ -351,6 +351,10 @@ impl Drop for Reader {
 /// threshold window's divisor: the units use 8 for dense codes and 3 for
 /// versions 1 and 2, switching between them after misses.
 ///
+/// Versions 1 to 13 are read: a larger code gives none, however clear, and
+/// a picture with many codes may give none. Everything a unit shows is
+/// version 9 at most.
+///
 /// # Errors
 ///
 /// `BadFrame` for a side of zero or over 1024, or fewer pixels than the

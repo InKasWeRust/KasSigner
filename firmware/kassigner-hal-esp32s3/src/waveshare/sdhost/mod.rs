@@ -39,6 +39,7 @@
 //   ACMD41 → SD_SEND_OP_COND (R3 response)
 //   CMD2   → ALL_SEND_CID (R2 long response)
 //   CMD3   → SEND_RELATIVE_ADDR (R6 response)
+//   CMD9   → SEND_CSD (R2 long response)
 //   CMD7   → SELECT_CARD (R1b response)
 //   CMD16  → SET_BLOCKLEN (R1 response)
 //   CMD17  → READ_SINGLE_BLOCK (R1 + data)
@@ -85,8 +86,8 @@
 
 // `log!` needs no import: `lib.rs` declares it before this module.
 use crate::systimer::SysTimer;
-use kassigner_fat32::fat32::{csd_plausible, csd_sectors};
-use kassigner_hal::card::Kind;
+use kassigner_fat32::fat32::{csd_by_block, csd_plausible, csd_sectors};
+use kassigner_hal::card::{start_up, Kind};
 use kassigner_hal::timer::{Deadline, Timer};
 
 mod controller;
@@ -140,19 +141,20 @@ fn within(us: u32, mut done: impl FnMut() -> bool) -> bool {
 static CARD_RCA: core::sync::atomic::AtomicU16 = core::sync::atomic::AtomicU16::new(0);
 
 /// Card type found by the last full initialisation; `None` until one
-/// answers. `static mut`: an atomic would need a `repr(u8)` on [`Kind`] and
+/// answers, and again once one fails. `static mut`: an atomic would need a `repr(u8)` on [`Kind`] and
 /// byte conversions, code that makes nothing safer. Sound:
 /// no interrupt handler touches SD (core 0's alarm and core 1's wake each
 /// only lower their own interrupt), and core 1 runs only the rqrr decoder.
 pub static mut BOOT_CARD_TYPE: Option<Kind> = None;
 
-/// Sector count read from the CSD during init; zero if the read failed.
+/// Sector count read from the CSD during init; zero with no card, or for a
+/// size no FAT32 volume could have.
 ///
 /// CMD9 is only legal in stand-by: after CMD3 assigns the RCA and before CMD7
 /// selects the card. Later it returns RTO, so the value is kept from then.
 static CARD_SECTORS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
-/// Sectors on the card, or zero if the CSD read failed: for
+/// Sectors on the card, or zero for a size no FAT32 volume could have: for
 /// `BlockDevice::blocks`, where zero means unknown, not empty.
 pub fn card_sectors() -> u32 {
     CARD_SECTORS.load(core::sync::atomic::Ordering::Relaxed)
@@ -162,8 +164,8 @@ pub fn card_sectors() -> u32 {
 // Boot-time SD pin set-up (called from bring-up BEFORE the display)
 // ═══════════════════════════════════════════════════════════════
 
-/// Pre-SPI power-up. No PMU on this board: this sets the pin levels so the
-/// card is not glitched into native mode before it is wanted.
+/// Pre-SPI power-up: the levels the card's pins take once their outputs are
+/// turned on, which this does not do.
 pub fn sd_pre_init() {
     // D3 and CMD HIGH (idle), CLK low, before esp-hal claims GPIO38/39
     gpio_set(PIN_SD_CS);
@@ -171,8 +173,10 @@ pub fn sd_pre_init() {
     gpio_clear(PIN_SCK);
 }
 
-/// Send 80+ clocks with CS(D3) HIGH, CMD HIGH — SD spec power-up requirement.
-/// Uses bitbang since SDHOST isn't set up yet.
+/// Toggle the clock pin's output level 200 times, CS(D3) and CMD high. The
+/// pins' outputs are not on at start-up, so none of it reaches the card: the
+/// 80 clocks the SD spec asks for after power-up are CMD0's, sent with
+/// `CMD_SEND_INIT` when a card is first used.
 pub fn sd_power_up_clocks() {
     gpio_set(PIN_SD_CS);
     gpio_set(PIN_MOSI);
@@ -228,17 +232,7 @@ pub fn init_sdhost(delay: &mut SysTimer) -> Result<Kind, &'static str> {
 
     restore_display_state(&saved);
 
-    match result {
-        Ok(ct) => {
-            // SAFETY: `BOOT_CARD_TYPE` is only touched on the single-threaded
-            // SD path (see its declaration).
-            unsafe {
-                BOOT_CARD_TYPE = Some(ct);
-            }
-            Ok(ct)
-        }
-        Err(e) => Err(e),
-    }
+    result
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -261,11 +255,11 @@ where
 {
     // No card known (the first job since boot, or none at the last look):
     // look again, since a card can go in at any time. `init_sdhost` routes
-    // the pins to the card and back to the display itself, and records what
-    // it found; the session below then re-selects that card.
+    // the pins to the card and back to the display itself; the session below
+    // then re-selects the card it found.
     // SAFETY: a read of `BOOT_CARD_TYPE`, sound as its declaration says.
-    if unsafe { BOOT_CARD_TYPE }.is_none() && init_sdhost(delay).is_err() {
-        return Err("No SD card");
+    if unsafe { BOOT_CARD_TYPE }.is_none() {
+        init_sdhost(delay)?;
     }
 
     // Save display state
@@ -317,17 +311,11 @@ where
     }
 
     if !reselect_ok {
-        // Re-select failed or no RCA — full re-init
-        match sdhost_init_card(delay) {
-            // SAFETY: a write of `BOOT_CARD_TYPE` on the single-threaded SD
-            // path, sound as its declaration says.
-            Ok(ct) => unsafe {
-                BOOT_CARD_TYPE = Some(ct);
-            },
-            Err(e) => {
-                restore_display_state(&saved);
-                return Err(e);
-            }
+        // Re-select failed or no RCA — full re-init. If it fails no card is
+        // known, and the next session starts from the beginning.
+        if let Err(e) = sdhost_init_card(delay) {
+            restore_display_state(&saved);
+            return Err(e);
         }
     }
     log!(
@@ -366,8 +354,8 @@ where
 // Card capacity, and the FAT32 layer
 // ═══════════════════════════════════════════════════════════════
 //
-// The capacity arithmetic, `csd_sectors` and `csd_plausible`, is
-// `kassigner_fat32::fat32`'s, shared with the M5 unit. The block device
+// What the CSD says, `csd_by_block`, `csd_sectors` and `csd_plausible`, is
+// `kassigner_fat32::fat32`'s, shared with the other units. The block device
 // trait, `kassigner_fat32::block::BlockDevice`, is implemented in
 // `super::storage`, and FAT32 is `kassigner_fat32::fat32`: this module is
 // block I/O only.

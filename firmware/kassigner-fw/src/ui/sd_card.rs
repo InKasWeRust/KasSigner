@@ -23,7 +23,7 @@ use super::band::Band;
 use super::brand;
 use super::camera::Part;
 use super::chrome::{buttons, card, corner, header, header_in, lit_edge, Nav};
-use super::color::{ACCENT, CARD, DANGER, TEAL, TEXT, TEXT_DIM};
+use super::color::{ACCENT, CARD, DANGER, ORANGE, TEAL, TEXT, TEXT_DIM};
 use super::scale::{bounds, Kit, Scale};
 use crate::card::{Job, Outcome, Status, NO_CARD};
 use crate::touch::Zone;
@@ -53,6 +53,14 @@ pub const STEGO_FAILED: &str = "Stego Export Failed";
 pub const DELETE_FAILED: &str = "Delete Failed";
 pub const FORMAT_FAILED: &str = "Format Failed";
 pub const TEST_FAILED: &str = "Test FAILED";
+
+/// A file deleted whose old bytes may still be on the card: its title, and
+/// the two lines under it.
+pub const NOT_ERASED: &str = "Deleted, not erased";
+pub const NOT_ERASED_LINES: [&str; 2] = [
+    "The file is off the list. Its old",
+    "data may still be on the card.",
+];
 
 /// The flow's words for a job's result screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -176,7 +184,8 @@ pub fn busy(band: &mut Band<'_>, scale: Scale, kit: &Kit, job: Job) {
 }
 
 /// What `job` came to: the logo and its lines when it worked (an empty
-/// list's two lines without it), else the failure in red with why under
+/// list's two lines without it), a delete that left bytes on the card in
+/// orange, else the failure in red with why under
 /// it, in the words of `said`. A failed test has its own screen.
 pub fn done(
     band: &mut Band<'_>,
@@ -227,6 +236,12 @@ pub fn done(
                 band.text_centered(kit.body, mid, scale.y(175 + i as i32 * 18), TEXT, text);
             }
         }
+        (_, Outcome::NotErased) => {
+            band.text_centered(kit.title, mid, scale.y(110), ORANGE, NOT_ERASED);
+            for (i, text) in NOT_ERASED_LINES.iter().enumerate() {
+                band.text_centered(kit.body, mid, scale.y(145 + i as i32 * 20), TEXT, text);
+            }
+        }
         (Job::Test, other) => {
             header_in(band, scale, kit, TEST_FAILED, DANGER, DANGER);
             band.text_centered(kit.body, mid, scale.y(60), TEXT, "SD card test failed:");
@@ -240,7 +255,7 @@ pub fn done(
 }
 
 /// Why a job failed: [`NO_CARD`] for a card that did not answer.
-const fn why(outcome: Outcome) -> &'static str {
+pub const fn why(outcome: Outcome) -> &'static str {
     match outcome {
         Outcome::Failed(e) => e.describe(),
         _ => NO_CARD,

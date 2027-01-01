@@ -1179,3 +1179,140 @@ fn any_codes_scan() {
     }
     mutate::run("scan", 3000, seeds, any_codes);
 }
+
+/// **No SeedQR and no raw kpub is ever taken for a transmission too long to
+/// hold**, which ends the scan: a compact SeedQR whose first bytes are any
+/// frame header, in either framing; a standard one's digits; seed words as
+/// text; a kpub's raw form, whole and in either framing's frames. The scan
+/// is of the units' 64 frames.
+#[test]
+fn no_seedqr_and_no_raw_kpub_is_too_long() {
+    use kassigner_crypto::{bip39, slot};
+    use kassigner_fw::kpub;
+    let (mut buf, mut seen, mut sizes) = scan_buffers(64, 256);
+    let mut scan = Scan::new(&mut buf, &mut seen, &mut sizes, 256);
+    let mut never = |code: &[u8]| {
+        let step = scan.offer(code);
+        assert!(!matches!(step, Ok(Step::TooLong { .. })), "{code:02x?}");
+        scan.reset();
+    };
+
+    // Compact, 12 words and 24: every format, index and total.
+    for len in [16usize, 32] {
+        let mut code = [0x5Au8; 32];
+        for index in 0..=255u8 {
+            for total in 0..=255u8 {
+                for format in [1, 2, 3, 4, 5, 0xFF] {
+                    code[..4].copy_from_slice(&[0x1B, format, index, total]);
+                    never(&code[..len]);
+                }
+                // v1.0.7's: index, total, and the length that follows.
+                code[..4].copy_from_slice(&[index, total, len as u8 - 3, 0x5A]);
+                never(&code[..len]);
+            }
+        }
+    }
+
+    // Standard, and the words as text.
+    for entropy in 0..=255u8 {
+        for len in [16usize, 32] {
+            let bytes: Vec<u8> = (0..len)
+                .map(|i| entropy.wrapping_mul(i as u8 + 1))
+                .collect();
+            let m = bip39::from_entropy(&bytes).unwrap();
+            let mut digits = [0u8; slot::SEEDQR_MAX];
+            let n = slot::to_seedqr(&m, &mut digits);
+            never(&digits[..n]);
+            let words: Vec<&str> = (0..m.len()).map(|i| m.word(i).unwrap()).collect();
+            never(words.join(" ").as_bytes());
+        }
+    }
+
+    // A raw kpub: whole, in v1.0.7's frames, and in the unit's.
+    let key = kpub::read(
+        b"kpub2JKepGqGb3usUsEfD7JgwbFZav8Nu2z4dBZQ42hg8JUGnCbLUb9phbpZW2TQuk2DmayefGMiVzCK7EL9hPbr2K2vVzSk8SpuUwwqTLq8y14",
+    )
+    .expect("a kpub");
+    let mut raw = [0u8; kpub::RAW_LEN];
+    assert_eq!(kpub::write_raw(&key, &mut raw), Some(kpub::RAW_LEN));
+    never(&raw);
+    for frame in legacy_frames(&raw, 40)
+        .iter()
+        .chain(&frames(Format::Kpub, &raw, 40))
+    {
+        never(frame);
+    }
+}
+
+/// **A text a unit signs reaches it as text, however it begins**: the SDK
+/// sends it bare exactly when this scan leaves a bare code alone, and in one
+/// opaque frame when the scan would take it for a request or a v1.0.7 frame.
+/// Every third character is tried after first and second ones either side of
+/// what such a frame allows, its count right and one off.
+#[test]
+fn a_text_to_sign_is_never_taken_for_something_else() {
+    let profile = kassigner_sdk_host::Profile::esp32s3();
+    let mut texts: Vec<Vec<u8>> = [
+        &b"KSPT is the format I sign for"[..],
+        b"KSPT",
+        b"PSKB ok",
+        b"01 I own the address ending 8f3k2qz",
+        b"kpub is mine",
+        b"kaspa:q",
+        b"hello",
+        b"x",
+        b"01",
+    ]
+    .iter()
+    .map(|t| t.to_vec())
+    .collect();
+    let ends = *b"\n !01?@A~";
+    for index in ends {
+        for total in ends {
+            for count in core::iter::once(b'\n').chain(b' '..=b'~') {
+                for len in [count - 1, count, count + 1] {
+                    let mut text = vec![index, total, count];
+                    text.extend(std::iter::repeat_n(b'x', usize::from(len)));
+                    texts.push(text);
+                }
+            }
+        }
+    }
+    // A space before a line break is not signed, so it gets no codes.
+    texts.retain(|t| kassigner_protocol::message::is_signable(t));
+    let (mut read_bare, mut framed) = (0, 0);
+    for text in &texts {
+        let shown = core::str::from_utf8(text).unwrap();
+        let codes = kassigner_sdk_host::message::message_codes(shown, &profile).unwrap();
+        assert_eq!(codes.frames(), 1);
+        let offered = |code: &[u8]| {
+            let (mut buf, mut seen, mut sizes) = unit_scan();
+            let mut scan = Scan::new(&mut buf, &mut seen, &mut sizes, 256);
+            let step = scan.offer(code).expect("offer");
+            let mut out = vec![0u8; 256];
+            let n = scan.collect(&mut out).unwrap_or(0);
+            out.truncate(n);
+            (step, out)
+        };
+        let left_alone = offered(text).0 == Step::NotOurs;
+        assert_eq!(codes.bare(), left_alone, "{shown:?}");
+        let (step, got) = offered(&codes.bytes(0).unwrap());
+        if left_alone {
+            read_bare += 1;
+        } else {
+            framed += 1;
+            assert!(
+                matches!(
+                    step,
+                    Step::Complete {
+                        format: Format::Opaque,
+                        ..
+                    }
+                ),
+                "{shown:?}: {step:?}"
+            );
+            assert_eq!(&got, text);
+        }
+    }
+    assert!(read_bare > 1_000 && framed > 1_000, "{read_bare} {framed}");
+}

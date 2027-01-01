@@ -468,7 +468,7 @@ impl QrMatrix {
         const PATTERN: [bool; 7] = [true, false, true, true, true, false, true];
         const LIGHT: [bool; 4] = [false; 4];
         let s = usize::from(self.size);
-        let mut cells = [false; MAX_SIZE + 8];
+        let mut cells = Zeroizing::new([false; MAX_SIZE + 8]);
         for (k, cell) in cells[4..4 + s].iter_mut().enumerate() {
             let (x, y) = if horizontal { (k, line) } else { (line, k) };
             *cell = self.get(x as u8, y as u8);

@@ -44,7 +44,7 @@ fn child_shown(f: &mut Flow<'_, 6>) -> bip39::Mnemonic {
 }
 
 /// The child shown and stored with LATER: in use, with no backup.
-fn child_unchecked(f: &mut Flow<'_, 6>) -> bip39::Mnemonic {
+pub(crate) fn child_unchecked(f: &mut Flow<'_, 6>) -> bip39::Mnemonic {
     let child = child_shown(f);
     words_through(f, &child);
     assert_eq!(f.state(), State::BackupAsk { by: Check::Words });
@@ -320,6 +320,7 @@ fn a_backup_written_to_the_card_clears_the_mark() {
     press(&mut f, keyboard::Key::Ok);
     type_on(&mut f, password);
     press(&mut f, keyboard::Key::Ok);
+    use_typed(&mut f);
     let mut ticks = 0;
     while matches!(f.state(), State::BackupSealing { .. }) {
         f.step(Event::Tick { now_us: f.now_us() }, &mut Live);
@@ -441,4 +442,87 @@ fn a_compact_seedqr_spelling_kpub_loads() {
             .join(" ");
         assert_eq!(loaded(&entropy), loaded(words.as_bytes()), "{len} bytes");
     }
+}
+
+/// The seed in use's compact SeedQR shown, and CHECK on BACKUP CHECK: the
+/// camera up to read the copy back.
+pub(crate) fn code_check(f: &mut Flow<'_, 6>) {
+    export_row(f, 0);
+    f.step(item(&menu::SEED_BACKUP, 1), &mut Live);
+    f.step(item(&menu::QR_EXPORT, 2), &mut Live);
+    f.step(reply_card(Card::Wallet), &mut Live);
+    assert_eq!(f.state(), State::PlainQr);
+    f.touch(LEFT);
+    assert!(matches!(f.state(), State::BackupAsk { .. }));
+    f.touch(answer(dialog::Target::Cancel));
+    assert!(matches!(f.state(), State::BackupScan { .. }));
+}
+
+/// **Only a backup written clears the mark**: not one the card failed to
+/// write, and not another save, here a scanned kpub's, with the seed in use.
+#[test]
+fn only_a_backup_written_clears_the_mark() {
+    for failed in [
+        Outcome::Absent,
+        Outcome::Failed(kassigner_fw::card::Error::Data),
+    ] {
+        let mut m = Memory::new();
+        let mut f: Flow<'_, 6> = booted(&mut m, &[]);
+        child_unchecked(&mut f);
+        export_row(&mut f, 0);
+        f.step(item(&menu::SEED_BACKUP, 2), &mut Live);
+        f.step(
+            tap_in(backup::zone(SCALE, backup::Target::Understand).unwrap()),
+            &mut Live,
+        );
+        f.step(Event::Card(Outcome::NextName(1)), &mut Live);
+        press(&mut f, keyboard::Key::Ok);
+        f.step(Event::Card(Outcome::Exists(false)), &mut Live);
+        encrypt_yes(&mut f);
+        for _ in 0..2 {
+            type_on(&mut f, b"Correct-Horse-9");
+            press(&mut f, keyboard::Key::Ok);
+        }
+        use_typed(&mut f);
+        while matches!(f.state(), State::BackupSealing { .. }) {
+            f.step(Event::Tick { now_us: f.now_us() }, &mut Live);
+        }
+        assert_eq!(f.state(), State::CardBusy(Job::Write));
+        f.step(Event::Card(failed), &mut Live);
+        assert!(!in_use_backed(&f), "{failed:?} is no backup");
+    }
+
+    let mut m = Memory::new();
+    let mut f: Flow<'_, 6> = booted(&mut m, &[]);
+    child_unchecked(&mut f);
+    f.step(home_button(), &mut Live);
+    f.step(scan(), &mut Live);
+    f.step(Event::Code(ABANDON12_KPUB45.as_bytes()), &mut Live);
+    assert_eq!(f.state(), State::KpubScanned);
+    f.touch(answer(dialog::Target::Cancel));
+    f.step(Event::Card(Outcome::NextName(1)), &mut Live);
+    press(&mut f, keyboard::Key::Ok);
+    f.step(Event::Card(Outcome::Exists(false)), &mut Live);
+    read(&mut f);
+    f.touch(answer(dialog::Target::Accept));
+    assert_eq!(f.state(), State::CardBusy(Job::Write));
+    f.step(Event::Card(Outcome::Written), &mut Live);
+    assert!(!in_use_backed(&f), "a kpub saved is no backup");
+}
+
+/// **A backup hidden in a photo clears the mark**, once the photo is written.
+#[test]
+fn a_backup_hidden_in_a_photo_clears_the_mark() {
+    let mut sd = card_with(&[(b"ROCKY   JPG", crate::stego::COLOR)]);
+    let mut m = Memory::new();
+    let mut f: Flow<'_, 6> = booted(&mut m, &[]);
+    child_unchecked(&mut f);
+    f.step(home_button(), &mut Live);
+    crate::stego::at_preview(&mut f, &mut sd, 0, b"Rocky 2024");
+    f.touch(answer(dialog::Target::Accept));
+    f.touch(answer(dialog::Target::Cancel));
+    assert!(!in_use_backed(&f), "not until it is written");
+    let out = crate::stego::hide_backup(&mut f, &mut sd);
+    assert_eq!(out.screen, Screen::StegoDone);
+    assert!(in_use_backed(&f), "written: a backup");
 }

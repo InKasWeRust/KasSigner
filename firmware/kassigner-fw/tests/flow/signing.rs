@@ -2006,3 +2006,236 @@ fn a_card_in_a_bundle_still_locked_is_refused_as_it_arrives() {
         assert!(f.page(|_| ()).is_none(), "no review was started");
     }
 }
+
+/// Whose each output is, as the review's pages say it, from TX REVIEW to the
+/// last page.
+fn whose<const N: usize>(f: &mut Flow<'_, N>) -> Vec<review::Change> {
+    let Screen::Page { pages, .. } = first_tick(f).screen else {
+        panic!("not reviewing: {:?}", f.state());
+    };
+    let mut seen = Vec::new();
+    for _ in 1..pages {
+        arrow(f, RIGHT);
+        seen.extend(
+            f.review(|s| match *s {
+                review::Shown::Output { change, .. } => Some(change),
+                _ => None,
+            })
+            .flatten(),
+        );
+    }
+    seen
+}
+
+/// **A raw key's one address is its change**, and a payment beside it is
+/// not.
+#[test]
+fn an_output_to_a_raw_keys_own_address_is_its_change() {
+    use review::Change;
+    let w = wallet();
+    let own = p2pk(&w.signing_key(Path::receive(5)).unwrap().x_only());
+    let theirs = p2pk(&[0x42; 32]);
+    let mut m = Memory::new();
+    let mut f: Flow<'_, 6> = booted(&mut m, &[]);
+    raw_key_keyboard(&mut f);
+    type_hex(&mut f, &private_hex(&w, Path::receive(5)));
+    let out = f.step(hex_key(&f, keyboard::Key::Ok), &mut Live);
+    settled(&mut f, out);
+    read(&mut f);
+    f.touch(answer(dialog::Target::Accept));
+    while matches!(f.state(), State::Opening { .. }) {
+        let now_us = f.now_us();
+        f.step(Event::Tick { now_us }, &mut Live);
+    }
+    f.step(home_button(), &mut Live);
+
+    f.step(scan(), &mut Live);
+    deliver(
+        &mut f,
+        &request(
+            100_000 * KAS,
+            &own,
+            &[(60_000 * KAS, &theirs), (30_000 * KAS, &own)],
+        ),
+    );
+    assert_eq!(f.state(), State::Reviewing);
+    assert_eq!(whose(&mut f), [Change::No, Change::Key]);
+}
+
+/// **A bundle cannot make a stranger's output the seed's by saying so**: a
+/// key path of the seed's change or receive chain on it, under the seed's
+/// key or the stranger's, marks nothing. The same path on the output that
+/// does pay that key marks it, so the path was read.
+#[test]
+fn a_bundles_claim_on_a_strangers_output_marks_nothing() {
+    use kassigner_kaspa::pskb::{decode_envelope, encode_envelope};
+    use review::Change;
+    const EMPTY: &str = "\"bip32Derivations\":{}";
+    let w = wallet();
+    // The curve's generator: a key path takes only a real key.
+    let stranger: [u8; 32] =
+        unhex_array("79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798");
+    // Past the bank, so only the key path can place the seed's own.
+    for (path, chain, index, own) in [
+        (Path::change(560), 1, 560, Change::At(560)),
+        (Path::receive(777), 0, 777, Change::Yours(777)),
+    ] {
+        let key = w.signing_key(path).unwrap();
+        let ours = hex(key.public_key());
+        let placed = |key: &str| {
+            format!(
+                "\"bip32Derivations\":{{\"{key}\":{{\"keyFingerprint\":\"00000000\",\
+                 \"derivationPath\":\"m/44'/111111'/0'/{chain}/{index}\"}}}}"
+            )
+        };
+        for claimed in [ours.clone(), format!("02{}", hex(&stranger))] {
+            // Each output: whom it pays, the key its path is under, its mark.
+            let lie = (stranger, &claimed, Change::No);
+            let truth = (key.x_only(), &ours, own);
+            for [a, b] in [[lie, truth], [truth, lie]] {
+                let bundle = bundle_request(
+                    100_000 * KAS,
+                    &p2pk(&x_only(&w)),
+                    &[(60_000 * KAS, &p2pk(&a.0)), (30_000 * KAS, &p2pk(&b.0))],
+                );
+                let mut json = vec![0u8; bundle.len()];
+                let n = decode_envelope(&bundle, &mut json).unwrap();
+                let text = core::str::from_utf8(&json[..n]).unwrap();
+                // The input's map, then the two outputs'.
+                let parts: Vec<&str> = text.split(EMPTY).collect();
+                let [head, first, second, tail] = parts[..] else {
+                    panic!("{} maps, not 3", parts.len() - 1);
+                };
+                let doc = [head, EMPTY, first, &placed(a.1), second, &placed(b.1), tail].concat();
+                let mut req = vec![0u8; 4 + 2 * doc.len()];
+                let n = encode_envelope(doc.as_bytes(), &mut req).unwrap();
+                let mut m = Memory::new();
+                let mut f = reviewing(&mut m, &req[..n]);
+                assert_eq!(whose(&mut f), [a.2, b.2], "under {claimed}");
+            }
+        }
+    }
+}
+
+/// **A payment to a stranger's ECDSA address is a payment**, neither CHANGE
+/// nor YOURS, and no script's.
+#[test]
+fn a_payment_to_an_ecdsa_address_is_no_ones_change() {
+    use kassigner_kaspa::address::{decode, Version};
+    // A push of the 33-byte key, then OP_CHECKSIGECDSA.
+    let mut theirs = vec![0x21, 0x02];
+    theirs.extend_from_slice(&[0x42; 32]);
+    theirs.push(0xab);
+    let req = request(
+        100_000 * KAS,
+        &p2pk(&x_only(&wallet())),
+        &[(90_000 * KAS, &theirs)],
+    );
+    let mut m = Memory::new();
+    let mut f = reviewing(&mut m, &req);
+    assert_eq!(whose(&mut f), [review::Change::No]);
+    let shown = f.review(|s| match *s {
+        review::Shown::Output {
+            address, script, ..
+        } => {
+            let mut payload = [0u8; 33];
+            let version = decode(address.as_bytes(), &mut payload).unwrap().1;
+            (version, script)
+        }
+        _ => panic!("the output's page"),
+    });
+    assert_eq!(shown, Some((Version::PubKeyEcdsa, false)));
+}
+
+/// **An input past the keys at hand is asked about, not called another
+/// seed's, with another input placed**: receive 0 and receive 30 in one
+/// request, no derivation named, on a unit that has not rested since the
+/// seed was loaded. Asked about once, then reviewed, and both signed.
+#[test]
+fn an_input_further_on_beside_a_placed_one_is_asked_about_and_signed() {
+    let w = wallet();
+    let keys = [0, 30].map(|i| w.signing_key(Path::receive(i)).unwrap().x_only());
+    let spks = keys.map(|k| p2pk(&k));
+    let req = request_of(
+        VERSION,
+        0,
+        &[0, 0, 0],
+        &[(100_000 * KAS, &spks[0]), (100_000 * KAS, &spks[1])],
+        &[(150_000 * KAS, &spks[0])],
+    );
+    let mut m = Memory::new();
+    let mut f: Flow<'_, 1> = seeded(&mut m);
+    f.step(scan(), &mut Live);
+    deliver(&mut f, &req);
+    assert_eq!(swept(&mut f), 1, "one batch asked about");
+    assert_eq!(f.state(), State::Reviewing, "both the seed's");
+
+    let pages = match f.step(Event::Tick { now_us: 1 }, &mut Live).screen {
+        Screen::Page { pages, .. } => pages,
+        other => panic!("{other:?}"),
+    };
+    for _ in 1..pages {
+        arrow(&mut f, RIGHT);
+    }
+    confirmed(&mut f);
+    // Against the request's own hashes, never the reply's.
+    let asked = kspt::legacy::parse_any(&req, &P).expect("the request");
+    let spent = kspt_spent(&asked);
+    let k = kspt::legacy::parse_any(f.reply(), &P).expect("a KSPT");
+    let inputs: Vec<_> = k.inputs().collect();
+    assert_eq!((inputs.len(), spent.len()), (2, 2), "both inputs");
+    for (i, (input, key)) in inputs.iter().zip(&keys).enumerate() {
+        let sigs: Vec<_> = input.signatures().collect();
+        assert_eq!(sigs.len(), 1, "input {i}");
+        assert_eq!(sigs[0].sighash_type, SIG_HASH_ALL.to_u8(), "input {i}");
+        let sig: &[u8; 64] = sigs[0].bytes.try_into().expect("64 bytes");
+        assert!(bip340::verify(key, &spent[i].digest, sig), "input {i}");
+    }
+}
+
+/// **An input of another seed beside a placed one is refused once the search
+/// ends, and nothing is signed**: every batch asked about, no page shown.
+/// Cancel at the question drops the request.
+#[test]
+fn another_seeds_input_beside_a_placed_one_is_refused_at_the_searchs_end() {
+    let other = Wallet::open(
+        &Slot::mnemonic(bip39::from_entropy(&[9u8; 16]).unwrap(), b"").unwrap(),
+        &mut vec![0u8; bip39::scratch_for(0)],
+    )
+    .unwrap();
+    let (mine, theirs) = (p2pk(&x_only(&wallet())), p2pk(&x_only(&other)));
+    let req = request_of(
+        VERSION,
+        0,
+        &[0, 0, 0],
+        &[(100_000 * KAS, &mine), (100_000 * KAS, &theirs)],
+        &[(150_000 * KAS, &mine)],
+    );
+    let mut m = Memory::new();
+    let mut f: Flow<'_, 1> = seeded(&mut m);
+    f.step(scan(), &mut Live);
+    deliver(&mut f, &req);
+    let out = f.step(Event::Tick { now_us: HOME_US }, &mut Live);
+    assert_eq!(out.screen, Screen::Asking { checked: 25 });
+    f.touch(answer(dialog::Target::Cancel));
+    assert_eq!(f.state(), State::Home, "dropped");
+
+    f.step(scan(), &mut Live);
+    deliver(&mut f, &req);
+    assert_eq!(
+        swept(&mut f),
+        kassigner_fw::keyring::SWEEP.div_ceil(kassigner_fw::flow::BATCH),
+        "asked before every batch"
+    );
+    assert_eq!(
+        f.state(),
+        State::Refused(Refusal::NotSigned(
+            kassigner_fw::reply::Error::NotEveryInput {
+                signed: 1,
+                inputs: 2
+            }
+        ))
+    );
+    assert!(f.page(|_| ()).is_none(), "no review was started");
+    assert!(f.reply().is_empty(), "nothing signed");
+}

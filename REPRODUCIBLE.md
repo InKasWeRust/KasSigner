@@ -56,8 +56,13 @@ You need Docker and the source at the release's tag:
 git clone https://github.com/InKasWeRust/KasSigner
 cd KasSigner
 git checkout v<version>
+rm -rf release-out
 docker build --platform linux/amd64 -f release/Dockerfile --output type=local,dest=release-out .
 ```
+
+Docker copies over what is in the output folder and removes nothing, so the
+folder goes first. If the build ends with an error, there is nothing to
+compare.
 
 `release-out/` then holds the files above. `--platform linux/amd64` is
 required on every machine, an ARM Mac included, so the result does not depend
@@ -80,34 +85,38 @@ check that signature).
 To check the build itself, run it twice from nothing and compare:
 
 ```sh
-docker builder prune -af
+rm -rf release-out-2
 docker build --no-cache --platform linux/amd64 -f release/Dockerfile --output type=local,dest=release-out-2 .
 diff release-out/SHA256SUMS release-out-2/SHA256SUMS
 ```
 
-Any difference means an input is not pinned. Do not use the files until it is
-found, and please report it.
+`--no-cache` builds from nothing. A build that ended with an error gives
+nothing to compare. Any difference means an input is not pinned. Do not use
+the files until it is found, and please report it.
 
 ## What is pinned
 
-Every input is fixed by its content, so a file republished under the same
-name fails the build:
+Every input is fixed. What is downloaded, but for the system packages, is
+fixed by its content, so a file republished under the same name fails the
+build:
 
 | Input | Fixed by |
 | --- | --- |
 | The base images: Ubuntu 24.04, and Espressif's ESP-IDF v6.1 | Their digest |
-| System packages | Exact versions, from a dated snapshot of Ubuntu's archive |
-| esp-rs's Rust 1.95.0.0 and its source, Espressif's Xtensa GCC, espflash 4.6.0 | Their SHA-256 |
+| System packages | The date of a snapshot of Ubuntu's signed archive, and an exact version for the seven the Dockerfile names. What those bring with them, the C compiler included, has the date alone |
+| For the firmware: esp-rs's Rust 1.95.0.0 and its source, Espressif's Xtensa GCC, espflash 4.6.0 | Their SHA-256 |
+| For the SDK: the Rust project's own Rust 1.95.0 with its library for the browser, wasm-bindgen 0.2.126, Binaryen 133 | Their SHA-256 |
 | Every crate | `Cargo.lock`, built with `--locked` |
-| The esp-hal fork: its fixes switch on only in the P4 revision 1.3 build; every other build gets esp-hal as published | Six crates fetched by version, each checked against the crates.io index, and one patch in this repository |
+| The esp-hal fork: five fixes switch on only in the P4 revision 1.3 build, and the limits on the SD card's waits and on the start of a DMA transfer in both P4 builds; the S3 builds get esp-hal as published | Six crates fetched by version, each checked against the crates.io index, and the patch and two edits this repository makes to them |
 | The build date | `SOURCE_DATE_EPOCH=0` |
 | The build folder | Fixed, since Rust writes source paths into the image |
 
 The bootloaders are Espressif's own: the Secure Boot ones built inside the
 ESP-IDF image from the settings in `release/bootloader-esp32s3`,
 `release/bootloader-esp32p4` and `release/bootloader-esp32p4v3`, and the
-plain one in each `-full.bin` as espflash ships it. They are the only code
-in a unit's flash that is neither this project's nor Rust.
+plain one in each `-full.bin` as espflash ships it. They and Bosch's microcode
+for the M5's motion sensor are the only code in a unit's flash that is neither
+this project's nor Rust.
 
 ## The hash a unit shows
 
@@ -134,15 +143,18 @@ hash as an unlocked one.
 
 ## How a release is signed
 
-1. The release build writes `SHA256SUMS` and `SIGN.TXT`.
+1. The release build, run in a fresh clone at the release's tag, writes
+   `SHA256SUMS` and `SIGN.TXT`. A fresh clone, because the build takes the
+   folder as it is: an edit not committed, or a file left there, would go into
+   it, and the list would cover files the tag does not give.
 2. The build is run twice from nothing on one machine and once on GitHub's
    x86 Linux, and the three lists compared.
 3. `SIGN.TXT` goes to a KasSigner unit on a card and is signed there, in Sign
    Message, with the release address. The unit refuses a text ending in a
    line break, which is why `SIGN.TXT` has none.
 4. The unit saves the signed message unencrypted, under the name given to it
-   there: `KasSg` and the version's digits without its dots, `KasSg113.txt`
-   for 1.1.3. It is published beside `SHA256SUMS` under that name.
+   there: `KasSg` and the version's digits without its dots, `KasSg114.txt`
+   for 1.1.4. It is published beside `SHA256SUMS` under that name.
 
 ## The same build in CI
 

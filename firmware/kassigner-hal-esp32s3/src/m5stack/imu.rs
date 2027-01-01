@@ -144,17 +144,17 @@ const GYR_CONF_FAST: u8 = 0xED;
 /// |---|---|---|---|
 /// | ±2,000, OSR4 | 1.93 | 5.56 | 1.93 |
 /// | ±125, normal | 7.08 | 1.72 | 1.72 |
-/// | **±250, normal** | **6.33 / 6.25** | **2.69 / 2.86** | **2.69** |
+/// | **±250, normal** | **6.33 / 6.25 / 6.19** | **2.69 / 2.86 / 2.40** | **2.40** |
 ///
-/// The ±2,000 row also had OSR4 filtering. The ±250 row is two runs:
-/// hand-held captures vary by 0.17 bits, so a smaller gap is no result.
+/// The ±2,000 row also had OSR4 filtering. The ±250 row is three runs:
+/// hand-held captures vary by 0.46 bits, so a smaller gap is no result.
 ///
 /// **A credit rests on the worst column**, a person holding the device and
 /// scribbling, as a seed is collected. At ±2,000 thermal noise spans eight
 /// times fewer counts; at ±125 a hand movement pegs the gyro at its limit
-/// (lag-1 `+0.70`); at ±250 lag-1 is `+0.43` to `+0.53` in a hand and
-/// within `0.04` of zero at rest. The credit, half a bit a byte, sits five
-/// times under the worst, 2.69.
+/// (lag-1 `+0.70`); at ±250 lag-1 is `+0.43` to `+0.53` in a hand, in the
+/// first two runs, and within `0.04` of zero at rest. The credit, half a bit
+/// a byte, sits nearly five times under the worst, 2.40.
 const GYR_RANGE_NARROW: u8 = 0x03;
 
 /// Bytes of the blob written per bus transaction. The part may take the

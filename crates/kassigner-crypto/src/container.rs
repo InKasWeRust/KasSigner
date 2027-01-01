@@ -480,7 +480,8 @@ impl SealingKey {
     /// A fixed key for the boot known answer only
     /// ([`crate::kat::container`]), which seals a test vector's words under
     /// that vector's key. Crate-private, so nothing outside this crate seals
-    /// without a password [`policy`] passed.
+    /// but under a password [`policy`] or a backup's own rule accepted: for a
+    /// seed's backup, that may be none.
     pub(crate) fn known_answer(key: [u8; KEY_SIZE]) -> Self {
         Self(key)
     }
@@ -500,7 +501,7 @@ pub struct Pbkdf2Steps {
     sum: [u8; KEY_SIZE],
     done: u32,
     /// Made to seal: by [`Pbkdf2Steps::sealing`], after the policy, or for a
-    /// stego backup.
+    /// stego backup or a slot's, whose rule lets a seed have no password.
     sealing: bool,
 }
 
@@ -637,8 +638,9 @@ fn fits(plaintext_len: usize, out_len: usize) -> Result<usize, OpenError> {
     Ok(total)
 }
 
-/// Seal with a key already derived, by [`Pbkdf2Steps::sealing`]: a
-/// [`SealingKey`], so its password went through [`policy`].
+/// Seal with a key already derived, by [`Pbkdf2Steps::sealing`] or
+/// [`crate::backup::sealing_steps`]: a [`SealingKey`], so its password went
+/// through [`policy`] or a backup's own rule, which lets a seed have none.
 ///
 /// `kdf` is written into the header and must be the derivation the key came
 /// from; the header is authenticated, so a mismatch gives a file that opens

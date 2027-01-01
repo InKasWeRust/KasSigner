@@ -18,7 +18,8 @@
 //!
 //! `esp_hal::init()` disables the LP watchdog the second-stage bootloader
 //! leaves armed; until it runs, a hang shows as a reboot loop, not a hang.
-//! Call this first in `main`, before anything that could block.
+//! The examples call this first in `main`, before anything that could block;
+//! the signer does not, and leaves it to `esp_hal::init()`.
 //!
 //! `config` is `[CONFIG; 4]` in the PAC, so `wprotect` is at +0x18, not the
 //! +0x0c a single-register layout would suggest.

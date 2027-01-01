@@ -313,11 +313,15 @@ fn read(request: Option<&[u8]>, reply: &[u8], profile: &Profile) -> Result<Check
 }
 
 /// Merge `replies`, each a cosigner's answer to `request`, into one
-/// envelope.
+/// envelope. A bundle with no signature is not refused for being of another
+/// transaction, as [`read_bundle`] refuses it: it adds no signature, and at
+/// most a redeem script the request's coin commits to.
 ///
 /// # Errors
 ///
-/// As [`read_bundle`]; `Edit(SameKeyTwice)` for one key signing twice.
+/// As [`read_bundle`], but a signed reply to another transaction is
+/// `Check(BadSignature { input })`, not `NotTheRequest`; `Edit(SameKeyTwice)`
+/// for one key signing twice.
 pub fn merge_bundles(
     request: &[u8],
     replies: &[&[u8]],
@@ -328,7 +332,8 @@ pub fn merge_bundles(
 
 /// Merge `copies` of one bundle signed already into one envelope, each
 /// verified over the first's transaction; a signature by a key that
-/// signed an earlier copy is left out.
+/// signed an earlier copy is left out. A copy with no signature is not
+/// refused for its transaction, as in [`merge_bundles`].
 ///
 /// # Errors
 ///
@@ -486,6 +491,7 @@ fn finalize(
 
 /// Read `envelope`, a bundle, as [`crate::request::summary`] reads a KSPT.
 /// Nothing is verified; [`read_bundle`] and [`read_signed_bundle`] do that.
+/// [`Summary`] says what is left out.
 ///
 /// # Errors
 ///
@@ -525,7 +531,7 @@ pub fn bundle_summary(envelope: &[u8], profile: &Profile) -> Result<Summary, Fau
     let mut outputs = Vec::new();
     for output in tx.outputs {
         total_out = total_out.saturating_add(output.value);
-        let mut summary = OutputSummary::of(output.script_public_key.script, output.value);
+        let mut summary = OutputSummary::of(&output.script_public_key, output.value);
         if let Some(binding) = output.covenant {
             summary.covenant_id = Some(hex(&binding.covenant_id));
             summary.authorizing_input = Some(u32::from(binding.authorizing_input));

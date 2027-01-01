@@ -15,7 +15,15 @@
 //! operations or compute budgets, redeem scripts and hints the unit needs,
 //! after every check the unit makes on arrival without its key
 //! ([`kassigner_protocol::check`]), within its [`Profile`], so a refusal
-//! shows in the app, not on the unit.
+//! shows in the app, not on the unit. Two limits of the unit are not checked
+//! here, and pass:
+//!
+//! - **Pages.** A unit's review has at most 20: the summary, one for each
+//!   output, one for the lock time, one for each Time-Locked Savings card
+//!   spent, and one for each covenant a coin or an output is bound to. A
+//!   request that needs more is refused on the unit, after the scan. Eighteen
+//!   different cards swept to one address need 21.
+//! - **A bundle's reply** ([As a bundle](self#as-a-bundle)).
 //!
 //! # Hints
 //!
@@ -62,6 +70,16 @@
 //! at any index, as [`crate::bundle::prepare`] writes them, none for a
 //! `22'` coin. Their seed fingerprints are zeros, since the unit reads the
 //! path; an app that knows them writes them with [`crate::bundle::prepare`].
+//!
+//! A bundle suits few coins: with one payment and a change, at most 6 of a
+//! `44'` account, or 4 of a 2-of-3 group whose cosigners each sign the request
+//! itself; 3 when one's signed bundle is passed to the next. More outputs, or
+//! a larger group, leave room for fewer. A unit answers a bundle with the
+//! whole bundle, signatures added, and refuses one whose reply would not fit
+//! its screen (14,397 bytes, as it counts them before it signs). Neither
+//! [`bundle`] nor [`crate::transport::Codes::plan`], which sees only the
+//! request, checks this. For more coins use [`build`]'s KSPT: all 32 inputs a
+//! unit takes fit, of any group whose cosigners each sign the request itself.
 //!
 //! # Not here
 //!
@@ -124,7 +142,8 @@ use kassigner_kaspa::pskb::{encode_envelope, EnvelopeError};
 use kassigner_kaspa::safe_json::{self, SafeJsonError};
 use kassigner_kaspa::script::unlock::push_len;
 use kassigner_kaspa::script::{
-    pay_to_pubkey, pay_to_script_hash, KCC3_REDEEM_LEN, PAY_TO_SCRIPT_HASH_LEN,
+    classify, pay_to_pubkey, pay_to_script_hash, ScriptClass, KCC3_REDEEM_LEN,
+    PAY_TO_SCRIPT_HASH_LEN,
 };
 use kassigner_kaspa::sighash::{covenant_id, SIG_HASH_ALL};
 use kassigner_kaspa::tx::{
@@ -142,7 +161,10 @@ use crate::bundle::{self as sdk_bundle, BundleError, Hint as BundleHint, DERIVAT
 use crate::watch::{self, Account, Group, Kcc3Address, WatchError, CHANGE, MAX_REDEEM, RECEIVE};
 
 /// Where a coin came from: which watched thing, at which derivation. The
-/// builder checks the coin's script against it.
+/// builder derives the coin's script from it, and [`Coin`] carries none to
+/// compare: a source that is not the coin's gives a request a unit may sign
+/// and a node refuses. An app that has the script a node lists compares it
+/// with the watched one first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source<'a> {
     /// A `44'` account's `chain`/`index`.
@@ -402,6 +424,11 @@ pub enum RequestError {
     /// sweep's) that is not that address's, or whose place has a hardened or
     /// out-of-range level.
     BadOwn { output: usize },
+    /// Output `output`'s script, or a sweep's, is none of Kaspa's standard
+    /// forms (a key's, an ECDSA key's or a script hash's): the unit refuses
+    /// it, and so does a node's mempool (upstream's
+    /// `RejectOutputScriptClass`).
+    NotStandard { output: usize },
     /// An output's value is dust.
     Dust { output: usize },
     /// A sweep's single output would be dust after the fee.
@@ -530,6 +557,13 @@ const fn past_bank(chain: u32, index: u32) -> bool {
         }
 }
 
+/// Whether `script`, under version 0 as every output here is, has one of
+/// Kaspa's standard forms: what a unit and a node's mempool ask of an output
+/// (upstream's `check_transaction_standard_in_isolation`).
+fn is_standard(script: &[u8]) -> bool {
+    classify(&ScriptPublicKey { version: 0, script }) != ScriptClass::NonStandard
+}
+
 /// What [`assemble`] gives [`build`], [`bundle`] and [`safe_json()`]:
 /// the transaction, its redeem scripts and hints, and the request, `len`
 /// not yet known.
@@ -621,8 +655,9 @@ fn derivation_error(e: BundleError, refused: RequestError) -> RequestError {
 /// # Errors
 ///
 /// As [`build`], but neither `Kspt` nor `TooLong`: a bundle is not only the
-/// unit's, and [`crate::transport::Codes::plan`] refuses one too long for
-/// the unit's frames. `TooMany` for `details` or `writing` short of the
+/// unit's. [`crate::transport::Codes::plan`] refuses one too long for the
+/// unit's frames, and neither refuses one the unit's reply would be too long
+/// for ([As a bundle](self#as-a-bundle)). `TooMany` for `details` or `writing` short of the
 /// coins; `CovenantEntry` for a coin and an entry naming different
 /// covenants; `Bundle` for what the bundle writer refuses,
 /// `Bundle(BufferTooSmall)` for `doc`; `Envelope(BufferTooSmall)` for
@@ -1240,6 +1275,9 @@ fn assemble<'s>(
     if !owned {
         return Err(RequestError::BadOwn { output: 0 });
     }
+    if sweep_to.is_some_and(|to| !is_standard(to)) {
+        return Err(RequestError::NotStandard { output: 0 });
+    }
     let change_len = match change {
         Change::None => 0,
         Change::Account {
@@ -1298,6 +1336,9 @@ fn assemble<'s>(
     }
     let mut paid = 0u64;
     for (k, pay) in pays.iter().enumerate() {
+        if !is_standard(pay.script) {
+            return Err(RequestError::NotStandard { output: k });
+        }
         if is_dust(pay.value, pay.script.len()) {
             return Err(RequestError::Dust { output: k });
         }

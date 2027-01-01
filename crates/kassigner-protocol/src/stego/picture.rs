@@ -23,8 +23,10 @@
 //! non-zero coefficients.
 //!
 //! The payload follows a two-byte big-endian length, as v1.0.7 framed it.
-//! Writing takes a pass to collect and one to rewrite, reading one to
-//! collect, and [`crate::stego::carrier::export`] one more to read back.
+//! Writing takes a pass to collect ([`choose`]) and one to rewrite
+//! ([`apply`]), reading one to collect, and [`crate::stego::carrier::check`]
+//! one more to read back. A pass over a dense photo takes a unit tens of
+//! seconds, so each can be run on its own.
 //!
 //! Only non-zero coefficients are walked: a zero carries nothing and never
 //! changes, so the result is the same as walking every position, and most
@@ -158,18 +160,18 @@ impl Visit for Apply<'_> {
     }
 }
 
-/// Parse the file into `tables` and set up the walk and window for it.
+/// Parse the file into `tables`, and give its walk and how many ranks of
+/// the window it uses.
 fn open<'t>(
     file: &[u8],
     key: &[u8; KEY_SIZE],
-    window: &mut Window<'_>,
+    window: &Window<'_>,
     tables: &'t mut Tables,
 ) -> Result<(Frame<'t>, Walk, u32), PictureError> {
     let frame = scan::parse(file, MAX_FRAME_BLOCKS, tables)?;
     let n = frame.ac_positions();
     let walk = Walk::new(n, key).ok_or(PictureError::Jpeg(JpegError::Malformed))?;
     let k = (window.ranks()? as u32).min(n);
-    window.clear(k as usize);
     Ok((frame, walk, k))
 }
 
@@ -181,6 +183,7 @@ fn collect<'t>(
     tables: &'t mut Tables,
 ) -> Result<(Frame<'t>, Walk, u32), PictureError> {
     let (frame, walk, k) = open(file, key, window, tables)?;
+    window.clear(k as usize);
     let mut visit = Collect {
         walk: &walk,
         k,
@@ -221,10 +224,27 @@ pub fn embed(
     tables: &mut Tables,
     out: &mut [u8],
 ) -> Result<usize, PictureError> {
+    choose(file, payload, key, window, tables)?;
+    apply(file, key, window, tables, out)
+}
+
+/// [`embed`]'s first pass: the photo read, and every change its payload
+/// needs decided in the window, for [`apply`].
+///
+/// # Errors
+///
+/// As [`embed`]'s, but for a full `out` or a value that cannot be coded.
+pub fn choose(
+    file: &[u8],
+    payload: &[u8],
+    key: &[u8; KEY_SIZE],
+    window: &mut Window<'_>,
+    tables: &mut Tables,
+) -> Result<(), PictureError> {
     if payload.is_empty() || payload.len() > usize::from(u16::MAX) {
         return Err(PictureError::NoCapacity);
     }
-    let (frame, walk, k) = collect(file, key, window, tables)?;
+    let (_, _, k) = collect(file, key, window, tables)?;
 
     // Decide every change in rank order, inside the window.
     let total_bits = (LEN_PREFIX + payload.len()) * 8;
@@ -263,7 +283,24 @@ pub fn embed(
     if next < total_bits {
         return Err(PictureError::NoCapacity);
     }
+    Ok(())
+}
 
+/// [`embed`]'s second pass: `file` written to `out` with the changes
+/// [`choose`] left in the window, which must be this file's and key's.
+/// Returns the length.
+///
+/// # Errors
+///
+/// `Jpeg`, as [`embed`]; `Window`.
+pub fn apply(
+    file: &[u8],
+    key: &[u8; KEY_SIZE],
+    window: &Window<'_>,
+    tables: &mut Tables,
+    out: &mut [u8],
+) -> Result<usize, PictureError> {
+    let (frame, walk, k) = open(file, key, window, tables)?;
     let mut visit = Apply {
         walk: &walk,
         k,

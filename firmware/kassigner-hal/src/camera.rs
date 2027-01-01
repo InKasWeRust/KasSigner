@@ -34,8 +34,9 @@
 //! Waveshare drives `CAM_PWDN` on a GPIO, the P4 stops its MIPI pipeline,
 //! and the M5, whose power-down net reaches only the sensor connector and a
 //! resistor, gates its `ALDO3` rail, which feeds both the sensor's 3.3 V and
-//! the oscillator that clocks it. After a scan the camera is off, not just
-//! unread.
+//! the oscillator that clocks it. The unit uses it on the Waveshare, whose
+//! camera is off after a scan. On the M5 and the P4 the sensor stays on after
+//! one: no frame is taken, and the last is cleared ([`Camera::clear`]).
 
 use crate::timer::{Deadline, Timer};
 

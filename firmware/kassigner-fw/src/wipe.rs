@@ -35,10 +35,13 @@
 //! # Two exits, one of them in the clear
 //!
 //! **Sealed**: the backup, encrypted at level 2 before anything crosses to a
-//! card, so level 0 writes ciphertext it cannot read; it may go anywhere.
-//! **In the clear**: words on a panel, or a SeedQR drawn for a person to
-//! photograph; it goes to the person and nowhere else (never a file, a card
-//! or the serial port), and everything on it clears itself.
+//! card, so level 0 writes ciphertext it cannot read. Under a password it may
+//! go anywhere. A seed's backup its owner chose to save with no password,
+//! past the warning, opens for anyone holding the card: sealed in form only.
+//! **In the clear**: a seed's words or a private key on a panel, as text or
+//! as a code (a SeedQR, Plain Text QR, Signing Keys' codes) for a person to
+//! copy or photograph; it goes to the person and nowhere else (never a file,
+//! a card or the serial port), and everything on it clears itself.
 //!
 //! # Where secret work runs, and the scrub after it
 //!

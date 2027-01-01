@@ -157,6 +157,9 @@ pub fn for_step(before: &Screen, after: &Screen, tapped: bool, commanded: bool) 
         (_, Screen::CheckFailed { .. }) => Some(Cue::Error),
         (Screen::BackupChecked, Screen::BackupChecked) => None,
         (_, Screen::BackupChecked) => Some(Cue::Success),
+        // A saved backup not checked: the error, however it stopped.
+        (Screen::ReopenFailed(_), Screen::ReopenFailed(_)) => None,
+        (_, Screen::ReopenFailed(_)) => Some(Cue::Error),
         // A scan read, its screen giving way to what it read: the chirp. A
         // refusal of what it read is the error, above; Back's tap is a
         // click; Home untouched is the idle wipe, silent.
@@ -177,6 +180,14 @@ pub fn for_step(before: &Screen, after: &Screen, tapped: bool, commanded: bool) 
                 ..
             },
         ) => None,
+        // Deleted, its old bytes maybe not: warned of, not refused.
+        (
+            _,
+            Screen::CardDone {
+                outcome: crate::card::Outcome::NotErased,
+                ..
+            },
+        ) => Some(Cue::Warning),
         (_, Screen::CardDone { outcome, .. }) => Some(if outcome.ok() {
             Cue::Success
         } else {

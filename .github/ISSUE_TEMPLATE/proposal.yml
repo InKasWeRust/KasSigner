@@ -34,5 +34,5 @@ body:
         - label: Kaspa only.
         - label: Nothing that turns on a radio, or moves data over a cable.
         - label: Nothing written to the unit's flash.
-        - label: No rules of our own on top of Kaspa's.
+        - label: No Kaspa rules of our own.
         - label: No telemetry, accounts, or anything that reports home.

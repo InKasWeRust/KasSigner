@@ -28,7 +28,7 @@
 #![cfg(feature = "m5stack")]
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use embedded_hal::i2c::{self, ErrorKind, ErrorType, I2c, NoAcknowledgeSource, Operation};
 use kassigner_hal::battery::{Battery, Reading};
@@ -75,6 +75,12 @@ struct Bus {
     late: Vec<(u8, u32)>,
     fail_reads: Vec<(u8, u8)>,
     writes: Vec<(u8, Vec<u8>)>,
+    /// What the next reads of the rails' register come back wrong by, one
+    /// for each read: the bits that are flipped.
+    bent_rails: VecDeque<u8>,
+    /// How many of the next writes to that register are acknowledged and
+    /// lost.
+    lost_rails: u32,
 }
 
 impl Bus {
@@ -153,6 +159,13 @@ impl I2c for Bus {
                         self.page.insert(address, page);
                         continue;
                     }
+                    if (address, reg) == (AXP, pmu::REG_LDO_EN)
+                        && bytes.len() == 2
+                        && self.lost_rails > 0
+                    {
+                        self.lost_rails -= 1;
+                        continue;
+                    }
                     let page = self.page_of(address);
                     for (i, &b) in bytes[1..].iter().enumerate() {
                         self.set(address, page, reg.wrapping_add(i as u8), b);
@@ -166,6 +179,9 @@ impl I2c for Bus {
                     let page = self.page_of(address);
                     for (i, b) in buf.iter_mut().enumerate() {
                         *b = self.get(address, page, reg.wrapping_add(i as u8));
+                    }
+                    if (address, reg) == (AXP, pmu::REG_LDO_EN) {
+                        buf[0] ^= self.bent_rails.pop_front().unwrap_or(0);
                     }
                 }
             }
@@ -483,7 +499,126 @@ fn a_rail_switch_leaves_the_other_rails_alone() {
     // Already where it was asked to be: nothing written.
     let before = bus.writes.len();
     pmu::set_rails(&mut bus, pmu::SD_CARD, true).unwrap();
-    assert_eq!(bus.writes.len(), before + 1, "one read, no write");
+    assert_eq!(bus.writes.len(), before + 2, "two reads, no write");
+}
+
+/// **One wrong read of the rails changes no other rail and is no failure,**
+/// whichever read and whichever bit it is, switching off or on.
+#[test]
+fn one_wrong_read_of_the_rails_moves_no_other() {
+    for (mask, on) in [
+        (pmu::BACKLIGHT, false),
+        (pmu::SD_CARD, false),
+        (pmu::CAMERA, false),
+        (pmu::BACKLIGHT, true),
+        (pmu::SD_CARD, true),
+        (pmu::CAMERA, true),
+    ] {
+        let all = pmu::BOOT_RAILS;
+        let (from, to) = if on {
+            (all & !mask, all)
+        } else {
+            (all, all & !mask)
+        };
+        for read in 0..4 {
+            for bit in 0..8 {
+                let mut bus = Bus::board();
+                bus.set(AXP, 0, pmu::REG_LDO_EN, from);
+                bus.bent_rails = [0; 4].into();
+                bus.bent_rails[read] = 1 << bit;
+                let case = format!("{mask:#04x} {on}, read {read}, bit {bit}");
+                assert_eq!(pmu::set_rails(&mut bus, mask, on), Ok(()), "{case}");
+                assert_eq!(bus.get(AXP, 0, pmu::REG_LDO_EN), to, "{case}");
+            }
+        }
+    }
+}
+
+/// **Switching off always writes,** though the register says it is off
+/// already, and twice the same: the light goes out all the same.
+#[test]
+fn off_is_written_whatever_the_register_says() {
+    let mut bus = Bus::board();
+    bus.bent_rails = [pmu::BACKLIGHT, pmu::BACKLIGHT].into();
+    pmu::set_rails(&mut bus, pmu::BACKLIGHT, false).unwrap();
+    assert_eq!(
+        bus.pairs(AXP),
+        [(pmu::REG_LDO_EN, pmu::BOOT_RAILS & !pmu::BACKLIGHT)]
+    );
+    assert_eq!(
+        bus.get(AXP, 0, pmu::REG_LDO_EN),
+        pmu::BOOT_RAILS & !pmu::BACKLIGHT
+    );
+}
+
+/// **A switch-off the chip did not take is written again, three times in
+/// all,** and is then a failure, not "done".
+#[test]
+fn a_switch_off_that_did_not_take_is_tried_again() {
+    for lost in 0..3 {
+        let mut bus = Bus::board();
+        bus.lost_rails = lost;
+        assert_eq!(pmu::set_rails(&mut bus, pmu::BACKLIGHT, false), Ok(()));
+        assert_eq!(bus.pairs(AXP).len() as u32, lost + 1);
+        assert_eq!(bus.get(AXP, 0, pmu::REG_LDO_EN) & pmu::BACKLIGHT, 0);
+    }
+    let mut bus = Bus::board();
+    bus.lost_rails = u32::MAX;
+    let light = M5Backlight::new(&mut bus).set(Level::Off);
+    assert!(light.is_err(), "still lit");
+    assert_eq!(bus.pairs(AXP).len(), 3);
+}
+
+/// **Reads that never agree write nothing,** and end.
+#[test]
+fn rails_that_never_read_the_same_are_not_written() {
+    for on in [false, true] {
+        let mut bus = Bus::board();
+        bus.bent_rails = (0..100).map(|n| 1 << (n % 8)).collect();
+        assert_eq!(
+            pmu::set_rails(&mut bus, pmu::SD_CARD, on),
+            Err(pmu::NotSwitched)
+        );
+        assert!(bus.pairs(AXP).is_empty());
+        assert!(bus.writes.len() <= 4);
+    }
+}
+
+/// **The read-back is of the whole register:** another rail's bit that is
+/// not as written is written again too.
+#[test]
+fn a_switch_off_reads_back_the_other_rails_too() {
+    let mut bus = Bus::board();
+    // Two readings that agree, and a read-back with the camera's bit wrong.
+    bus.bent_rails = [0, 0, pmu::ALDO3].into();
+    pmu::set_rails(&mut bus, pmu::BACKLIGHT, false).unwrap();
+    let off = (pmu::REG_LDO_EN, pmu::BOOT_RAILS & !pmu::BACKLIGHT);
+    assert_eq!(bus.pairs(AXP), [off, off]);
+}
+
+/// **A panic's switch-off is one read and one write at most,** whatever they
+/// say: no read-back, no second try, and nothing written after a failed read
+/// or to rails that read as off.
+#[test]
+fn a_panics_switch_off_is_one_read_and_one_write() {
+    let off = (pmu::REG_LDO_EN, pmu::BOOT_RAILS & !pmu::BACKLIGHT);
+    for lost in [0, u32::MAX] {
+        let mut bus = Bus::board();
+        bus.lost_rails = lost;
+        pmu::rails_off_at_panic(&mut bus, pmu::BACKLIGHT);
+        assert_eq!(bus.pairs(AXP), [off]);
+        assert_eq!(bus.writes.len(), 2, "the read's register, and the write");
+    }
+    for failed in [true, false] {
+        let mut bus = Bus::board();
+        bus.set(AXP, 0, off.0, off.1);
+        if failed {
+            bus.fail_reads.push((AXP, pmu::REG_LDO_EN));
+        }
+        pmu::rails_off_at_panic(&mut bus, pmu::BACKLIGHT);
+        assert!(bus.pairs(AXP).is_empty());
+        assert_eq!(bus.writes.len(), 1);
+    }
 }
 
 // ── Backlight ───────────────────────────────────────────────────────────────

@@ -268,6 +268,8 @@ mod device {
                     println!("ignored: a touch never confirmed, at ({x}, {y})");
                     continue;
                 }
+                // Only from a tracker given a filter, which this one is not.
+                Action::Tap { .. } => continue,
                 Action::Up { .. } => {
                     let tapped = lit.take().and(landed.take());
                     shown = None;

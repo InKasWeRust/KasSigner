@@ -41,8 +41,8 @@ fn a_wallet_is_watched_without_transactions() {
 
     let mined = 90_000_000;
     let reward = Coin::with_entry(&"01".repeat(32), 1, 3 * KAS, mined, true).unwrap();
-    assert_eq!(reward.spendable_at(mined + 999), Some(false));
-    assert_eq!(reward.spendable_at(mined + 1_000), Some(true));
+    assert_eq!(reward.spendable_at(mined + 999), Ok(Some(false)));
+    assert_eq!(reward.spendable_at(mined + 1_000), Ok(Some(true)));
 }
 
 /// **A card is still made, backed up and read back**, its backup shown as

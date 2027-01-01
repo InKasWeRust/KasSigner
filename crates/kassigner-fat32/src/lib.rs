@@ -26,8 +26,8 @@
 //! back with an array. The card driver, its bus and the power around an
 //! access are the board crates'.
 //!
-//! No allocator: [`fat32::allocate_chain`] keeps only a chain's first and
-//! last clusters and finds the rest again as it links them.
+//! No allocator: a save keeps only the first and the last of the clusters it
+//! is to take, and finds the rest again as it links them.
 
 #![no_std]
 #![forbid(unsafe_code)]

@@ -23,10 +23,10 @@
 //! and the boot after clears PSRAM and the main stack before anything runs
 //! (`stack::clear_at_boot`, `psram::clear`).
 //!
-//! It is the watchdog the second-stage bootloader arms and
-//! [`crate::soc::watchdog`] turns off before esp-hal's init, armed again
-//! through esp-hal's driver. Stage 0 resets the system, peripherals and
-//! cores, from the LP domain's own clock. A panic halts with it counting,
+//! It is the watchdog the second-stage bootloader arms and `esp_hal::init`
+//! turns off (in the examples [`crate::soc::watchdog`], before it), armed
+//! again through esp-hal's driver. Stage 0 resets the system, peripherals
+//! and cores, from the LP domain's own clock. A panic halts with it counting,
 //! so a panicked unit restarts at the timeout, and that boot clears what the
 //! panic's wipe leaves.
 

@@ -10,8 +10,10 @@
 .git
 **/target
 
-# Keys, wherever they land, as `.gitignore` has them: the build uses none,
-# and one dropped into the tree by mistake stays out of the container.
+# Names ending in `.pem` or `.key`, wherever they land, as `.gitignore` has
+# them, and no other: a key under another name, or any other private file,
+# goes into the build's layers and can stay in Docker's cache. The build uses
+# no key; a release is built from a fresh clone, which holds none.
 **/*.pem
 **/*.key
 

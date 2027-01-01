@@ -43,10 +43,11 @@ ESP_HAL_CONFIG_MIN_CHIP_REVISION = "0"
 
 [alias]
 p4 = "run --release --features p4 --target riscv32imafc-unknown-none-elf -Z build-std=core,alloc"
-# The P4 at chip revision v3.x (the Waveshare's ESP32-P4NRW32X), in its own
+# The P4 at chip revision v3.2 (the Waveshare's ESP32-P4NRW32X), in its own
 # target folder, `target/p4v3/` at the root. A minimum chip revision of
 # 301, v3.1, turns the esp-hal fork's rev 1.3 fixes off, so esp-hal runs as
-# published, and makes espflash take its v3 bootloader. 3.1, not 3.0: on
+# published but for the limits on the SD host's waits and on the start of a
+# DMA transfer, and makes espflash take its v3 bootloader. 3.1, not 3.0: on
 # v3.0 the ROM can fail Secure Boot checks (errata ROM-764, fixed in v3.1);
 # ESP-IDF's own floor is 301 too. `p4v3-build` builds without flashing.
 # The lines that flash do it through espflash's stub, without `--no-stub`:
@@ -98,7 +99,7 @@ m5-stackprobe = "run --release --features m5stack,stackprobe --target xtensa-esp
 ws-stackprobe = "run --release --features waveshare-af,stackprobe --target xtensa-esp32s3-none-elf -Z build-std=core,alloc"
 # The watchdog probe: the loop stops feeding the watchdog 20 s after arming
 # it, and the watchdog then resets the chip. Never shipped. `p4v3-wdtprobe`
-# is the P4 at chip revision v3.x, built and flashed as `p4v3`.
+# is the P4 at chip revision v3.2, built and flashed as `p4v3`.
 m5-wdtprobe = "run --release --features m5stack,wdtprobe --target xtensa-esp32s3-none-elf -Z build-std=core,alloc"
 ws-wdtprobe = "run --release --features waveshare-af,wdtprobe --target xtensa-esp32s3-none-elf -Z build-std=core,alloc"
 p4-wdtprobe = "run --release --features p4,wdtprobe --target riscv32imafc-unknown-none-elf -Z build-std=core,alloc"
@@ -113,13 +114,14 @@ m5-touchcap = "run --release --features m5stack,touchcap --target xtensa-esp32s3
 ws-touchcap = "run --release --features waveshare-af,touchcap --target xtensa-esp32s3-none-elf -Z build-std=core,alloc"
 p4-touchcap = "run --release --features p4,touchcap --target riscv32imafc-unknown-none-elf -Z build-std=core,alloc"
 p4-touchcap-build = "build --release --features p4,touchcap --target riscv32imafc-unknown-none-elf -Z build-std=core,alloc"
-# `p4-touchcap-build` for v3.x, built as `p4v3-build`.
+# `p4-touchcap-build` for v3.2, built as `p4v3-build`.
 p4v3-touchcap-build = "build --release --features p4,touchcap --target riscv32imafc-unknown-none-elf -Z build-std=core,alloc --config env.ESP_HAL_CONFIG_MIN_CHIP_REVISION=\"301\" --target-dir ../../target/p4v3"
 # The wipe probe: the unit searches its own memory for a published test
-# seed's values, with the seed held, after it is deleted and after a wipe.
-# The first three flash an unlocked unit. The `-build` lines only build, for
-# an image to be signed with a locked unit's key and written over its
-# firmware; `p4v3-wipeprobe-build` is the P4 at chip revision v3.x.
+# seed's values, with and without a passphrase: with the seed held, after it
+# is deleted and after a wipe. The first three flash an unlocked unit. The
+# `-build` lines only build, for an image to be signed with a locked unit's
+# key and written over its firmware; `p4v3-wipeprobe-build` is the P4 at chip
+# revision v3.2.
 m5-wipeprobe = "run --release --features m5stack,wipeprobe --target xtensa-esp32s3-none-elf -Z build-std=core,alloc"
 ws-af-wipeprobe = "run --release --features waveshare-af,wipeprobe --target xtensa-esp32s3-none-elf -Z build-std=core,alloc"
 ws-ff-wipeprobe = "run --release --features waveshare-ff,wipeprobe --target xtensa-esp32s3-none-elf -Z build-std=core,alloc"

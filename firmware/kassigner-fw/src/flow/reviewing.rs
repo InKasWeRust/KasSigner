@@ -236,6 +236,7 @@ impl<'b, const N: usize> Flow<'b, N> {
                     outputs,
                     group: self.group_shown(),
                     unchecked: self.unchecked(),
+                    held: self.group.is_some(),
                 },
                 Page::Output {
                     index,
@@ -378,6 +379,7 @@ impl<'b, const N: usize> Flow<'b, N> {
                     outputs,
                     group: self.group_shown(),
                     unchecked: self.unchecked(),
+                    held: self.group.is_some(),
                 },
             )),
             _ => None,
@@ -386,8 +388,9 @@ impl<'b, const N: usize> Flow<'b, N> {
         .flatten()
     }
 
-    /// Whether the request spends a multisig with no group held to check
-    /// it against, which TX REVIEW and CONFIRM SEND? both say.
+    /// Whether the request spends a multisig no group held checks: none is
+    /// held, or the inputs are not shown to be the held one's. TX REVIEW and
+    /// CONFIRM SEND? both say so, and which.
     fn unchecked(&self) -> bool {
         self.review_inputs == Some(Inputs::Unchecked)
     }
@@ -399,9 +402,9 @@ impl<'b, const N: usize> Flow<'b, N> {
     }
 
     /// Whether the bytes are the ones the review started on, by SHA-256.
-    /// Asked at CONFIRM SEND? and at signing, the steps a changed request
-    /// must not pass; hashing at every page draw would add nothing to the
-    /// signing's check.
+    /// Asked at CONFIRM SEND?, and before, during and after signing, the steps
+    /// a changed request must not pass; hashing at every page draw would add
+    /// nothing to the signing's check.
     ///
     /// # Errors
     ///
@@ -757,8 +760,9 @@ impl<'b, const N: usize> Flow<'b, N> {
         }
     }
 
-    /// A transaction this seed signed already, its review done: SIGNED TX QR
-    /// for it as opened, copied to the reply's buffer (refused if larger).
+    /// A transaction signed already, by this seed or another, or opened with
+    /// none in use, its review done: SIGNED TX QR for it as opened, copied to
+    /// the reply's buffer (refused if larger).
     pub(super) fn show_signed(&mut self, signers: Option<reply::Signers>) {
         let n = self.request_len;
         let Some(reply) = self.buffers.reply.get_mut(..n) else {
@@ -811,10 +815,34 @@ impl<'b, const N: usize> Flow<'b, N> {
     ///
     /// Signing, and a bundle's read-back, derive keys: all in a frame of its
     /// own, scrubbed after, as for the plan.
+    ///
+    /// The request is held to its review's digest three times: before, once
+    /// the reply is written and before it is read back ([`Flow::read_back`]),
+    /// and after ([`Flow::keep_signed`]). So one stretch of memory wrong,
+    /// wherever it begins and ends, is seen if it changes the transaction, the
+    /// keys that sign or a signature: by one of the looks, or by the read-back
+    /// between two of them. What else a bundle carries, a cosigner's paths for
+    /// example, goes back as it reads.
     pub(super) fn sign<E: Entropy + ?Sized>(&mut self, rng: &mut E) {
-        let outcome = self.write_signed(rng);
+        let outcome = self
+            .unchanged()
+            .and_then(|()| self.write_signed(rng))
+            .and_then(|written| self.read_back(written));
         wipe::scrub_flow();
-        match outcome {
+        self.keep_signed(outcome);
+    }
+
+    /// The reply, if the request is still the one reviewed; else it is wiped
+    /// and refused.
+    ///
+    /// Signing reads the request again, and so does the reply's read-back:
+    /// one changed in memory after [`Flow::sign`]'s first look, and still so,
+    /// would be signed, unseen, and check out.
+    pub(super) fn keep_signed(
+        &mut self,
+        outcome: Result<(usize, Option<reply::Signers>, usize), Refusal>,
+    ) {
+        match outcome.and_then(|written| self.unchanged().map(|()| written)) {
             Ok((len, signers, v107)) => {
                 self.reply_len = len;
                 self.reply_signers = signers;
@@ -822,78 +850,85 @@ impl<'b, const N: usize> Flow<'b, N> {
                 self.state = State::ReplyFormat;
             }
             Err(why) => {
-                // A reply refused after it was written (by its read-back,
-                // mostly) holds signatures over a confirmed transaction:
-                // they go now, with the request, not whenever something
-                // overwrites them. Its length was not kept: the whole buffer.
+                // A reply refused after it was written holds signatures, over
+                // a confirmed transaction or over one nobody saw: they go
+                // now, with the request, not whenever something overwrites
+                // them. Its length was not kept: the whole buffer. So does
+                // its v1.0.7 form ([`reply_v107`]).
                 wipe::wipe(self.buffers.reply);
+                wipe::wipe(self.buffers.edited);
                 self.drop_signatures();
                 self.refuse(why)
             }
         }
     }
 
-    /// Sign, write and read back the reply, in a frame [`Flow::sign`]'s
-    /// scrub can reach. Returns the reply's length, its signature count and
-    /// the length of its v1.0.7 form ([`reply_v107`]), zero for none.
+    /// Sign and write the reply, in a frame [`Flow::sign`]'s scrub can reach.
+    /// Only [`Flow::sign`] calls it, with the request held to its digest
+    /// before and after, and the reply read back in between
+    /// ([`Flow::read_back`]).
     #[inline(never)]
     pub(super) fn write_signed<E: Entropy + ?Sized>(
         &mut self,
         rng: &mut E,
-    ) -> Result<(usize, Option<reply::Signers>, usize), Refusal> {
-        self.unchanged()?;
+    ) -> Result<Written, Refusal> {
         let keys = self.keys.as_ref().ok_or(Refusal::NoWallet)?;
+        let shown = Reviewed {
+            seen: self.seen,
+            signs: self.review_signs,
+            second: self.review_second,
+        };
         if let Some(n) = self.document_len {
-            return write_reply_pskb(n, self.seen, keys, rng, &mut self.buffers).and_then(
-                |(len, wrote)| {
-                    // Read back as the companion would, against the request's
-                    // transaction, rebuilt in stack scratch: its own scripts
-                    // buffer receives the reply's.
-                    let mut scripts = [0u8; limits::MAX_PSKB_BYTES];
-                    let mut inputs = [BLANK_IN; limits::MAX_INPUTS];
-                    let mut outputs = [BLANK_OUT; limits::MAX_OUTPUTS];
-                    let mut reread_in = [BLANK_IN; limits::MAX_INPUTS];
-                    let mut reread_out = [BLANK_OUT; limits::MAX_OUTPUTS];
-                    let session = build_pskb(
-                        &self.buffers.document[..n],
-                        &mut scripts,
-                        &mut inputs,
-                        &mut outputs,
-                    )?;
-                    let signers = reply::verify_pskb(
-                        &self.buffers.reply[..len],
-                        session.transaction(),
-                        keys,
-                        wrote,
-                        reply::ReadBack {
-                            document: self.buffers.edited,
-                            scripts: self.buffers.scripts,
-                            redeem: self.buffers.redeem,
-                            inputs: &mut reread_in,
-                            outputs: &mut reread_out,
-                        },
-                    )
-                    .map_err(Refusal::NotVerified)?;
-                    Ok((len, signers, 0))
-                },
-            );
+            return write_reply_pskb(n, shown, keys, rng, &mut self.buffers);
         }
-        let request = &self.buffers.request[..self.request_len];
-        let (len, signers) = write_reply(
-            request,
+        write_reply(
+            &self.buffers.request[..self.request_len],
             &self.profile,
-            self.seen,
+            shown,
             keys,
             rng,
             self.buffers.signatures,
             self.buffers.reply,
-        )?;
-        let v107 = reply_v107(
-            request,
-            &self.buffers.reply[..len],
-            &self.profile,
-            self.buffers.edited,
-        );
+        )
+    }
+
+    /// Read the reply back as the companion would, against the request's
+    /// transaction, built again from the request: signed over a request read
+    /// wrong for that moment alone, it would check out against the one it was
+    /// signed from. The digest first: still wrong, the two would agree.
+    /// Returns the reply's length, its signature count and the
+    /// length of its v1.0.7 form ([`reply_v107`]), zero for none.
+    ///
+    /// Here and not in the signing's frame, which is gone by now: what it
+    /// takes of the stack is not on top of it.
+    ///
+    /// # Errors
+    ///
+    /// `RequestChanged`; `NotVerified`; as [`build`] for a request that no
+    /// longer reads.
+    #[inline(never)]
+    pub(super) fn read_back(
+        &mut self,
+        written: Written,
+    ) -> Result<(usize, Option<reply::Signers>, usize), Refusal> {
+        self.unchanged()?;
+        let Written {
+            len,
+            signed,
+            second,
+        } = written;
+        if (signed, second) != (self.review_signs.0, self.review_second) {
+            return Err(Refusal::RequestChanged);
+        }
+        if let Some(n) = self.document_len {
+            let keys = self.keys.as_ref().ok_or(Refusal::NoWallet)?;
+            let signers = read_back_pskb(n, len, signed, keys, &mut self.buffers)?;
+            return Ok((len, signers, 0));
+        }
+        let request = &self.buffers.request[..self.request_len];
+        let reply = &self.buffers.reply[..len];
+        let signers = read_back_kspt(request, reply, &self.profile)?;
+        let v107 = reply_v107(request, reply, &self.profile, self.buffers.edited);
         Ok((len, signers, v107))
     }
 
@@ -1013,37 +1048,132 @@ fn bundle_card(bundle: pskb::Checked<'_>, i: usize) -> Option<Savings> {
     Savings::from_program(extras.redeem).ok()
 }
 
-/// Rebuild the session over `request`, replay the pages drawn, confirm,
-/// write the reply into `out`, and verify it back. Returns its length and
-/// its signature count.
+/// What the review showed, for the signing to hold to.
+#[derive(Clone, Copy)]
+struct Reviewed {
+    /// The pages drawn ([`Flow::seen`]).
+    seen: u32,
+    /// [`Flow::review_signs`] and [`Flow::review_second`].
+    signs: (usize, usize),
+    second: u32,
+}
+
+impl Reviewed {
+    /// Refuse to sign by another plan than the reviewed one: fewer inputs, or
+    /// a savings card at its other key. Where a key is found is the request's
+    /// word, read again here; one read wrong changes neither the transaction
+    /// nor, once right again, its digest.
+    ///
+    /// # Errors
+    ///
+    /// `RequestChanged`.
+    fn holds(&self, plan: &reply::Plan) -> Result<(), Refusal> {
+        if ((plan.signatures, plan.inputs), plan.second) == (self.signs, self.second) {
+            Ok(())
+        } else {
+            Err(Refusal::RequestChanged)
+        }
+    }
+}
+
+/// What signing wrote, not yet read back ([`Flow::read_back`]).
+pub(super) struct Written {
+    /// The reply's length.
+    len: usize,
+    /// How many inputs were signed, and those at their script's second key,
+    /// as the signing itself found them.
+    signed: usize,
+    second: u32,
+}
+
+/// Rebuild the session over `request`, replay the pages drawn, confirm, and
+/// write the reply into `out`.
 ///
 /// The one place a KSPT reply is signed ([`write_reply_pskb`] signs a
 /// bundle), with `Session::decide` the gate. Everything is an argument, so
-/// the borrows are visibly disjoint.
-pub(super) fn write_reply<E: Entropy + ?Sized>(
+/// the borrows are visibly disjoint. In a frame of its own, so the bundle's
+/// does not lie under it.
+#[inline(never)]
+fn write_reply<E: Entropy + ?Sized>(
     request: &[u8],
     profile: &Profile,
-    seen: u32,
+    shown: Reviewed,
     keys: &Keyring,
     rng: &mut E,
     signatures: &mut [InputSignature],
     out: &mut [u8],
-) -> Result<(usize, Option<reply::Signers>), Refusal> {
+) -> Result<Written, Refusal> {
     let mut inputs = [BLANK_IN; limits::MAX_INPUTS];
     let mut outputs = [BLANK_OUT; limits::MAX_OUTPUTS];
     let (parsed, mut session) = build(request, profile, &mut inputs, &mut outputs)?;
-    replay(&mut session, seen);
+    replay(&mut session, shown.seen);
     session
         .decide(Decision::Confirm)
         .map_err(Refusal::NotReviewable)?;
-    reply::plan_kspt(&session, &parsed, keys, profile, out.len(), signatures).map_err(planned)?;
+    let plan = reply::plan_kspt(&session, &parsed, keys, profile, out.len(), signatures)
+        .map_err(planned)?;
+    shown.holds(&plan)?;
     let written = reply::kspt(&session, &parsed, keys, profile, rng, signatures, out)
         .map_err(Refusal::NotSigned)?;
-    // Read back as the companion would, against the transaction as the
-    // request gave it and the session showed it.
-    let reply = &out[..written.len];
+    Ok(Written {
+        len: written.len,
+        signed: written.signed,
+        second: written.second,
+    })
+}
+
+/// [`Flow::read_back`] for a KSPT: every signature of `reply` against the
+/// transaction `request` gives now. Its signature count.
+#[inline(never)]
+fn read_back_kspt(
+    request: &[u8],
+    reply: &[u8],
+    profile: &Profile,
+) -> Result<Option<reply::Signers>, Refusal> {
+    let mut inputs = [BLANK_IN; limits::MAX_INPUTS];
+    let mut outputs = [BLANK_OUT; limits::MAX_OUTPUTS];
+    let (_, session) = build(request, profile, &mut inputs, &mut outputs)?;
     reply::verify_kspt(reply, session.transaction(), profile).map_err(Refusal::NotVerified)?;
-    Ok((written.len, reply::kspt_signers(reply, profile)))
+    Ok(reply::kspt_signers(reply, profile))
+}
+
+/// [`Flow::read_back`] for a bundle, the first `n` bytes of
+/// `buffers.document`: its reply, `len` bytes, with `signed` inputs signed
+/// here. The transaction is rebuilt in stack scratch: its own scripts buffer
+/// receives the reply's.
+#[inline(never)]
+fn read_back_pskb(
+    n: usize,
+    len: usize,
+    signed: usize,
+    keys: &Keyring,
+    buffers: &mut Buffers<'_>,
+) -> Result<Option<reply::Signers>, Refusal> {
+    let mut scripts = [0u8; limits::MAX_PSKB_BYTES];
+    let mut inputs = [BLANK_IN; limits::MAX_INPUTS];
+    let mut outputs = [BLANK_OUT; limits::MAX_OUTPUTS];
+    let mut reread_in = [BLANK_IN; limits::MAX_INPUTS];
+    let mut reread_out = [BLANK_OUT; limits::MAX_OUTPUTS];
+    let session = build_pskb(
+        &buffers.document[..n],
+        &mut scripts,
+        &mut inputs,
+        &mut outputs,
+    )?;
+    reply::verify_pskb(
+        &buffers.reply[..len],
+        session.transaction(),
+        keys,
+        signed,
+        reply::ReadBack {
+            document: buffers.edited,
+            scripts: buffers.scripts,
+            redeem: buffers.redeem,
+            inputs: &mut reread_in,
+            outputs: &mut reread_out,
+        },
+    )
+    .map_err(Refusal::NotVerified)
 }
 
 /// `reply` again as a v1.0.7 unit wrote it, into `out`, returning its
@@ -1067,7 +1197,7 @@ pub(super) fn write_reply<E: Entropy + ?Sized>(
 /// In a frame of its own, after the signing's is gone: it rebuilds the
 /// transaction on the stack, as the signing did.
 #[inline(never)]
-fn reply_v107(request: &[u8], reply: &[u8], profile: &Profile, out: &mut [u8]) -> usize {
+pub(super) fn reply_v107(request: &[u8], reply: &[u8], profile: &Profile, out: &mut [u8]) -> usize {
     let (Ok(asked), Ok(parsed)) = (
         kspt::legacy::parse(request, profile),
         kspt::parse(reply, profile),
@@ -1100,6 +1230,8 @@ fn reply_v107(request: &[u8], reply: &[u8], profile: &Profile, out: &mut [u8]) -
         signed += 1;
     }
     let Ok(len) = kspt::legacy::write_signed(request, profile, &signatures[..signed], out) else {
+        // It can have stopped half way, with signatures in `out`.
+        wipe::wipe(out);
         return 0;
     };
     let shown = frame::v107::codes(len) <= frame::v107::MAX_FRAMES;
@@ -1142,15 +1274,16 @@ pub(super) fn build_pskb<'a>(
 }
 
 /// [`write_reply`] for a bundle, the first `n` bytes of `buffers.document`:
-/// the reply bundle goes into `buffers.reply`. Returns its length and how
-/// many inputs it signed, for the read-back.
-pub(super) fn write_reply_pskb<E: Entropy + ?Sized>(
+/// the reply bundle goes into `buffers.reply`. In a frame of its own, as
+/// [`write_reply`].
+#[inline(never)]
+fn write_reply_pskb<E: Entropy + ?Sized>(
     n: usize,
-    seen: u32,
+    shown: Reviewed,
     keys: &Keyring,
     rng: &mut E,
     buffers: &mut Buffers<'_>,
-) -> Result<(usize, usize), Refusal> {
+) -> Result<Written, Refusal> {
     let Buffers {
         document,
         scripts,
@@ -1164,11 +1297,12 @@ pub(super) fn write_reply_pskb<E: Entropy + ?Sized>(
     let mut inputs = [BLANK_IN; limits::MAX_INPUTS];
     let mut outputs = [BLANK_OUT; limits::MAX_OUTPUTS];
     let mut session = build_pskb(doc, scripts, &mut inputs, &mut outputs)?;
-    replay(&mut session, seen);
+    replay(&mut session, shown.seen);
     session
         .decide(Decision::Confirm)
         .map_err(Refusal::NotReviewable)?;
-    reply::plan_pskb(&session, doc, keys, out.len(), redeem).map_err(planned)?;
+    let plan = reply::plan_pskb(&session, doc, keys, out.len(), redeem).map_err(planned)?;
+    shown.holds(&plan)?;
 
     // The reply re-reads the bundle into its own arrays, and refuses unless
     // it reads as the session's transaction.
@@ -1198,7 +1332,11 @@ pub(super) fn write_reply_pskb<E: Entropy + ?Sized>(
     };
     let written =
         reply::pskb(&session, doc, keys, rng, &mut scratch, out).map_err(Refusal::NotSigned)?;
-    Ok((written.len, written.signed))
+    Ok(Written {
+        len: written.len,
+        signed: written.signed,
+        second: written.second,
+    })
 }
 
 /// Mark in a fresh session the pages a person has seen.

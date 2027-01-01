@@ -111,6 +111,11 @@ fn subnetwork_ids_match_upstream() {
 
     assert!(ours::is_native(&ours::SUBNETWORK_ID_NATIVE));
     assert!(!ours::is_native(&ours::SUBNETWORK_ID_COINBASE));
+    for at in 0..ours::SUBNETWORK_ID_SIZE {
+        let mut id = ours::SUBNETWORK_ID_NATIVE;
+        id[at] = 1;
+        assert!(!ours::is_native(&id), "a byte set at {at}");
+    }
     assert!(ours::is_builtin(&ours::SUBNETWORK_ID_COINBASE));
     assert!(ours::is_builtin(&ours::SUBNETWORK_ID_REGISTRY));
     assert!(!ours::is_builtin(&[9u8; 20]));
@@ -488,7 +493,7 @@ fn sighash_agrees_on_version_1() {
 // ── Address encoding ─────────────────────────────────────────────────────────
 
 use kaspa_addresses::{Address as UpAddress, Prefix as UpPrefix, Version as UpVersion};
-use kassigner_kaspa::address::{decode, encode, Prefix, Version, MAX_ADDRESS_LEN};
+use kassigner_kaspa::address::{decode, encode, AddressError, Prefix, Version, MAX_ADDRESS_LEN};
 
 /// Encode on both sides and compare. The prefix feeds the checksum, so every
 /// network is run.
@@ -550,6 +555,81 @@ fn wrong_network_fails_the_checksum() {
         decode(&forged, &mut out).is_err(),
         "a mainnet body decoded under a testnet prefix"
     );
+}
+
+/// **A payload that is not its version's length is refused**, encoding and
+/// decoding. The three addresses hold their checksums, so it is the length
+/// that refuses them, there as here: 33 bytes under each 32-byte version,
+/// and 32 under the 33-byte one.
+#[test]
+fn a_payload_of_another_length_is_refused() {
+    for (version, wrong) in [
+        (Version::PubKey, 31),
+        (Version::PubKey, 33),
+        (Version::PubKeyEcdsa, 32),
+        (Version::ScriptHash, 31),
+        (Version::ScriptHash, 33),
+    ] {
+        let mut out = [0u8; MAX_ADDRESS_LEN];
+        assert_eq!(
+            encode(Prefix::Mainnet, version, &[0u8; 40][..wrong], &mut out),
+            Err(AddressError::BadPayloadLength),
+            "{version:?} of {wrong} bytes"
+        );
+    }
+    for text in [
+        "kaspa:qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqtt3n7lt4",
+        "kaspa:pqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq54620vgw",
+        "kaspa:qyqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqee0teys",
+    ] {
+        assert_eq!(
+            decode(text.as_bytes(), &mut [0u8; 64]),
+            Err(AddressError::BadPayloadLength),
+            "{text}"
+        );
+        assert!(UpAddress::try_from(text).is_err(), "upstream reads {text}");
+    }
+}
+
+/// A payload that does not fit the caller's buffer is refused.
+#[test]
+fn an_address_that_does_not_fit_is_refused() {
+    let mut text = [0u8; MAX_ADDRESS_LEN];
+    let n = encode(Prefix::Mainnet, Version::PubKey, &[7u8; 32], &mut text).unwrap();
+    let mut out = [0u8; 32];
+    assert_eq!(
+        decode(&text[..n], &mut out[..31]),
+        Err(AddressError::BufferTooSmall)
+    );
+    assert_eq!(
+        decode(&text[..n], &mut out),
+        Ok((Prefix::Mainnet, Version::PubKey, 32))
+    );
+}
+
+/// **Two texts can be one address**: the bits that pad the last character of
+/// the payload are read past, as upstream reads past them. Both write back
+/// as the first.
+#[test]
+fn two_texts_can_be_one_address() {
+    let texts = [
+        "kaspa:qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqkx9awp4e",
+        "kaspa:qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqp99ukhzxc",
+    ];
+    for text in texts {
+        let mut payload = [0xffu8; 32];
+        assert_eq!(
+            decode(text.as_bytes(), &mut payload),
+            Ok((Prefix::Mainnet, Version::PubKey, 32)),
+            "{text}"
+        );
+        assert_eq!(payload, [0u8; 32], "{text}");
+        let mut out = [0u8; MAX_ADDRESS_LEN];
+        let n = encode(Prefix::Mainnet, Version::PubKey, &payload, &mut out).unwrap();
+        assert_eq!(&out[..n], texts[0].as_bytes());
+        let up = UpAddress::try_from(text).expect("upstream reads it");
+        assert_eq!(up.to_string(), texts[0]);
+    }
 }
 
 // ── Script ───────────────────────────────────────────────────────────────────
@@ -752,6 +832,123 @@ fn script_class_agrees_with_upstream() {
         .unwrap()
         .drain();
     assert_eq!(at(0, &covenant), ScriptClass::NonStandard);
+}
+
+/// **A standard script with any fixed byte changed is standard no more**, as
+/// upstream has it: every other value of each opcode, so nothing that pays
+/// something else is shown as an address. The rest of a script is its key or
+/// hash, and changing that leaves its class.
+#[test]
+fn a_standard_script_with_a_fixed_byte_changed_is_not_standard() {
+    use kaspa_txscript::opcodes::codes as up_codes;
+
+    let up_class =
+        |script: &[u8]| UpScriptClass::from_script(&ScriptPublicKey::from_vec(0, script.to_vec()));
+    let our_class = |script: &[u8]| classify(&ours::ScriptPublicKey { version: 0, script });
+    let script = |head: &[u8], data: usize, tail: u8| {
+        let mut s = head.to_vec();
+        s.extend((0..data).map(|i| 0x40 + i as u8));
+        s.push(tail);
+        s
+    };
+    for (script, class, up, fixed) in [
+        (
+            script(&[up_codes::OpData32], 32, up_codes::OpCheckSig),
+            ScriptClass::PubKey,
+            UpScriptClass::PubKey,
+            &[0usize, 33][..],
+        ),
+        (
+            script(&[up_codes::OpData33], 33, up_codes::OpCheckSigECDSA),
+            ScriptClass::PubKeyEcdsa,
+            UpScriptClass::PubKeyECDSA,
+            &[0, 34],
+        ),
+        (
+            script(
+                &[up_codes::OpBlake2b, up_codes::OpData32],
+                32,
+                up_codes::OpEqual,
+            ),
+            ScriptClass::ScriptHash,
+            UpScriptClass::ScriptHash,
+            &[0, 1, 34],
+        ),
+    ] {
+        assert_eq!(our_class(&script), class);
+        assert_eq!(up_class(&script), up);
+        for at in 0..script.len() {
+            for byte in (0..=u8::MAX).filter(|&b| b != script[at]) {
+                let mut changed = script.clone();
+                changed[at] = byte;
+                let (want, up_want) = if fixed.contains(&at) {
+                    (ScriptClass::NonStandard, &UpScriptClass::NonStandard)
+                } else {
+                    (class, &up)
+                };
+                assert_eq!(our_class(&changed), want, "{class:?}, {byte:#04x} at {at}");
+                assert_eq!(
+                    &up_class(&changed),
+                    up_want,
+                    "upstream: {class:?}, {byte:#04x} at {at}"
+                );
+            }
+        }
+    }
+}
+
+/// **A standard script one byte longer or shorter is standard no more**, as
+/// upstream has it: any byte put before or after it, and any one of its own
+/// taken out, so nothing that runs more than an address says is shown as one.
+#[test]
+fn a_standard_script_one_byte_longer_or_shorter_is_not_standard() {
+    use kaspa_txscript::opcodes::codes as up_codes;
+
+    let classes = |script: &[u8]| {
+        (
+            classify(&ours::ScriptPublicKey { version: 0, script }),
+            UpScriptClass::from_script(&ScriptPublicKey::from_vec(0, script.to_vec())),
+        )
+    };
+    for (head, data, tail, class) in [
+        (
+            &[up_codes::OpData32][..],
+            32,
+            up_codes::OpCheckSig,
+            (ScriptClass::PubKey, UpScriptClass::PubKey),
+        ),
+        (
+            &[up_codes::OpData33],
+            33,
+            up_codes::OpCheckSigECDSA,
+            (ScriptClass::PubKeyEcdsa, UpScriptClass::PubKeyECDSA),
+        ),
+        (
+            &[up_codes::OpBlake2b, up_codes::OpData32],
+            32,
+            up_codes::OpEqual,
+            (ScriptClass::ScriptHash, UpScriptClass::ScriptHash),
+        ),
+    ] {
+        let script = [head, &vec![0x40; data], &[tail]].concat();
+        assert_eq!(classes(&script), class);
+        let neither = (ScriptClass::NonStandard, UpScriptClass::NonStandard);
+        for byte in 0..=u8::MAX {
+            let after = [&script[..], &[byte]].concat();
+            assert_eq!(classes(&after), neither, "{class:?}, {byte:#04x} after it");
+            let before = [&[byte], &script[..]].concat();
+            assert_eq!(
+                classes(&before),
+                neither,
+                "{class:?}, {byte:#04x} before it"
+            );
+        }
+        for at in 0..script.len() {
+            let mut shorter = script.clone();
+            shorter.remove(at);
+            assert_eq!(classes(&shorter), neither, "{class:?}, less byte {at}");
+        }
+    }
 }
 
 /// The transaction version rule: refused above `TX_VERSION_TOCCATA`.
@@ -1162,6 +1359,11 @@ fn new_covenants_are_checked_as_upstream_checks_them() {
             bindings: vec![Some((0, Id::Fixed([0x5a; 32])))],
         },
         Scenario {
+            name: "two new covenants, the second's id wrong",
+            coins: vec![None, None],
+            bindings: vec![Some((0, Id::Made(1))), Some((1, Id::Fixed([0x5b; 32])))],
+        },
+        Scenario {
             name: "a continuation claimed by a coin bound to none",
             coins: vec![None, Some(x)],
             bindings: vec![Some((0, Id::Fixed(x)))],
@@ -1311,6 +1513,7 @@ fn new_covenants_are_checked_as_upstream_checks_them() {
         refused,
         [
             "a wrong id",
+            "two new covenants, the second's id wrong",
             "a continuation claimed by a coin bound to none",
             "an authorizing input past the last"
         ]
@@ -1874,6 +2077,56 @@ fn multisig_declared_count_is_checked_not_trusted() {
     );
 }
 
+/// **A multisig with anything after it is not one**: what follows
+/// `OP_CHECKMULTISIG` decides who can spend, and no page shows it. Any one
+/// byte, then `OP_DROP OP_TRUE`, which makes the coin anyone's.
+#[test]
+fn a_multisig_with_bytes_after_it_is_not_recognised() {
+    let keys: Vec<[u8; 32]> = (1..=3).map(|i| [i; 32]).collect();
+    let script = multisig_redeem_script(keys.iter(), 2).expect("upstream builds it");
+    let whole = parse_multisig(&script).expect("a 2-of-3");
+    assert_eq!((whole.required, whole.total), (2, 3));
+
+    let one = (0..=u8::MAX).map(|b| vec![b]);
+    for after in one.chain([vec![up_codes::OpDrop, up_codes::OpTrue]]) {
+        let longer = [&script[..], &after].concat();
+        assert_eq!(multisig_shape(&longer), None, "{after:02x?} after it");
+        assert_eq!(parse_multisig(&longer), None, "{after:02x?} after it");
+    }
+}
+
+/// **A threshold above the key count is not a multisig**: the engine refuses
+/// it whatever signs. The same script with its threshold at the count is one.
+#[test]
+fn a_threshold_above_the_key_count_is_not_recognised() {
+    let keys: Vec<[u8; 32]> = (1..=3).map(|i| [i; 32]).collect();
+    let mut script = multisig_redeem_script(keys.iter(), 3).expect("upstream builds it");
+    assert_eq!(script[0], up_codes::Op3);
+    let all = parse_multisig(&script).expect("a 3-of-3");
+    assert_eq!((all.required, all.total), (3, 3));
+
+    for threshold in up_codes::Op4..=up_codes::Op16 {
+        script[0] = threshold;
+        assert_eq!(multisig_shape(&script), None, "{threshold:#04x} of 3");
+        assert_eq!(parse_multisig(&script), None, "{threshold:#04x} of 3");
+    }
+}
+
+/// Only a push of 32 bytes is a Schnorr key's: a compressed key's 33 and a
+/// 31-byte one are passed over.
+#[test]
+fn only_a_push_of_32_bytes_is_a_schnorr_key() {
+    use kassigner_kaspa::script::schnorr_keys;
+
+    let mut script = Vec::new();
+    for len in [33u8, 32, 31] {
+        script.push(len);
+        script.extend(vec![len; usize::from(len)]);
+    }
+    let keys: Vec<&[u8]> = schnorr_keys(&script).collect();
+    assert_eq!(keys, [&[32u8; 32][..]]);
+}
+
 // ── Mass ─────────────────────────────────────────────────────────────────────
 
 use kaspa_consensus_core::mass::{calc_storage_mass, UtxoCell as UpCell};
@@ -2432,6 +2685,37 @@ fn hardened_derivation_is_refused() {
         xpub.derive_child(ChildNumber(u32::MAX)),
         Err(Bip32Error::HardenedFromPublic)
     );
+}
+
+/// A key at depth 255, the last a serialized key can say, has no child here
+/// or upstream; one at 254 has.
+#[test]
+fn a_child_past_the_last_depth_is_refused() {
+    use kaspa_bip32::{ChildNumber as UpChild, ExtendedPrivateKey, SecretKey};
+
+    let mut theirs = ExtendedPrivateKey::<SecretKey>::new([0x2Au8; 32])
+        .unwrap()
+        .public_key();
+    let mut ours = ExtendedPublicKey {
+        public_key: theirs.public_key.serialize(),
+        chain_code: theirs.attrs.chain_code,
+        depth: 254,
+        parent_fingerprint: [0; 4],
+        child_number: ChildNumber(0),
+    };
+    theirs.attrs.depth = 254;
+    let step = UpChild::new(0, false).unwrap();
+    assert_eq!(ours.derive_child(ChildNumber(0)).map(|k| k.depth), Ok(255));
+    let last = theirs.clone().derive_child(step).expect("upstream derives");
+    assert_eq!(last.attrs.depth, 255);
+
+    ours.depth = 255;
+    theirs.attrs.depth = 255;
+    assert_eq!(
+        ours.derive_child(ChildNumber(0)),
+        Err(Bip32Error::DepthOverflow)
+    );
+    assert!(theirs.derive_child(step).is_err(), "upstream derives it");
 }
 
 /// The fingerprint is `RIPEMD160(SHA256(key))[..4]`, as upstream computes it.

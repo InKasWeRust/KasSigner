@@ -21,8 +21,8 @@
 use super::band::Band;
 use super::chrome::{buttons, card, corner, header_in, lit_edge, Nav};
 use super::color::{
-    ACCENT, BACKGROUND, CARD, CARD_EDGE, DANGER, GREEN_BUTTON, ORANGE, RED, RED_BUTTON, TEAL, TEXT,
-    TEXT_DIM,
+    ACCENT, BACKGROUND, CARD, CARD_EDGE, DANGER, GREEN_BUTTON, ORANGE, RED, RED_BUTTON,
+    SHADOW_EDGE, SHADOW_FACE, SHADOW_TEXT, TEAL, TEXT, TEXT_DIM,
 };
 use super::scale::{bounds, Kit, Scale};
 use crate::touch::Zone;
@@ -47,6 +47,9 @@ pub struct Dialog<'a> {
     /// Two choices rather than a cancel and an action, drawn by
     /// [`choice()`]; `accept_face` is then not used.
     pub choice: bool,
+    /// Of two choices, the left does nothing now: it is drawn dimmed in its
+    /// place.
+    pub dimmed: bool,
 }
 
 /// Load a SeedQR of `words` words: nothing is stored until this is
@@ -72,6 +75,7 @@ pub const fn load(words: usize) -> Dialog<'static> {
         accept_face: GREEN_BUTTON,
         hold: None,
         choice: false,
+        dimmed: false,
     }
 }
 
@@ -90,6 +94,7 @@ pub const fn load_group<'a>(read: &'a str, seed: &'a str, held: &'a str) -> Dial
         accept_face: GREEN_BUTTON,
         hold: None,
         choice: false,
+        dimmed: false,
     }
 }
 
@@ -113,6 +118,7 @@ pub const fn import_key() -> Dialog<'static> {
         accept_face: GREEN_BUTTON,
         hold: None,
         choice: false,
+        dimmed: false,
     }
 }
 
@@ -135,6 +141,7 @@ const fn key_question<'a>(title: &'a str, what: &'a str, controls: [&'a str; 3])
         accept_face: RED_BUTTON,
         hold: None,
         choice: false,
+        dimmed: false,
     }
 }
 
@@ -232,6 +239,7 @@ pub const fn sign_with() -> Dialog<'static> {
         accept_face: GREEN_BUTTON,
         hold: None,
         choice: false,
+        dimmed: false,
     }
 }
 
@@ -254,11 +262,12 @@ pub const fn checked(valid: Option<bool>) -> Dialog<'static> {
         accept_face: GREEN_BUTTON,
         hold: None,
         choice: false,
+        dimmed: false,
     }
 }
 
-/// A request none of whose inputs is among the addresses checked so far:
-/// search the next batch, or not. `checked` says how many, as
+/// A request with an input not among the addresses checked so far, whether
+/// others are or not: search the next batch, or not. `checked` says how many, as
 /// `first 225 addresses.`
 pub const fn search(checked: &str) -> Dialog<'_> {
     Dialog {
@@ -266,7 +275,7 @@ pub const fn search(checked: &str) -> Dialog<'_> {
         title_ink: ORANGE,
         rule: TEAL,
         lines: [
-            ("No input is in this seed's", TEXT),
+            ("An input is not in this seed's", TEXT),
             (checked, TEXT),
             ("Search 200 more?", TEXT),
             ("It takes a few seconds.", TEXT_DIM),
@@ -276,6 +285,7 @@ pub const fn search(checked: &str) -> Dialog<'_> {
         accept_face: GREEN_BUTTON,
         hold: None,
         choice: false,
+        dimmed: false,
     }
 }
 
@@ -298,6 +308,7 @@ pub const fn cosigner_key() -> Dialog<'static> {
         accept_face: GREEN_BUTTON,
         hold: None,
         choice: false,
+        dimmed: false,
     }
 }
 
@@ -319,6 +330,7 @@ pub const fn delete(slot: &str, hold: Option<u8>) -> Dialog<'_> {
         accept_face: RED_BUTTON,
         hold,
         choice: false,
+        dimmed: false,
     }
 }
 
@@ -343,6 +355,7 @@ pub const fn format(hold: Option<u8>) -> Dialog<'static> {
         accept_face: RED_BUTTON,
         hold,
         choice: false,
+        dimmed: false,
     }
 }
 
@@ -369,6 +382,7 @@ pub const fn no_password(hold: Option<u8>, guarded: bool) -> Dialog<'static> {
             accept_face: RED_BUTTON,
             hold,
             choice: false,
+            dimmed: false,
         };
     }
     Dialog {
@@ -386,6 +400,7 @@ pub const fn no_password(hold: Option<u8>, guarded: bool) -> Dialog<'static> {
         accept_face: RED_BUTTON,
         hold,
         choice: false,
+        dimmed: false,
     }
 }
 
@@ -407,6 +422,7 @@ pub const fn overwrite(name: &str) -> Dialog<'_> {
         accept_face: RED_BUTTON,
         hold: None,
         choice: false,
+        dimmed: false,
     }
 }
 
@@ -428,6 +444,7 @@ pub const fn delete_backup(name: &str, hold: Option<u8>) -> Dialog<'_> {
         accept_face: RED_BUTTON,
         hold,
         choice: false,
+        dimmed: false,
     }
 }
 
@@ -454,6 +471,7 @@ const fn ask<'a>(
         accept_face: CARD,
         hold: None,
         choice: true,
+        dimmed: false,
     }
 }
 
@@ -470,8 +488,20 @@ pub const fn qr_mode() -> Dialog<'static> {
     )
 }
 
-/// The kpub has been shown: save it to the card, or show it again.
-pub const fn kpub_exported() -> Dialog<'static> {
+/// The kpub has been shown: save it to the card, or show it again. Without
+/// `save`, a cosigner's opened from its own file: Save to SD stays in its
+/// place, dimmed.
+pub const fn kpub_exported(save: bool) -> Dialog<'static> {
+    if !save {
+        let mut d = ask(
+            "KPUB EXPORTED",
+            ["Cosigner key exported.", "Return to view the QR code."],
+            ["", ""],
+            ("Save to SD", "Back to QR"),
+        );
+        d.dimmed = true;
+        return d;
+    }
     let mut d = ask(
         "KPUB EXPORTED",
         ["Watch-only key exported.", "Save to SD card or return"],
@@ -572,6 +602,86 @@ pub const fn backup_check(qr: bool) -> Dialog<'static> {
     d
 }
 
+/// Bytes [`use_typed`]'s count takes: `64 characters`.
+pub const COUNT: usize = 13;
+
+/// USE THIS PASSPHRASE? or USE THIS PASSWORD?: `text`, typed the same twice,
+/// before it is used. All of it, over up to four lines as the image
+/// descriptor's preview has them ([`super::stego::lines`]). Under it how many
+/// characters, written into `count`, if a line is free: a space at an end shows
+/// nowhere else. EDIT goes back to the keyboard.
+pub fn use_typed<'t>(
+    kit: &Kit,
+    scale: Scale,
+    password: bool,
+    text: &'t str,
+    count: &'t mut [u8; COUNT],
+) -> Dialog<'t> {
+    use super::camera::Part;
+    let mut n = Part::Number(text.len()).write(count, 0);
+    let unit = if text.len() == 1 {
+        " character"
+    } else {
+        " characters"
+    };
+    n = Part::Text(unit).write(count, n);
+    let said = (core::str::from_utf8(&count[..n]).unwrap_or(""), TEXT_DIM);
+    let none = ("", TEXT);
+    let [a, b, c, d] = super::stego::lines(kit, scale, text).map(|line| (line, TEXT));
+    Dialog {
+        title: if password {
+            "USE THIS PASSWORD?"
+        } else {
+            "USE THIS PASSPHRASE?"
+        },
+        title_ink: TEXT,
+        rule: TEAL,
+        lines: if b.0.is_empty() {
+            [none, a, said, none]
+        } else if c.0.is_empty() {
+            [a, b, said, none]
+        } else if d.0.is_empty() {
+            [a, b, c, said]
+        } else {
+            [a, b, c, d]
+        },
+        cancel: "EDIT",
+        accept: "OK",
+        accept_face: TEAL,
+        hold: None,
+        choice: false,
+        dimmed: false,
+    }
+}
+
+/// A seed's backup just saved, on a unit that seals with Argon2id: opened
+/// again now, or later. `photo`, it is hidden in one, and its password is the
+/// photo's descriptor.
+pub const fn reopen(photo: bool) -> Dialog<'static> {
+    let again = if photo {
+        "Type its descriptor again and"
+    } else {
+        "Type its password again and"
+    };
+    ask(
+        "BACKUP SAVED",
+        ["Check this backup?", ""],
+        [again, "the unit opens it from the card."],
+        ("Yes", "Later"),
+    )
+}
+
+/// The backup just saved was not checked: `why`, a wrong password or damaged
+/// file, or what the card said.
+pub const fn reopen_failed(why: &str) -> Dialog<'_> {
+    let mut d = ask("NOT CHECKED", [why, ""], ["", ""], ("Try again", "Back"));
+    d.title_ink = DANGER;
+    d.rule = DANGER;
+    d.lines[2] = ("Do not rely on this backup", ORANGE);
+    d.lines[3] = ("until it has been opened.", ORANGE);
+    d
+}
+
 /// UNEVEN ROLLS: a face of the dice came up under eight percent of the
 /// rolls, `count` times in `rolls`. A warning, not a refusal: roll again or
 /// use them. `first` and `second` hold the two lines saying so.
@@ -646,7 +756,7 @@ pub fn draw(band: &mut Band<'_>, scale: Scale, kit: &Kit, d: &Dialog<'_>, lit: O
     let thick = lit_edge(scale);
 
     if d.choice {
-        return choice(band, scale, kit, (d.cancel, d.accept), lit);
+        return choices(band, scale, kit, (d.cancel, d.accept), !d.dimmed, lit);
     }
 
     // Cancel: a teal outline, lit brighter.
@@ -692,17 +802,36 @@ pub fn choice(
     band: &mut Band<'_>,
     scale: Scale,
     kit: &Kit,
+    labels: (&str, &str),
+    lit: Option<Target>,
+) {
+    choices(band, scale, kit, labels, true, lit);
+}
+
+/// [`choice()`], its left dimmed unless `live`, as a card of
+/// [`super::kpub::format_live`]'s is.
+fn choices(
+    band: &mut Band<'_>,
+    scale: Scale,
+    kit: &Kit,
     (left, right): (&str, &str),
+    live: bool,
     lit: Option<Target>,
 ) {
     let edge = |t: Target| lit == Some(t);
     let r = scale.len(8);
     let thick = lit_edge(scale);
     if let Some(z) = zone(scale, Target::Cancel) {
-        let e = if edge(Target::Cancel) { ACCENT } else { TEAL };
-        card(band, z, r, TEAL, e, thick);
+        let (face, e, t, ink) = if !live {
+            (SHADOW_FACE, SHADOW_EDGE, 1, SHADOW_TEXT)
+        } else if edge(Target::Cancel) {
+            (TEAL, ACCENT, thick, BACKGROUND)
+        } else {
+            (TEAL, TEAL, thick, BACKGROUND)
+        };
+        card(band, z, r, face, e, t);
         let (x, y, w, _) = bounds(z);
-        band.text_centered(kit.title, x + w / 2, y + scale.len(27), BACKGROUND, left);
+        band.text_centered(kit.title, x + w / 2, y + scale.len(27), ink, left);
     }
     if let Some(z) = zone(scale, Target::Accept) {
         let (e, t) = if edge(Target::Accept) {

@@ -29,7 +29,7 @@ pub struct Message<'a> {
     /// The id of the request it answers; none on a notification.
     pub id: Option<u64>,
     pub kind: Kind,
-    /// The call it answers or notifies, if named and one of the four.
+    /// The call it answers or notifies, if named and one of [`Call`]'s.
     /// Borsh names none for a call the node could not make; the id tells.
     pub call: Option<Call>,
     encoding: Encoding,
@@ -258,6 +258,26 @@ impl<'a> Message<'a> {
         }
         .and_then(Utxos::checked)
         .map_err(malformed)
+    }
+
+    /// The reply to `getUtxosByCovenantIds`, every entry checked.
+    ///
+    /// # Errors
+    ///
+    /// As [`Message::server_info`]; `Malformed` for more than [`MAX_PAGE`]
+    /// coins too.
+    pub fn page(&self) -> Result<Page<'a>, WrpcError> {
+        self.reply_to(Call::GetUtxosByCovenantIds)?;
+        match self.encoding {
+            Encoding::Borsh => Page::borsh(&mut self.borsh()),
+            Encoding::Json => Page::json(self.message, self.body),
+        }
+        .map_err(malformed)
+    }
+
+    /// The index the node says it lacks, when that is why it refused.
+    pub fn missing_index(&self) -> Option<Index> {
+        Index::missing(&self.error()?)
     }
 
     /// The reply to `submitTransaction`: the accepted transaction's id.

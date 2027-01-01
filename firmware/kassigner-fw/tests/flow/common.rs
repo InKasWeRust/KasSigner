@@ -109,8 +109,10 @@ pub(crate) fn slide<const N: usize>(
     f.step(Event::Tap { x: to.0, y: to.1 }, &mut Live)
 }
 
-/// The clock past [`SETTLE_US`], as SIGN MESSAGE? and IMPORT KEY? wait.
+/// The clock past [`SETTLE_US`], as SIGN MESSAGE?, IMPORT KEY? and the
+/// questions after the card's work wait, these from their first tick.
 pub(crate) fn read<const N: usize>(f: &mut Flow<'_, N>) {
+    first_tick(f);
     let now_us = f.now_us() + SETTLE_US;
     f.step(Event::Tick { now_us }, &mut Live);
 }
@@ -182,6 +184,15 @@ impl Entropy for Live {
     }
 }
 
+/// A generator that has died.
+pub(crate) struct Dead;
+
+impl Entropy for Dead {
+    fn fill(&mut self, _: &mut [u8]) -> Result<(), entropy::Error> {
+        Err(entropy::Error::Unhealthy)
+    }
+}
+
 pub(crate) struct Memory {
     pub(crate) request: Vec<u8>,
     pub(crate) reply: Vec<u8>,
@@ -218,7 +229,7 @@ impl Memory {
             edited: vec![0; SIZES.edited_document],
             pump: vec![[0; 32]; kassigner_fw::keyring::SWEEP],
             kdf: Vec::new(),
-            photo: vec![0; kassigner_fw::limits::PHOTO_MAX],
+            photo: vec![0; kassigner_fw::limits::PHOTO_READ],
             photo_out: vec![0; kassigner_fw::limits::PHOTO_OUT],
             window: vec![0; kassigner_fw::limits::WINDOW_RANKS],
             window_bits: vec![0; kassigner_fw::limits::WINDOW_BITS],
@@ -263,6 +274,7 @@ pub(crate) fn config(sources: &[Source]) -> Config<'_> {
         settings: &menu::SETTINGS,
         backlight: 128,
         volume: 18,
+        touch_filter: true,
         knobs: &KNOBS,
         tune_auto: true,
     }
@@ -675,6 +687,7 @@ pub(crate) fn read_failing_at_the_end<const N: usize>(f: &mut Flow<'_, N>, sd: &
         name,
         file: &mut own,
         len: 0,
+        replace: false,
         names: &mut [],
         long: &mut [],
     };
@@ -707,6 +720,7 @@ pub(crate) fn keyboard_page<const N: usize>(f: &Flow<'_, N>) -> u8 {
         | State::BackupPassword { page, .. }
         | State::RestorePassword { page }
         | State::OverwritePassword { page }
+        | State::ReopenPassword { page }
         | State::Passphrase { page }
         | State::PassphraseAgain { page } => page,
         other => panic!("no keyboard: {other:?}"),
@@ -725,6 +739,10 @@ pub(crate) fn press<const N: usize>(
 /// Type `text` on whichever keyboard is up, turning pages as needed.
 pub(crate) fn type_on<const N: usize>(f: &mut Flow<'_, N>, text: &[u8]) {
     for &c in text {
+        if c == b' ' {
+            press(f, keyboard::Key::Space);
+            continue;
+        }
         let page = (0..keyboard::PAGES)
             .find(|&p| {
                 keyboard::zone(SCALE, p, keyboard::Target::Key(keyboard::Key::Char(c))).is_some()
@@ -735,6 +753,17 @@ pub(crate) fn type_on<const N: usize>(f: &mut Flow<'_, N>, text: &[u8]) {
         }
         f.step(key(page, keyboard::Key::Char(c)), &mut Live);
     }
+}
+
+/// USE THIS PASSPHRASE? or USE THIS PASSWORD?, read and answered OK.
+pub(crate) fn use_typed<const N: usize>(f: &mut Flow<'_, N>) -> kassigner_fw::flow::Output {
+    assert!(
+        matches!(f.state(), State::UseTyped { .. }),
+        "{:?}",
+        f.state()
+    );
+    read(f);
+    f.touch(answer(dialog::Target::Accept))
 }
 
 /// Replace the offered name with `name`, press OK, and run the card's
@@ -756,6 +785,7 @@ pub(crate) fn name_as<const N: usize>(f: &mut Flow<'_, N>, sd: &mut Sd, name: &[
 /// keyboard.
 pub(crate) fn encrypt_yes<const N: usize>(f: &mut Flow<'_, N>) -> Screen {
     assert_eq!(f.state(), State::KpubEncrypt, "ENCRYPT FILE? first");
+    read(f);
     f.touch(answer(dialog::Target::Cancel)).screen
 }
 
@@ -763,6 +793,7 @@ pub(crate) fn encrypt_yes<const N: usize>(f: &mut Flow<'_, N>) -> Screen {
 /// follows.
 pub(crate) fn overwrite<const N: usize>(f: &mut Flow<'_, N>, sd: &mut Sd) -> Screen {
     assert_eq!(f.state(), State::BackupOverwrite);
+    read(f);
     assert_eq!(
         f.touch(answer(dialog::Target::Accept)).command,
         Some(Command::Card(Job::Read)),
@@ -865,7 +896,7 @@ pub(crate) fn watch_only<const N: usize>(
 }
 
 /// Type `password` on the backup password's keyboard, the first time or
-/// `again`, and press OK.
+/// `again`, and press OK; `again`, OK on the question too.
 pub(crate) fn restore_type_password<const N: usize>(
     f: &mut Flow<'_, N>,
     password: &[u8],
@@ -893,6 +924,9 @@ pub(crate) fn restore_type_password<const N: usize>(
     };
     assert_eq!(now, again);
     f.step(key(page, keyboard::Key::Ok), &mut Live);
+    if again {
+        use_typed(f);
+    }
 }
 
 /// Seed Tools' New Seed, from the home grid, for twelve words.

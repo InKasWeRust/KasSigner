@@ -6,10 +6,20 @@
 #  The release build
 # ════════════════════════════════════════════════════════════════════════
 #
-# From the repository root:
+# From the root of a fresh clone at the release's tag:
 #
+#   rm -rf release-out
 #   docker build --platform linux/amd64 -f release/Dockerfile \
 #     --output type=local,dest=release-out .
+#
+# A fresh clone, because the build takes the folder as it is, not the tag:
+# an edit not committed goes in, and so does any file left there, an
+# `espflash.toml` that changes the images or a private file that can then stay
+# in Docker's cache.
+#
+# The output folder removed first, because Docker copies over what is there
+# and removes nothing: after a build that failed, an earlier run's list
+# would still be in it, whole.
 #
 # `release-out/` then holds the release's files, `SHA256SUMS`, the hash
 # list, and `SIGN.TXT`, the line that gets signed. The same source gives the
@@ -28,7 +38,7 @@
 #   kassigner-<version>-esp32p4-secure-bootloader.bin
 #                               the P4's, likewise; at 0x2000
 #   kassigner-<version>-esp32p4v3-secure-bootloader.bin
-#                               the P4's for chip revision v3.x, likewise;
+#                               the P4's for chip revision v3.2, likewise;
 #                               at 0x2000
 #   kassigner-<version>-partition-table.bin
 #                               `release/partitions.csv`, at 0x8000
@@ -61,7 +71,7 @@
 #                               version's digits without its dots
 #
 # for <board> in m5stack, waveshare-ff, waveshare-af, p4 (chip revision
-# v1.3), p4v3 (v3.x), and <version> the root `Cargo.toml`'s
+# v1.3), p4v3 (v3.2), and <version> the root `Cargo.toml`'s
 # (`release/version.sh`), so two releases' files never share a name. No
 # key of any kind enters this build or is needed to reproduce it.
 #
@@ -71,27 +81,26 @@
 #
 # ── Pinned ──────────────────────────────────────────────────────────────
 #
-# Every input is fixed by content: base images by digest, downloads by
-# SHA-256, system packages by exact version from an archive snapshot,
-# crates by `Cargo.lock`. A file republished under the same name fails the
-# build. `--platform linux/amd64` is required on every host, an ARM Mac
-# included, so the output does not depend on the machine.
+# Every input is fixed. By content: base images by digest, downloads by
+# SHA-256, crates by `Cargo.lock`, and the esp-hal fork's by `fork.sh`; one
+# republished under the same name fails the build. System packages by date:
+# they come from Ubuntu's signed archive as it stood at one instant, the
+# seven named below by exact version too, and what those bring with them,
+# the C compiler included, by the date alone. `--platform linux/amd64` is
+# required on every host, an ARM Mac included, so the output does not depend
+# on the machine.
 #
 # ── Checking the build ──────────────────────────────────────────────────
 #
 # Build it twice from nothing and compare:
 #
-#   docker builder prune -af
+#   rm -rf release-out-2
 #   docker build --no-cache --platform linux/amd64 -f release/Dockerfile \
 #     --output type=local,dest=release-out-2 .
 #   diff release-out/SHA256SUMS release-out-2/SHA256SUMS
 #
 # Any difference means an input is not pinned; do not use the files until it
-# is found.
-
-# The app descriptor's build date (`esp-bootloader-esp-idf` reads it), fixed
-# so builds do not differ by time.
-ARG SOURCE_DATE_EPOCH=0
+# is found. A build that ended with an error gives nothing to compare.
 
 # ════════════════════════════════════════════════════════════════════════
 #  The firmware's toolchain
@@ -178,8 +187,11 @@ RUN rustc --version && cargo --version && espflash --version
 # ════════════════════════════════════════════════════════════════════════
 
 FROM toolchain AS firmware
-ARG SOURCE_DATE_EPOCH
-ENV SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH}
+# The app descriptor's build date (`esp-bootloader-esp-idf` reads it), fixed
+# so builds do not differ by time. Set here and in the two stages below that
+# use it, and no `ARG`: Docker fills an `ARG` of this name from the builder's
+# own shell, and the release would then differ from one machine to another.
+ENV SOURCE_DATE_EPOCH=0
 # A fixed folder: Rust writes source paths into panic messages, so the
 # folder is part of the bytes.
 WORKDIR /build/kassigner
@@ -228,8 +240,8 @@ RUN rustc --version && cargo --version && wasm-bindgen --version && wasm-opt --v
 # ════════════════════════════════════════════════════════════════════════
 
 FROM sdk-toolchain AS sdk
-ARG SOURCE_DATE_EPOCH
-ENV SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH}
+# The time of every entry in the two archives.
+ENV SOURCE_DATE_EPOCH=0
 # The firmware's folder, though the bytes do not depend on it here: both
 # `build.sh` write `/kassigner` in its place.
 WORKDIR /build/kassigner
@@ -241,25 +253,30 @@ RUN sh release/sdk.sh /out
 # ════════════════════════════════════════════════════════════════════════
 
 # Espressif's ESP-IDF v6.1 image by digest. The bootloader, like the plain
-# one espflash puts in the full images, is Espressif's C: the only code in a
-# unit's flash that is neither ours nor Rust. The repository holds only its
+# one espflash puts in the full images, is Espressif's C: they and Bosch's
+# microcode for the M5's motion sensor are the only code in a unit's flash
+# that is neither ours nor Rust. The repository holds only the bootloader's
 # settings, `release/bootloader-<chip>/sdkconfig.defaults`.
 #
 # ESP-IDF builds a bootloader only inside a project, so its `hello_world`
 # example is copied to a fixed folder and `idf.py bootloader` compiles the
 # bootloader alone; the example itself is never compiled.
 #
-# Three: the S3's, the rev 1.3 P4's (`esp32p4`) and the v3.x P4's
+# Three: the S3's, the rev 1.3 P4's (`esp32p4`) and the v3.2 P4's
 # (`esp32p4v3`). The last is the same chip to ESP-IDF, so its target is the
 # folder's name less its `v3`; its settings pick the revision.
+#
+# ESP-IDF only notes a setting it does not know, and builds with its own
+# default, so `bootloader-check.sh` holds the settings it wrote to the ones
+# asked for: once they are written, and again once the bootloader is built.
 FROM --platform=linux/amd64 espressif/idf:v6.1@sha256:81893c71bb5e570088901f21def8684c25cd2a9020281bd01b843a7655edb18c AS bootloader
 # No `-u`: ESP-IDF's export.sh reads variables that may be unset.
 SHELL ["/bin/bash", "-e", "-o", "pipefail", "-c"]
-ARG SOURCE_DATE_EPOCH
-ENV SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH}
+ENV SOURCE_DATE_EPOCH=0
 COPY release/bootloader-esp32s3/sdkconfig.defaults /build/settings/esp32s3/sdkconfig.defaults
 COPY release/bootloader-esp32p4/sdkconfig.defaults /build/settings/esp32p4/sdkconfig.defaults
 COPY release/bootloader-esp32p4v3/sdkconfig.defaults /build/settings/esp32p4v3/sdkconfig.defaults
+COPY release/bootloader-check.sh /build/settings/bootloader-check.sh
 COPY Cargo.toml release/version.sh /build/version/
 RUN . "$IDF_PATH/export.sh" >/dev/null \
     && name="kassigner-$(sh /build/version/version.sh /build/version/Cargo.toml)" \
@@ -270,7 +287,11 @@ RUN . "$IDF_PATH/export.sh" >/dev/null \
         && cd "/build/bootloader-$chip" \
         && idf.py -DSDKCONFIG_DEFAULTS="/build/settings/$chip/sdkconfig.defaults" \
             set-target "$target" >/dev/null \
+        && sh /build/settings/bootloader-check.sh \
+            "/build/settings/$chip/sdkconfig.defaults" sdkconfig \
         && idf.py bootloader \
+        && sh /build/settings/bootloader-check.sh \
+            "/build/settings/$chip/sdkconfig.defaults" sdkconfig \
         && cp build/bootloader/bootloader.bin "/out/$name-$chip-secure-bootloader.bin" \
         || exit 1; \
     done
@@ -279,19 +300,25 @@ RUN . "$IDF_PATH/export.sh" >/dev/null \
 #  The hash list, and the line to be signed
 # ════════════════════════════════════════════════════════════════════════
 
-# `SHA256SUMS` first, over every file there; `SIGN.TXT` after it, so the
-# list never names it. Each value is set on its own, so a failure stops the
-# build rather than writing a line with a part missing.
+# The files first, held to `files-check.sh`'s list of names, so one that a
+# stage no longer makes stops the build and not only shortens the list. Then
+# `SHA256SUMS`, over every file there, and `SIGN.TXT` after it, so the list
+# never names it. Each value is set on its own, and the hash held to its 64
+# characters, so a failure stops the build rather than writing a line with a
+# part missing.
 FROM toolchain AS sums
 COPY --from=firmware /out/ /out/
 COPY --from=bootloader /out/ /out/
 COPY --from=sdk /out/ /out/
-COPY Cargo.toml release/version.sh /build/version/
-RUN cd /out \
+COPY Cargo.toml release/version.sh release/files-check.sh /build/version/
+RUN version="$(sh /build/version/version.sh /build/version/Cargo.toml)" \
+    && sh /build/version/files-check.sh /out "$version" \
+    && cd /out \
     && sha256sum $(ls | sort) > SHA256SUMS \
     && cat SHA256SUMS \
-    && version="$(sh /build/version/version.sh /build/version/Cargo.toml)" \
     && sums="$(sha256sum SHA256SUMS | cut -d' ' -f1)" \
+    && { [ "${#sums}" -eq 64 ] \
+        || { echo "the hash of SHA256SUMS is not 64 characters: '$sums'" >&2; exit 1; }; } \
     && printf 'KasSigner v%s SHA256SUMS %s' "$version" "$sums" > SIGN.TXT \
     && cat SIGN.TXT && echo
 

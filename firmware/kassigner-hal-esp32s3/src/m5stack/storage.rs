@@ -26,13 +26,13 @@
 //!
 //! The power cycle, through [`pmu::set_rails`], is 300 ms off and 200 ms
 //! on: the display's bus traffic may leave the card in a state no command
-//! recovers. The card's size is read from its CSD once per session, so
-//! [`BlockDevice::blocks`] can bound every access.
+//! recovers. How the card is addressed and its size are read from its CSD as
+//! it starts, so [`BlockDevice::blocks`] can bound every access; a card whose
+//! CSD cannot be read is refused.
 
 use embedded_hal::i2c::I2c;
 use kassigner_fat32::block::{whole_blocks, BlockDevice, Error, BLOCK_SIZE};
-use kassigner_fat32::fat32::{csd_plausible, csd_sectors};
-use kassigner_hal::card::Kind;
+use kassigner_hal::card::{start_up, Kind};
 use kassigner_hal::timer::Timer;
 
 use crate::systimer::SysTimer;
@@ -49,7 +49,12 @@ const POWER_ON_MS: u32 = 200;
 pub struct M5Storage {
     card: Kind,
     sectors: u32,
+    failed_read: Option<FailedRead>,
 }
+
+/// Told of a read the driver failed: its own error, the first block and how
+/// many.
+pub type FailedRead = fn(SdError, u32, u32);
 
 impl M5Storage {
     /// The card's kind, for a diagnostic screen; the driver handles byte or
@@ -57,15 +62,44 @@ impl M5Storage {
     pub fn card_type(&self) -> Kind {
         self.card
     }
+
+    /// Tell `say` of every read that fails, for a bench's console: the
+    /// trait's error keeps little of the driver's, and nothing at all is
+    /// left of one that works when tried again.
+    pub fn on_failed_read(&mut self, say: FailedRead) {
+        self.failed_read = Some(say);
+    }
 }
 
-/// A driver error as the trait's. No card, no power, or a command that drew
-/// no answer (R1 `0xFF`, a card pulled mid-session) is `NotPresent`;
-/// anything else is `Io`.
-fn map(e: SdError) -> Error {
-    match e {
-        SdError::NoCard | SdError::Power | SdError::Command { r1: 0xFF, .. } => Error::NotPresent,
-        _ => Error::Io,
+impl M5Storage {
+    /// A driver error on a transfer from `block` as the trait's. No card, no
+    /// power, or a command that drew no answer (R1 `0xFF`, a card pulled
+    /// mid-session) is `NotPresent`; a block the card's addresses do not
+    /// reach is `OutOfRange`; anything else is `Io`. So is a stop with no
+    /// answer: the card had just sent its blocks, and one that is gone does
+    /// not answer the next read.
+    fn map(&self, block: u32, e: SdError) -> Error {
+        match e {
+            SdError::Command {
+                cmd: sdspi::CMD12, ..
+            } => Error::Io,
+            SdError::NoCard | SdError::Power | SdError::Command { r1: 0xFF, .. } => {
+                Error::NotPresent
+            }
+            SdError::Address => Error::OutOfRange {
+                block,
+                blocks: self.sectors,
+            },
+            _ => Error::Io,
+        }
+    }
+
+    /// As [`map`](Self::map), for a read of `count` blocks.
+    fn map_read(&self, block: u32, count: u32, e: SdError) -> Error {
+        if let Some(say) = self.failed_read {
+            say(e, block, count);
+        }
+        self.map(block, e)
     }
 }
 
@@ -76,26 +110,26 @@ impl BlockDevice for M5Storage {
 
     fn read(&mut self, block: u32, buf: &mut [u8; BLOCK_SIZE]) -> Result<(), Error> {
         self.check_range(block, 1)?;
-        sdspi::read_block(self.card, block, buf).map_err(map)
+        sdspi::read_block(self.card, block, buf).map_err(|e| self.map_read(block, 1, e))
     }
 
     fn write(&mut self, block: u32, data: &[u8; BLOCK_SIZE]) -> Result<(), Error> {
         self.check_range(block, 1)?;
-        sdspi::write_block(self.card, block, data).map_err(map)
+        sdspi::write_block(self.card, block, data).map_err(|e| self.map(block, e))
     }
 
     /// Overridden: one CMD18 for the whole run rather than a command a block.
     fn read_many(&mut self, block: u32, out: &mut [u8]) -> Result<(), Error> {
         let count = whole_blocks(out.len())?;
         self.check_range(block, count)?;
-        sdspi::read_blocks(self.card, block, out).map_err(map)
+        sdspi::read_blocks(self.card, block, out).map_err(|e| self.map_read(block, count, e))
     }
 
     /// Overridden, for the same reason, with CMD25.
     fn write_many(&mut self, block: u32, data: &[u8]) -> Result<(), Error> {
         let count = whole_blocks(data.len())?;
         self.check_range(block, count)?;
-        sdspi::write_blocks(self.card, block, data).map_err(map)
+        sdspi::write_blocks(self.card, block, data).map_err(|e| self.map(block, e))
     }
 }
 
@@ -131,25 +165,97 @@ where
     timer.delay_ms(POWER_ON_MS);
 
     sdspi::claim_pins();
-    let card = match sdspi::init() {
-        Ok(card) => card,
+    let started = start_up(
+        &mut timer,
+        |_, deadline| sdspi::init(deadline),
+        |e| *e == SdError::Csd,
+    );
+    let (card, sectors) = match started {
+        Ok(found) => found,
         Err(e) => {
             sdspi::restore(&saved);
             return Err(e);
         }
     };
 
-    // Zero, read by the trait as unknown, when the CSD does not answer or
-    // gives no size a FAT32 volume could have.
-    let sectors = match sdspi::read_csd().map(|csd| csd_sectors(&csd)) {
-        Ok(Ok(n)) if csd_plausible(n) => n,
-        _ => 0,
+    let mut storage = M5Storage {
+        card,
+        sectors,
+        failed_read: None,
     };
-
-    let mut storage = M5Storage { card, sectors };
     let result = f(&mut storage);
 
     sdspi::deselect();
     sdspi::restore(&saved);
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A block that a byte-addressed card cannot be asked for is a wrong
+    /// request, not a card that failed: nothing tries it again. Only a card
+    /// whose size went unread lets one through to here. Refused before any
+    /// register is touched, so it runs on a computer.
+    #[test]
+    fn a_block_past_the_last_address_is_a_wrong_request() {
+        let mut card = M5Storage {
+            card: Kind::SdV2Standard,
+            sectors: 0,
+            failed_read: None,
+        };
+        let block = 0x0080_0000;
+        let wrong = Err(Error::OutOfRange { block, blocks: 0 });
+        assert_eq!(card.read(block, &mut [0; BLOCK_SIZE]), wrong);
+        assert_eq!(card.read_many(block, &mut [0; 2 * BLOCK_SIZE]), wrong);
+    }
+
+    /// Every read that fails is told once, with the driver's own error, the
+    /// block and the count. A write is not.
+    #[test]
+    fn a_failed_read_is_told_with_the_drivers_error() {
+        use core::sync::atomic::{AtomicU32, Ordering};
+        static BLOCKS: AtomicU32 = AtomicU32::new(0);
+        static CALLS: AtomicU32 = AtomicU32::new(0);
+        let block = 0x0080_0000;
+        let mut card = M5Storage {
+            card: Kind::SdV2Standard,
+            sectors: 0,
+            failed_read: None,
+        };
+        card.on_failed_read(|e, block, count| {
+            assert_eq!((e, block), (SdError::Address, 0x0080_0000));
+            BLOCKS.store(count, Ordering::Relaxed);
+            CALLS.fetch_add(1, Ordering::Relaxed);
+        });
+        let told = || {
+            (
+                CALLS.load(Ordering::Relaxed),
+                BLOCKS.load(Ordering::Relaxed),
+            )
+        };
+        assert!(card.read(block, &mut [0; BLOCK_SIZE]).is_err());
+        assert_eq!(told(), (1, 1));
+        assert!(card.read_many(block, &mut [0; 3 * BLOCK_SIZE]).is_err());
+        assert_eq!(told(), (2, 3));
+        assert!(card.write(block, &[0; BLOCK_SIZE]).is_err());
+        assert!(card.write_many(block, &[0; 3 * BLOCK_SIZE]).is_err());
+        assert_eq!(told(), (2, 3));
+    }
+
+    /// **A stop with no answer is a failed read, not a missing card:** the
+    /// card had just sent its blocks. The read is then tried again, and a
+    /// card that is gone does not answer that.
+    #[test]
+    fn a_stop_with_no_answer_is_not_a_missing_card() {
+        let card = M5Storage {
+            card: Kind::SdV2High,
+            sectors: 0,
+            failed_read: None,
+        };
+        let unanswered = |cmd| card.map(0, SdError::Command { cmd, r1: 0xFF });
+        assert_eq!(unanswered(sdspi::CMD12), Error::Io);
+        assert_eq!(unanswered(18), Error::NotPresent);
+    }
 }

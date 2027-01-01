@@ -73,6 +73,11 @@ pub struct Bytes<'a> {
 }
 
 impl<'a> Bytes<'a> {
+    /// As Borsh writes them.
+    pub(super) const fn raw(src: &'a [u8]) -> Bytes<'a> {
+        Bytes { src, hex: false }
+    }
+
     pub fn len(&self) -> usize {
         if self.hex {
             self.src.len() / 2
@@ -138,12 +143,7 @@ impl<'a> Utxo<'a> {
         } else {
             None
         };
-        let mut o = e.payload()?;
-        let _version = o.u8()?;
-        let outpoint = Outpoint {
-            transaction_id: o.array()?,
-            index: o.u32()?,
-        };
+        let outpoint = outpoint_borsh(&mut e.payload()?)?;
         let mut u = e.payload()?;
         let version = u.u8()?;
         let amount = u.u64()?;
@@ -162,10 +162,7 @@ impl<'a> Utxo<'a> {
             outpoint,
             amount,
             script_version,
-            script: Bytes {
-                src: script,
-                hex: false,
-            },
+            script: Bytes::raw(script),
             block_daa_score,
             is_coinbase,
             covenant_id,
@@ -176,25 +173,10 @@ impl<'a> Utxo<'a> {
         let address = json::optional(m, span, "address")?
             .map(|a| Address::json(m, a))
             .transpose()?;
-        let o = json::required(m, span, "outpoint")?;
-        let outpoint = Outpoint {
-            transaction_id: hash(m, json::required(m, o, "transactionId")?)?,
-            index: json::u32_at(m, json::required(m, o, "index")?)?,
-        };
+        let outpoint = outpoint_json(m, json::required(m, span, "outpoint")?)?;
         let u = json::required(m, span, "utxoEntry")?;
         let field = |key| json::required(m, u, key);
-        // `ScriptPublicKey` as serde writes it: one hex string, version
-        // first, big-endian.
-        let spk = field("scriptPublicKey")?;
-        let text = json::plain(m, spk)?;
-        if text.len() < 4 || text.len() % 2 != 0 {
-            return Err(spk.0);
-        }
-        let mut version = [0u8; 2];
-        json::unhex(&text[..4], spk.0 + 1, &mut version)?;
-        if let Some(k) = text[4..].iter().position(|c| !c.is_ascii_hexdigit()) {
-            return Err(spk.0 + 5 + k);
-        }
+        let (script_version, script) = script_json(m, field("scriptPublicKey")?)?;
         let covenant_id = json::optional(m, u, "covenantId")?
             .map(|c| hash(m, c))
             .transpose()?;
@@ -202,11 +184,8 @@ impl<'a> Utxo<'a> {
             address,
             outpoint,
             amount: json::u64_at(m, field("amount")?)?,
-            script_version: u16::from_be_bytes(version),
-            script: Bytes {
-                src: &text[4..],
-                hex: true,
-            },
+            script_version,
+            script,
             block_daa_score: json::u64_at(m, field("blockDaaScore")?)?,
             is_coinbase: json::bool_at(m, field("isCoinbase")?)?,
             covenant_id,
@@ -214,8 +193,46 @@ impl<'a> Utxo<'a> {
     }
 }
 
-/// A `getUtxosByAddresses` reply's coins, read as iterated; all were
-/// checked with the reply.
+/// `RpcTransactionOutpoint`, from inside its payload.
+pub(super) fn outpoint_borsh(o: &mut Reader<'_>) -> Result<Outpoint, At> {
+    let _version = o.u8()?;
+    Ok(Outpoint {
+        transaction_id: o.array()?,
+        index: o.u32()?,
+    })
+}
+
+/// The same as serde writes it.
+pub(super) fn outpoint_json(m: &[u8], o: Span) -> Result<Outpoint, At> {
+    Ok(Outpoint {
+        transaction_id: hash(m, json::required(m, o, "transactionId")?)?,
+        index: json::u32_at(m, json::required(m, o, "index")?)?,
+    })
+}
+
+/// `ScriptPublicKey` as serde writes it: one hex string, version first,
+/// big-endian.
+pub(super) fn script_json(m: &[u8], spk: Span) -> Result<(u16, Bytes<'_>), At> {
+    let text = json::plain(m, spk)?;
+    if text.len() < 4 || text.len() % 2 != 0 {
+        return Err(spk.0);
+    }
+    let mut version = [0u8; 2];
+    json::unhex(&text[..4], spk.0 + 1, &mut version)?;
+    if let Some(k) = text[4..].iter().position(|c| !c.is_ascii_hexdigit()) {
+        return Err(spk.0 + 5 + k);
+    }
+    Ok((
+        u16::from_be_bytes(version),
+        Bytes {
+            src: &text[4..],
+            hex: true,
+        },
+    ))
+}
+
+/// The coins of a `getUtxosByAddresses` reply or of a page, read as iterated;
+/// all were checked with the reply.
 #[derive(Clone, Debug)]
 pub struct Utxos<'a> {
     message: &'a [u8],
@@ -255,11 +272,27 @@ impl<'a> Utxos<'a> {
 
     /// Every entry read once.
     pub(super) fn checked(self) -> Result<Utxos<'a>, At> {
+        self.walked()?;
+        Ok(self)
+    }
+
+    /// Every entry read once, and nothing left after the last: a Borsh list
+    /// whose count was damaged would otherwise read as a shorter one.
+    pub(super) fn checked_to_its_end(self) -> Result<Utxos<'a>, At> {
+        let after = self.walked()?;
+        if after.encoding == Encoding::Borsh && after.at != after.end {
+            return Err(after.at);
+        }
+        Ok(self)
+    }
+
+    /// Past the last entry, having read each.
+    fn walked(&self) -> Result<Utxos<'a>, At> {
         let mut all = self.clone();
         while let Some(u) = all.entry() {
             u?;
         }
-        Ok(self)
+        Ok(all)
     }
 
     fn entry(&mut self) -> Option<Result<Utxo<'a>, At>> {

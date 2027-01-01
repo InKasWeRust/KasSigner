@@ -357,12 +357,16 @@ fn the_scale_fits_the_design() {
 fn pages_are_counted_as_drawn() {
     assert_eq!(menu::pages(&menu::TOOLS), 1);
     assert_eq!(menu::pages(&menu::SETTINGS), 2);
-    assert_eq!(menu::pages(&menu::SETTINGS_NO_AUDIO), 1);
+    assert_eq!(menu::pages(&menu::SETTINGS_NO_AUDIO), 2);
     // A setting's screen goes back to the page its row is on.
     assert_eq!(menu::page_of(&menu::SETTINGS, menu::Setting::About), 1);
     assert_eq!(menu::page_of(&menu::SETTINGS, menu::Setting::SdCard), 0);
     assert_eq!(
         menu::page_of(&menu::SETTINGS_NO_AUDIO, menu::Setting::About),
+        1
+    );
+    assert_eq!(
+        menu::page_of(&menu::SETTINGS_NO_AUDIO, menu::Setting::TouchFilter),
         0
     );
     assert_eq!(menu::pages(&menu::SEED_TOOLS), 2);
@@ -406,6 +410,30 @@ fn a_level_reads_as_a_percentage() {
         // Only the bar and the percentage change with the level.
         let area = settings::level_area(scale);
         assert!(Rect::new(area.x, area.y, area.width, area.height).fits(size));
+    }
+}
+
+/// A delete that left bytes on the card is drawn as a warning: its title in
+/// orange and its lines in white, and nothing of the teal a job that went
+/// well is drawn in. One that erased the file has no such screen.
+#[test]
+fn a_delete_not_erased_is_drawn_as_a_warning() {
+    use kassigner_fw::card::{Job, Outcome};
+    use kassigner_fw::ui::color::{ORANGE, TEAL, TEXT};
+    for size in SIZES {
+        let (scale, kit) = (Scale::for_panel(size), kit(size));
+        let mut panel = Panel::new(size.width, size.height);
+        let mut buf = vec![0u16; usize::from(size.width) * 16];
+        let area = whole(&panel);
+        render(&mut panel, area, BACKGROUND, &mut buf, |b| {
+            let what = (Job::Delete, Outcome::NotErased);
+            kassigner_fw::ui::sd_card::done(b, scale, kit, what, SAID)
+        })
+        .unwrap();
+        let drawn = |color: u16| panel.px.iter().filter(|&&p| p == color).count();
+        assert!(drawn(ORANGE) > 100, "{} at {size:?}", drawn(ORANGE));
+        assert!(drawn(TEXT) > 100, "{} at {size:?}", drawn(TEXT));
+        assert_eq!(drawn(TEAL), 0, "{size:?}");
     }
 }
 
@@ -660,4 +688,71 @@ fn a_screen_the_panel_refuses_goes_dark() {
     assert_eq!(painted, Painted::Lit);
     assert_eq!(asked, [false, true]);
     assert_eq!(lcd.light, None);
+}
+
+/// A panel that takes everything but fills in one colour.
+struct FillsRefused {
+    panel: Panel,
+    colour: u16,
+    light: Option<Backlight>,
+}
+
+impl Display for FillsRefused {
+    fn size(&self) -> Size {
+        self.panel.size()
+    }
+
+    fn blit(&mut self, rect: Rect, pixels: &[u16]) -> Result<(), Error> {
+        self.panel.blit(rect, pixels)
+    }
+
+    fn fill(&mut self, rect: Rect, color: u16) -> Result<(), Error> {
+        if color == self.colour {
+            return Err(Error::Io);
+        }
+        self.panel.fill(rect, color)
+    }
+
+    fn set_backlight(&mut self, level: Backlight) -> Result<(), Error> {
+        self.light = Some(level);
+        Ok(())
+    }
+}
+
+/// **A code whose surround the panel refuses goes dark too.** A code is
+/// drawn over the last screen by filling round it and sending its modules:
+/// with the black at its sides refused, or the white under it, seed words
+/// could stay lit beside it.
+#[test]
+fn a_code_whose_surround_is_refused_goes_dark() {
+    use kassigner_fw::paint::{draw_code, draw_code_left};
+    use kassigner_fw::ui::band::{cover, Painted};
+    let code = kassigner_qr::encode::encode(b"kassigner").unwrap();
+    for size in SIZES {
+        for (left, colour) in [
+            (false, 0x0000),
+            (false, 0xFFFF),
+            (true, 0x0000),
+            (true, 0xFFFF),
+        ] {
+            let mut lcd = FillsRefused {
+                panel: Panel::new(size.width, size.height),
+                colour,
+                light: None,
+            };
+            let ((), painted) = cover(&mut lcd, true, |lcd, _| {
+                if left {
+                    draw_code_left(lcd, &code, 4);
+                } else {
+                    draw_code(lcd, &code, 4);
+                }
+            });
+            assert_eq!(
+                painted,
+                Painted::Dark,
+                "left {left}, {colour:#06x} at {size:?}"
+            );
+            assert_eq!(lcd.light, Some(Backlight::Off));
+        }
+    }
 }

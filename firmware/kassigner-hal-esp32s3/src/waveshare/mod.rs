@@ -41,6 +41,7 @@ pub mod sdhost;
 pub mod sensor;
 pub mod storage;
 pub mod touch;
+pub mod touch_filter;
 
 use kassigner_protocol::profile::{Capacity, Profile};
 

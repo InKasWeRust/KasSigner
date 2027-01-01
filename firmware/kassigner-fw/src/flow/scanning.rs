@@ -19,8 +19,6 @@
 
 use super::*;
 
-/// Whether `bytes` look like a group's descriptor: `multi_hd45(`, with or
-/// without a `#` line over it. Its keys are checked as it is read.
 /// Whether a code has a compact SeedQR's length: a 12 or 24 word seed's
 /// 16 or 32 bytes, which a kpub, far longer, never has.
 fn is_compact(bytes: &[u8]) -> bool {
@@ -30,6 +28,8 @@ fn is_compact(bytes: &[u8]) -> bool {
     )
 }
 
+/// Whether `bytes` look like a group's descriptor: `multi_hd45(`, with or
+/// without a `#` line over it. Its keys are checked as it is read.
 pub(super) fn is_descriptor(bytes: &[u8]) -> bool {
     use kassigner_protocol::descriptor::{strip_header, PREFIX};
     core::str::from_utf8(bytes).is_ok_and(|t| strip_header(t).starts_with(PREFIX))
@@ -176,6 +176,10 @@ impl<'b, const N: usize> Flow<'b, N> {
                 }
                 Some(Command::CameraOff)
             }
+            Event::TooManyFrames => {
+                self.refuse(Refusal::TooManyFrames);
+                Some(Command::CameraOff)
+            }
             Event::CameraLost => {
                 self.refuse(Refusal::NoCamera);
                 Some(Command::CameraOff)
@@ -244,8 +248,8 @@ impl<'b, const N: usize> Flow<'b, N> {
         // a frame of its own, and the scrub after it returns.
         //
         // The plan looks only at the first addresses, keys the sweep found,
-        // and hints (further could take minutes). With nothing placed it
-        // asks before deriving more keys; with some inputs ours, it does not.
+        // and hints (further could take minutes). With an input not placed,
+        // the unit asks before deriving more keys.
         if let Some(keys) = self.keys.as_mut() {
             keys.forget_found();
         }
@@ -287,13 +291,14 @@ impl<'b, const N: usize> Flow<'b, N> {
         );
         match planned {
             Ok(()) if misses == 0 && kcc3_misses == 0 => self.review_or_refuse(),
-            // Some inputs placed: the pump's keys, without asking. None: the
-            // pump's keys, then a question before each batch derived.
+            // Inputs not placed: the pump's keys, then a question before each
+            // batch derived, with some of the others placed too. An input at
+            // an address the pump has not reached yet is not another seed's.
             _ if misses > 0 && chains && (planned.is_ok() || nothing) => {
                 self.state = State::Searching {
                     next: 0,
                     stop: self.pumped,
-                    ask: nothing,
+                    ask: true,
                     kcc3: false,
                 };
             }
@@ -364,8 +369,8 @@ impl<'b, const N: usize> Flow<'b, N> {
 
     /// The search: the pump's keys a window at a time, a few derived a tick,
     /// the plan run again over each, until every input is placed. At `stop`
-    /// it asks to search on or, if inputs of ours are placed, ends with what
-    /// it has. Ending goes to the review only with every input placed
+    /// it asks to search on, until the sweep ends (without `ask`, it ends
+    /// there). Ending goes to the review only with every input placed
     /// ([`Flow::review_or_refuse`]). A failure more keys cannot change is
     /// refused at once. Back ends it.
     ///

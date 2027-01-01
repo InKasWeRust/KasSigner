@@ -301,6 +301,17 @@ fn only_the_current_layout_is_written() {
         Err(ContainerError::BufferTooSmall)
     );
 
+    // The length field takes 65,535 and no more: one past it is refused, not
+    // written as what is left of it in two bytes.
+    assert!(write_header(Purpose::Raw, Kdf::Pbkdf2Sha256, 65_535, &SALT, &mut out).is_ok());
+    assert_eq!(
+        write_header(Purpose::Raw, Kdf::Pbkdf2Sha256, 65_536, &SALT, &mut out),
+        Err(ContainerError::LengthMismatch {
+            declared: 65_536,
+            available: 65_535
+        })
+    );
+
     // The fixed-salt derivation has no byte a reader takes, so it is refused,
     // not written as `0xFE`.
     assert_eq!(

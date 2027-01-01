@@ -59,7 +59,7 @@ pub enum LexError {
 }
 
 /// The deepest nesting [`Lexer::skip_value`] follows: far above a bundle's
-/// own four levels, and the width of a skip's one piece of state, a bit per
+/// own six levels, and the width of a skip's one piece of state, a bit per
 /// open level for its kind of bracket.
 pub const MAX_DEPTH: usize = 64;
 

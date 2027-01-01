@@ -45,6 +45,7 @@ fn a_seed_with_a_passphrase_may_be_saved_with_no_password() {
         }
         f.step(key(0, keyboard::Key::Ok), &mut Live);
     }
+    use_typed(&mut f);
     opened(&mut f);
 
     f.step(home_button(), &mut Live);
@@ -69,6 +70,7 @@ fn a_seed_with_a_passphrase_may_be_saved_with_no_password() {
     assert_eq!(out.screen, Screen::KpubEncrypt);
 
     // Yes: the password, and no weak one. Back out, and the name again.
+    read(&mut f);
     f.touch(answer(dialog::Target::Cancel));
     assert_eq!(
         f.state(),
@@ -93,6 +95,7 @@ fn a_seed_with_a_passphrase_may_be_saved_with_no_password() {
     f.step(key(0, keyboard::Key::Ok), &mut Live);
     f.step(Event::Card(Outcome::Exists(false)), &mut Live);
     assert_eq!(f.state(), State::KpubEncrypt);
+    read(&mut f);
 
     // No: the warning. CANCEL goes back to ENCRYPT FILE?.
     let no_password = |armed, held_since| State::BackupNoPassword { armed, held_since };
@@ -107,6 +110,7 @@ fn a_seed_with_a_passphrase_may_be_saved_with_no_password() {
     assert_eq!(out.command, None, "nothing written yet");
     f.touch(answer(dialog::Target::Cancel));
     assert_eq!(f.state(), State::KpubEncrypt);
+    read(&mut f);
 
     // SAVE armed, lifted at half the time: nothing saved, ENCRYPT FILE?.
     let Event::Tap { x, y } = answer(dialog::Target::Accept) else {
@@ -138,9 +142,10 @@ fn a_seed_with_a_passphrase_may_be_saved_with_no_password() {
             guarded: true
         }
     );
-    let out = f.step(answer(dialog::Target::Accept), &mut Live);
+    let out = f.touch(answer(dialog::Target::Accept));
     assert_eq!(out.command, None);
     assert_eq!(f.state(), State::KpubEncrypt, "released at half the time");
+    read(&mut f);
 
     // Held for the time: sealed under no password, then written.
     f.touch(answer(dialog::Target::Accept));
@@ -232,6 +237,7 @@ fn a_seed_with_no_passphrase_may_be_saved_with_no_password() {
     // leaves the save, and the same steps come to ENCRYPT FILE? again.
     let out = f.step(Event::Card(Outcome::Exists(false)), &mut Live);
     assert_eq!(out.screen, Screen::KpubEncrypt);
+    read(&mut f);
     f.touch(answer(dialog::Target::Cancel));
     assert_eq!(
         f.state(),
@@ -250,6 +256,7 @@ fn a_seed_with_no_passphrase_may_be_saved_with_no_password() {
     f.step(key(0, keyboard::Key::Ok), &mut Live);
     f.step(Event::Card(Outcome::Exists(false)), &mut Live);
     assert_eq!(f.state(), State::KpubEncrypt);
+    read(&mut f);
 
     // No: the warning, in the words of a seed nothing else protects.
     let out = f.touch(answer(dialog::Target::Accept));
@@ -263,6 +270,7 @@ fn a_seed_with_no_passphrase_may_be_saved_with_no_password() {
     assert_eq!(out.command, None, "nothing written yet");
     f.touch(answer(dialog::Target::Cancel));
     assert_eq!(f.state(), State::KpubEncrypt);
+    read(&mut f);
 
     let Event::Tap { x, y } = answer(dialog::Target::Accept) else {
         unreachable!()
@@ -292,6 +300,7 @@ fn a_seed_with_no_passphrase_may_be_saved_with_no_password() {
     );
     assert_eq!(out.screen, Screen::KpubEncrypt);
     assert_eq!(out.command, None, "nothing sealed, nothing written");
+    read(&mut f);
 
     // SAVE held for its time: sealed under no password, then written.
     f.touch(answer(dialog::Target::Accept));
@@ -405,10 +414,12 @@ fn a_seed_is_backed_up_to_the_card_and_the_file_opens_again() {
     // and a plain one goes on.
     f.step(Event::Card(Outcome::Exists(true)), &mut Live);
     assert_eq!(f.state(), State::BackupOverwrite);
+    read(&mut f);
     f.touch(answer(dialog::Target::Cancel));
     assert_eq!(f.typed().0, "SD0003");
     f.step(key(0, keyboard::Key::Ok), &mut Live);
     f.step(Event::Card(Outcome::Exists(true)), &mut Live);
+    read(&mut f);
     let out = f.touch(answer(dialog::Target::Accept));
     assert_eq!(out.command, Some(Command::Card(Job::Read)));
     let out = f.step(Event::Card(Outcome::Read(0)), &mut Live);
@@ -493,11 +504,12 @@ fn a_seed_is_backed_up_to_the_card_and_the_file_opens_again() {
     ));
     assert_eq!(f.keyboard_note(), Some(keyboard::Note::NoMatch));
 
-    // Typed twice right: sealed on the next tick, then written.
+    // Typed twice right, and read: sealed on the next tick, then written.
     type_in(&mut f, password);
     f.step(key(f_page(&f), keyboard::Key::Ok), &mut Live);
     type_in(&mut f, password);
-    let out = f.step(key(f_page(&f), keyboard::Key::Ok), &mut Live);
+    f.step(key(f_page(&f), keyboard::Key::Ok), &mut Live);
+    let out = use_typed(&mut f);
     assert!(matches!(out.screen, Screen::BackupSealing { done: 0, .. }));
     assert_eq!(f.typed(), ("", 0));
     // A batch of rounds a tick, the bar moving, then the write.
@@ -720,6 +732,7 @@ fn a_sealed_backup_is_written_over_only_under_its_own_password() {
         type_on(&mut f, new_password);
         press(&mut f, keyboard::Key::Ok);
     }
+    use_typed(&mut f);
     while matches!(f.state(), State::BackupSealing { .. }) {
         f.step(Event::Tick { now_us: t }, &mut Live);
     }
@@ -796,12 +809,8 @@ fn a_file_the_unit_cannot_check_is_not_written_over() {
         );
         assert_eq!(&on_card(&mut sd, b"SD0001  KAS"), file, "{case}");
         first_tick(&mut f);
-        f.step(
-            Event::Tick {
-                now_us: HOME_US + ERROR_US,
-            },
-            &mut Live,
-        );
+        let now_us = f.now_us() + ERROR_US;
+        f.step(Event::Tick { now_us }, &mut Live);
         assert_eq!(f.state(), State::BackupName { page: 0 }, "{case}");
         assert_eq!(f.typed().0, "SD0001", "{case}");
     }
@@ -1066,7 +1075,7 @@ fn a_backup_is_deleted_from_the_list() {
     };
     let t = core::cell::Cell::new(1_000_000u64);
     let held = |f: &mut Flow<'_, 6>| {
-        let armed = f.step(answer(dialog::Target::Accept), &mut Live);
+        let armed = f.touch(answer(dialog::Target::Accept));
         assert!(matches!(
             armed.screen,
             Screen::RestoreDelete { hold: Some(0), .. }
@@ -1137,7 +1146,7 @@ fn a_backup_is_deleted_from_the_list() {
             hold: None
         }
     );
-    f.step(answer(dialog::Target::Cancel), &mut Live);
+    f.touch(answer(dialog::Target::Cancel));
     assert_eq!(f.state(), State::RestoreList { page: 0 });
 
     // Held: gone from the card, and the list read again.
@@ -1152,6 +1161,32 @@ fn a_backup_is_deleted_from_the_list() {
     assert_eq!(f.backups(), &[*b"SD0002  KAS"]);
     let info = mount_fat32(&mut sd).unwrap();
     assert!(find_file_in_root(&mut sd, &info, b"SD0001  KAS").is_err());
+
+    // Off the card's list, its old bytes not all erased: said for as long as
+    // an error, and only then the list read again. No touch cuts it short.
+    f.step(trash(&f, b"SD0002  KAS"), &mut Live);
+    opens(&mut f, &mut sd, password);
+    held(&mut f);
+    let out = f.step(Event::Card(Outcome::NotErased), &mut Live);
+    let said = Screen::CardDone {
+        job: Job::Delete,
+        outcome: Outcome::NotErased,
+    };
+    assert_eq!((&out.screen, out.command), (&said, None));
+    first_tick(&mut f);
+    let from = f.now_us();
+    let out = f.step(
+        tap_in(kassigner_fw::ui::chrome::corner(SCALE, Nav::Home)),
+        &mut Live,
+    );
+    assert_eq!((&out.screen, out.command), (&said, None), "a touch");
+    let now_us = from + kassigner_fw::flow::ERROR_US - 1;
+    let out = f.step(Event::Tick { now_us }, &mut Live);
+    assert_eq!((&out.screen, out.command), (&said, None), "still up");
+    let out = f.step(Event::Tick { now_us: now_us + 1 }, &mut Live);
+    assert_eq!(out.command, Some(Command::Card(Job::List)));
+    let out = job(&mut f, &mut sd, Job::List);
+    assert!(matches!(out.screen, Screen::RestoreList { count: 1, .. }));
 
     // The last one: the empty card said, then Import from SD.
     f.step(trash(&f, b"SD0002  KAS"), &mut Live);
@@ -1187,8 +1222,8 @@ fn a_backup_is_deleted_from_the_list() {
 /// deleted.
 ///
 /// The old card is v1.0.7's `SD000003.KAS` of the corpus, zoo 12 under the
-/// empty password: nothing seals under one now, so only old cards hold
-/// such files.
+/// empty password, which a seed's backup is still sealed under if its owner
+/// chooses no password.
 #[test]
 fn a_backup_with_no_password_restores_with_none() {
     use kassigner_crypto::backup::{seal_slot, FILE_MAX};
@@ -1299,7 +1334,7 @@ fn a_backup_with_no_password_restores_with_none() {
     let Event::Tap { x, y } = answer(dialog::Target::Accept) else {
         unreachable!()
     };
-    f.step(answer(dialog::Target::Accept), &mut Live);
+    f.touch(answer(dialog::Target::Accept));
     t.set(t.get() + 10_000_000);
     f.step(Event::Tick { now_us: t.get() }, &mut Live);
     f.step(Event::Press { x, y }, &mut Live);
@@ -1428,4 +1463,160 @@ fn a_card_failure_says_what_was_being_done() {
         kassigner_fw::card::Error::Device(kassigner_fat32::block::Error::NotPresent).describe(),
         NO_CARD
     );
+}
+
+// ── The questions that are held ─────────────────────────────────────────────
+
+/// Each question held for [`HOLD_US`], as it opens, nothing armed: a seed's
+/// delete, a backup's delete, the card's format, and a backup's save with no
+/// password. `ask` runs on each with its name and a card holding the backup.
+pub(crate) fn each_held_question(mut ask: impl FnMut(&str, &mut Flow<'_, 6>, &mut Sd)) {
+    use kassigner_fw::ui::backup::{self, pick_zone, Pick};
+    let file = {
+        use kassigner_crypto::backup::{seal_slot, FILE_MAX};
+        let mut out = [0u8; FILE_MAX];
+        let n = seal_slot(
+            &Slot::mnemonic(mnemonic(), b"").unwrap(),
+            b"",
+            &[1; 16],
+            &[2; 12],
+            kassigner_crypto::container::SealKdf::Pbkdf2Sha256,
+            &mut out,
+        )
+        .unwrap();
+        out[..n].to_vec()
+    };
+    type Open = fn(&mut Flow<'_, 6>, &mut Sd);
+    let questions: [(&str, Open); 4] = [
+        ("DELETE SEED?", |f, _| {
+            f.step(card(1), &mut Live);
+            f.step(
+                crate::seed_slots::on_seeds(f, seeds::Target::Delete(0)),
+                &mut Live,
+            );
+        }),
+        ("a backup's delete", |f, sd| {
+            f.step(card(2), &mut Live);
+            f.step(item(&menu::TOOLS, 1), &mut Live);
+            f.step(
+                tap_in(backup::zone(SCALE, backup::Target::Import).unwrap()),
+                &mut Live,
+            );
+            f.step(item(&menu::IMPORT, 0), &mut Live);
+            f.step(item(&menu::IMPORT_SD, 0), &mut Live);
+            run_job(f, sd, Job::List);
+            f.step(
+                tap_in(pick_zone(SCALE, 1, 0, Pick::Trash(0)).unwrap()),
+                &mut Live,
+            );
+            restore_ok(f);
+            run_job(f, sd, Job::Read);
+            while matches!(f.state(), State::RestoreOpening { .. }) {
+                let now_us = f.now_us();
+                f.step(Event::Tick { now_us }, &mut Live);
+            }
+        }),
+        ("the format", |f, _| {
+            f.step(card(3), &mut Live);
+            f.step(item(&menu::SETTINGS, 3), &mut Live);
+            f.step(Event::Card(Outcome::Present(Kind::SdV2High)), &mut Live);
+            f.step(crate::home_menus::on_sd(sd_card::Target::Format), &mut Live);
+        }),
+        ("a save with no password", |f, sd| {
+            f.step(card(2), &mut Live);
+            f.step(item(&menu::TOOLS, 1), &mut Live);
+            f.step(
+                tap_in(backup::zone(SCALE, backup::Target::Export).unwrap()),
+                &mut Live,
+            );
+            f.step(item(&menu::EXPORT, 0), &mut Live);
+            f.step(item(&menu::SEED_BACKUP, 2), &mut Live);
+            f.step(
+                tap_in(backup::zone(SCALE, backup::Target::Understand).unwrap()),
+                &mut Live,
+            );
+            run_job(f, sd, Job::NextName);
+            press(f, keyboard::Key::Ok);
+            run_job(f, sd, Job::Exists);
+            read(f);
+            f.touch(answer(dialog::Target::Accept));
+        }),
+    ];
+    for (name, open) in questions {
+        let mut sd = card_with(&[(b"SD0001  KAS", &file)]);
+        let mut m = Memory::new();
+        let mut f: Flow<'_, 6> = seeded(&mut m);
+        open(&mut f, &mut sd);
+        assert_eq!(hold_of(&f), Some((false, false)), "{name}: asked");
+        ask(name, &mut f, &mut sd);
+    }
+}
+
+/// Whether the held question up is armed, and whether a finger holds it;
+/// `None` once it is left.
+pub(crate) fn hold_of(f: &Flow<'_, 6>) -> Option<(bool, bool)> {
+    match f.state() {
+        State::Deleting {
+            armed, held_since, ..
+        }
+        | State::RestoreDelete {
+            armed, held_since, ..
+        }
+        | State::CardFormat { armed, held_since }
+        | State::BackupNoPassword { armed, held_since } => Some((armed, held_since.is_some())),
+        _ => None,
+    }
+}
+
+/// **A held question's answers count only where the finger went down**: a
+/// slide from Cancel, from Back or from the middle onto the answer that acts
+/// does not arm it, nor does a lift with no press; a slide from it onto
+/// Cancel or Back does not leave. Down and up on it arms it.
+#[test]
+fn a_slide_onto_a_held_questions_answer_does_not_arm_it() {
+    let (accept, cancel, back, middle) = (
+        point(answer(dialog::Target::Accept)),
+        point(answer(dialog::Target::Cancel)),
+        point(back_button()),
+        (160, 120),
+    );
+    each_held_question(|name, f, _| {
+        for (from, to) in [
+            (cancel, accept),
+            (back, accept),
+            (middle, accept),
+            (accept, cancel),
+            (accept, back),
+        ] {
+            slide(f, from, to);
+            assert_eq!(
+                hold_of(f),
+                Some((false, false)),
+                "{name}: {from:?} to {to:?}"
+            );
+        }
+        f.step(answer(dialog::Target::Accept), &mut Live);
+        assert_eq!(hold_of(f), Some((false, false)), "{name}: a bare lift");
+        f.touch(answer(dialog::Target::Accept));
+        assert_eq!(hold_of(f), Some((true, false)), "{name}: armed");
+    });
+}
+
+/// **Armed, a question is held only on its answer**: a finger down anywhere
+/// else for the time does nothing, on any of the four.
+#[test]
+fn an_armed_question_is_held_only_on_its_answer() {
+    each_held_question(|name, f, sd| {
+        f.touch(answer(dialog::Target::Accept));
+        for (x, y) in [(160, 120), point(answer(dialog::Target::Cancel))] {
+            f.step(Event::Press { x, y }, &mut Live);
+            assert_eq!(hold_of(f), Some((true, false)), "{name}: down at {x}, {y}");
+            let now_us = f.now_us() + HOLD_US;
+            let out = f.step(Event::Tick { now_us }, &mut Live);
+            assert_eq!(out.command, None, "{name}");
+            assert_eq!(hold_of(f), Some((true, false)), "{name}: nothing done");
+        }
+        assert_eq!(f.seed_count(), 1, "{name}: the seed");
+        assert!(!on_card(sd, b"SD0001  KAS").is_empty(), "{name}: the file");
+    });
 }

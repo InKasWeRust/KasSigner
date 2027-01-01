@@ -27,7 +27,8 @@ From the repository root:
 
 If you touched them:
 
-- [ ] The SDK packages, or a dependency: `sh crates/kassigner-sdk-wasm/build.sh`, `sh crates/kassigner-sdk-wasm/build.sh watch`, `sh crates/kassigner-sdk-ffi/build.sh` and `sh release/notices.sh --check`
+- [ ] The SDK packages, or a dependency: `sh crates/kassigner-sdk-wasm/build.sh`, `sh crates/kassigner-sdk-wasm/build.sh watch`, `cargo +esp195 test --locked -p kassigner-sdk-wasm --no-default-features`, `sh crates/kassigner-sdk-ffi/build.sh` and `sh release/notices.sh --check`
+- [ ] Code that reads data from outside: `cargo +esp195 fuzz-all`
 - [ ] A shell script, or a workflow: `shellcheck` on the scripts, and `actionlint`
 - [ ] `vendor/rqrr`: `cargo test` and `cargo clippy --all-targets -- -D warnings`, from that folder
 

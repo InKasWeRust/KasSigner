@@ -72,7 +72,12 @@ pub fn is_text(text: &str) -> bool {
 }
 
 /// The codes that show `text` to a unit of `profile`, for its Sign
-/// Message.
+/// Message: bare when it fits one code, but in one frame when a unit would
+/// take it, bare, for something else (it begins with `KSPT` or `PSKB`, or
+/// looks like a v1.0.7 frame).
+///
+/// A signed message record without its last line break gets codes too, and a
+/// unit opens it as a message to check, not to sign.
 ///
 /// # Errors
 ///

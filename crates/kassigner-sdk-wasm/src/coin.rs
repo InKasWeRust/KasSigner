@@ -16,6 +16,7 @@ use wasm_bindgen::prelude::*;
 
 use kassigner_sdk_host::request as host;
 
+use crate::number::{self, U32, U64};
 use crate::Fault;
 
 /// A coin to spend: its output and sompi, for a bundle its entry, and any
@@ -30,7 +31,9 @@ pub struct Coin {
 impl Coin {
     /// The output `tx_id` (hex) : `index`, holding `amount` sompi.
     #[wasm_bindgen(constructor)]
-    pub fn new(tx_id: &str, index: u32, amount: u64) -> Result<Coin, Fault> {
+    pub fn new(tx_id: &str, index: U32, amount: U64) -> Result<Coin, Fault> {
+        let index = number::u32("index", index)?;
+        let amount = number::u64("amount", amount)?;
         Ok(Coin {
             inner: host::Coin::new(tx_id, index, amount)?,
         })
@@ -41,11 +44,14 @@ impl Coin {
     #[wasm_bindgen(js_name = withEntry)]
     pub fn with_entry(
         tx_id: &str,
-        index: u32,
-        amount: u64,
-        block_daa_score: u64,
+        index: U32,
+        amount: U64,
+        block_daa_score: U64,
         is_coinbase: bool,
     ) -> Result<Coin, Fault> {
+        let index = number::u32("index", index)?;
+        let amount = number::u64("amount", amount)?;
+        let block_daa_score = number::u64("block_daa_score", block_daa_score)?;
         Ok(Coin {
             inner: host::Coin::with_entry(tx_id, index, amount, block_daa_score, is_coinbase)?,
         })
@@ -90,9 +96,12 @@ impl Coin {
     /// node's `virtualDaaScore`): a coinbase's coin once `daa_score` is
     /// 1,000 past its block's (rusty-kaspa's rule on mainnet), any other at
     /// once; `undefined` without its entry.
+    ///
+    /// Throws `BadNumber { argument }`.
     #[wasm_bindgen(js_name = spendableAt)]
-    pub fn spendable_at(&self, daa_score: u64) -> Option<bool> {
-        self.inner.spendable_at(daa_score)
+    pub fn spendable_at(&self, daa_score: U64) -> Result<Option<bool>, Fault> {
+        let daa_score = number::u64("daa_score", daa_score)?;
+        Ok(self.inner.spendable_at(daa_score))
     }
 
     /// The output's index.

@@ -78,6 +78,17 @@ pub fn segments(file: &[u8]) -> Segments<'_> {
     }
 }
 
+/// The first segment from `pos` on, `pos` being where one before it ended:
+/// [`segments`] for a caller that changes the file as it goes.
+pub fn segment_from(file: &[u8], pos: usize) -> Option<Segment> {
+    Segments {
+        file,
+        pos,
+        done: false,
+    }
+    .next()
+}
+
 /// See [`segments`].
 pub struct Segments<'a> {
     file: &'a [u8],

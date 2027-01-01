@@ -23,7 +23,9 @@
 //! shift reads a real fuse as another, and looks fine until measured.
 
 use kassigner_hal::provisioning::{Holes, KeyBlock, Reading, Verdict, KEY_BLOCKS, PURPOSE_DIGEST};
-use kassigner_hal_esp32s3::efuse::{decode, Words};
+use kassigner_hal_esp32s3::efuse::{
+    decode, rd_key_data, rd_repeat_data, rd_repeat_err, rd_rs_err, Words, RD_WR_DIS,
+};
 
 /// All-zero registers: a factory-blank S3, its USB Serial/JTAG fuse present
 /// and unburned.
@@ -78,6 +80,46 @@ fn each_fuse_bit_is_where_the_trm_puts_it() {
         let mut want = zero();
         expect(&mut want);
         assert_eq!(decode(&repeat_bit(n, bit)), want, "{name}");
+    }
+}
+
+/// **An error the chip reports in a fuse that is read makes the reading a
+/// misread, and no other does:** the bit where the header puts the fuse, or
+/// a key block's `FAIL`. A byte put right (`ERR_NUM`), another fuse and
+/// another block count for nothing.
+#[test]
+fn the_error_bits_that_count_are_the_ones_of_the_fuses_read() {
+    let judged: [&[u32]; 4] = [
+        &[12, 16, 17, 18, 19],
+        &[21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31],
+        &[
+            0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 20, 21, 22, 23,
+        ],
+        &[0, 1, 5],
+    ];
+    for (n, judged) in judged.iter().enumerate() {
+        for bit in 0..32 {
+            let mut w = Words::default();
+            w.errors[n] = 1 << bit;
+            let r = decode(&w);
+            assert_eq!(r.misread, judged.contains(&bit), "ERR{n} bit {bit}");
+            assert_eq!(
+                Reading {
+                    misread: false,
+                    ..r
+                },
+                zero()
+            );
+        }
+    }
+    // KEY0 to KEY4 are BLOCK4 to BLOCK8, the fourth nibble up; KEY5 is
+    // BLOCK9, the first of the next register.
+    for (n, judged) in [&[15, 19, 23, 27, 31][..], &[3]].iter().enumerate() {
+        for bit in 0..32 {
+            let mut w = Words::default();
+            w.key_errors[n] = 1 << bit;
+            assert_eq!(decode(&w).misread, judged.contains(&bit), "RS{n} bit {bit}");
+        }
     }
 }
 
@@ -178,6 +220,37 @@ fn any_set_bit_writes_only_its_own_block() {
     }
 }
 
+/// **Every register is read where the module's notes put it**: the eFuse
+/// controller at `0x6000_7000`, `WR_DIS` at `0x002C`, `REPEAT_DATA0` to
+/// `DATA3` from `0x0030`, and `KEYn`'s eight words from `0x009C + 0x20 * n`.
+/// The addresses are written out here, not worked out from the code's.
+#[test]
+fn the_registers_are_where_the_notes_put_them() {
+    assert_eq!(RD_WR_DIS, 0x6000_702C);
+    assert_eq!(
+        [0, 1, 2, 3].map(rd_repeat_data),
+        [0x6000_7030, 0x6000_7034, 0x6000_7038, 0x6000_703C]
+    );
+    assert_eq!(
+        [0, 1, 2, 3].map(rd_repeat_err),
+        [0x6000_717C, 0x6000_7180, 0x6000_7184, 0x6000_7188]
+    );
+    assert_eq!([0, 1].map(rd_rs_err), [0x6000_71C0, 0x6000_71C4]);
+    let first = [
+        0x6000_709C,
+        0x6000_70BC,
+        0x6000_70DC,
+        0x6000_70FC,
+        0x6000_711C,
+        0x6000_713C,
+    ];
+    for (i, first) in first.into_iter().enumerate() {
+        let words = [0, 1, 2, 3, 4, 5, 6, 7].map(|n| rd_key_data(i, n));
+        let offsets = [0x00, 0x04, 0x08, 0x0C, 0x10, 0x14, 0x18, 0x1C];
+        assert_eq!(words, offsets.map(|o| first + o), "KEY{i}");
+    }
+}
+
 /// End to end: a Waveshare unit's registers, as its fuse summary read them,
 /// decode to its verdict, download mode open; with secure download burned,
 /// provisioned.
@@ -194,6 +267,7 @@ fn the_waveshare_registers_decode_to_its_verdict() {
             0,
         ],
         keys: [digest, digest, [0; 8], [0; 8], [0; 8], [0; 8]],
+        ..Words::default()
     };
     let r = decode(&w);
     let download = Holes {
@@ -203,5 +277,42 @@ fn the_waveshare_registers_decode_to_its_verdict() {
     };
     assert_eq!(r.verdict(), Verdict::Holes(download));
     w.repeat[3] = 1 << 5;
+    // One key in two slots, as this unit has it, is one key.
     assert_eq!(decode(&w).verdict(), Verdict::Provisioned);
+    // The last bit of the last word is part of the key.
+    w.keys[1][7] ^= 1;
+    assert_eq!(decode(&w).verdict(), Verdict::Keys(2));
+}
+
+/// **A stranger's digest burned beside the owner's never reads as a unit
+/// with one key**, from the registers to the verdict: waiting in a block
+/// that can still be pointed at the owner's slot, or held by a slot of its
+/// own.
+#[test]
+fn a_strangers_digest_is_not_passed_over() {
+    const OWNER: [u32; 8] = [0x5555_5555; 8];
+    const STRANGER: [u32; 8] = [0x3333_3333; 8];
+    // Pad and USB JTAG off, Secure Boot on, Secure Download on.
+    let closed = |purposes: u32, revoked: u32, wr_dis: u32| Words {
+        wr_dis,
+        repeat: [
+            1 << 19,
+            (purposes << 24) | (revoked << 21),
+            (1 << 20) | (1 << 22),
+            1 << 5,
+        ],
+        ..Words::default()
+    };
+    // KEY0 the stranger's, purpose 0 and writable; KEY1 the owner's, slot 0,
+    // locked; slots 1 and 2 revoked.
+    let mut w = closed(9 << 4, 0b110, (1 << 9) | (1 << 23) | (1 << 24));
+    w.keys[0] = STRANGER;
+    w.keys[1] = OWNER;
+    assert_eq!(decode(&w).verdict().line(), "Open: key slot");
+    // KEY0 the owner's in slot 0, KEY1 the stranger's in slot 1, locked;
+    // slot 2 revoked.
+    let mut w = closed(9 | (10 << 4), 0b100, (0b11 << 8) | (0b11 << 23));
+    w.keys[0] = OWNER;
+    w.keys[1] = STRANGER;
+    assert_eq!(decode(&w).verdict().line(), "eFuse: 2 keys trusted");
 }

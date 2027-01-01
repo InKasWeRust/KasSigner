@@ -30,15 +30,17 @@ use kaspa_hashes::Hash;
 use kaspa_rpc_core::api::ops::RpcApiOps;
 use kaspa_rpc_core::{
     GetFeeEstimateRequest, GetFeeEstimateResponse, GetServerInfoRequest, GetServerInfoResponse,
-    GetUtxosByAddressesRequest, GetUtxosByAddressesResponse, RpcCovenantBinding, RpcError,
-    RpcFeeEstimate, RpcFeerateBucket, RpcTransaction, RpcTransactionInput, RpcTransactionOutpoint,
-    RpcTransactionOutput, RpcUtxoEntry, RpcUtxosByAddressesEntry, SubmitTransactionRequest,
-    SubmitTransactionResponse,
+    GetUtxosByAddressesRequest, GetUtxosByAddressesResponse, GetUtxosByCovenantIdsRequest,
+    GetUtxosByCovenantIdsResponse, RpcCovenantBinding, RpcError, RpcFeeEstimate, RpcFeerateBucket,
+    RpcGetUtxosByCovenantIdsCursor, RpcTransaction, RpcTransactionInput, RpcTransactionOutpoint,
+    RpcTransactionOutput, RpcUtxoEntry, RpcUtxosByAddressesEntry, RpcUtxosByCovenantIdsEntry,
+    SubmitTransactionRequest, SubmitTransactionResponse,
 };
 use kassigner_kaspa::address::{Prefix, Version};
 use kassigner_kaspa::tx as ours;
 use kassigner_kaspa::wrpc::{
-    self, Call, Encoding, Kind, Message, NetworkId, Params, WrpcError, RPC_API_VERSION,
+    self, Call, Cursor, Encoding, Index, Kind, Message, NetworkId, Params, WrpcError, MAX_PAGE,
+    RPC_API_VERSION,
 };
 use serde::{de::DeserializeOwned, Serialize};
 use workflow_rpc::error::ServerError;
@@ -62,6 +64,7 @@ fn op(call: Call) -> RpcApiOps {
         Call::GetFeeEstimate => RpcApiOps::GetFeeEstimate,
         Call::GetUtxosByAddresses => RpcApiOps::GetUtxosByAddresses,
         Call::SubmitTransaction => RpcApiOps::SubmitTransaction,
+        Call::GetUtxosByCovenantIds => RpcApiOps::GetUtxosByCovenantIds,
     }
 }
 
@@ -207,6 +210,157 @@ fn the_utxos_request_is_upstreams() {
             GetUtxosByAddressesRequest::new(vec![])
         )
     );
+}
+
+/// Where a covenants' page starts, as upstream has it.
+fn cursor() -> RpcGetUtxosByCovenantIdsCursor {
+    RpcGetUtxosByCovenantIdsCursor::new(
+        Hash::from_bytes([0xC0; 32]),
+        1_002,
+        UpSpk::from_vec(0x0102, vec![0xAA, 0x20, 0x33]),
+        RpcTransactionOutpoint {
+            transaction_id: Hash::from_bytes([0xD2; 32]),
+            index: 7,
+        },
+    )
+}
+
+/// The same as the text a cursor is kept as: the node's own JSON.
+fn cursor_text() -> String {
+    serde_json::to_string(&cursor()).unwrap()
+}
+
+fn kept(cursor: &Cursor<'_>) -> String {
+    let mut out = vec![0u8; cursor.text_len().unwrap()];
+    let n = cursor.text(&mut out).unwrap();
+    assert_eq!(n, out.len());
+    String::from_utf8(out).unwrap()
+}
+
+/// `ours` in both encodings is what upstream's client sends for `up`: Borsh
+/// byte for byte, JSON to the letter.
+fn is_upstreams(ours: &Params<'_>, up: GetUtxosByCovenantIdsRequest) {
+    let call = Call::GetUtxosByCovenantIds;
+    let borsh = written(ID, ours, Encoding::Borsh);
+    assert_eq!(borsh, upstream_borsh_request(call, up.clone()));
+    let (id, asked, again) = node_reads_borsh::<GetUtxosByCovenantIdsRequest>(&borsh);
+    assert_eq!((id, asked), (ID, op(call)));
+    assert_eq!(again, borsh::to_vec(&Serializable(up.clone())).unwrap());
+    let json = written(ID, ours, Encoding::Json);
+    assert_eq!(node_reads_json(&json, &up), (ID, op(call)));
+    assert_eq!(
+        String::from_utf8(json).unwrap(),
+        format!(
+            "{{\"id\":7,\"method\":\"getUtxosByCovenantIds\",\"params\":{}}}",
+            serde_json::to_string(&up).unwrap()
+        )
+    );
+}
+
+/// `getUtxosByCovenantIds` is upstream's with every option absent and every
+/// option there. What a node refuses as too much is not written, and the
+/// numbers it stops at are a node's.
+#[test]
+fn the_covenant_utxos_request_is_upstreams() {
+    let ids = [[0xC0; 32], [0xC1; 32]];
+    let up: Vec<Hash> = ids.iter().map(|&id| Hash::from_bytes(id)).collect();
+    is_upstreams(
+        &Params::GetUtxosByCovenantIds {
+            covenant_ids: &ids,
+            scripts: &[],
+            from_daa_score: None,
+            to_daa_score: None,
+            cursor: None,
+            budget: None,
+        },
+        GetUtxosByCovenantIdsRequest::new(up.clone(), vec![], None, None, None, None),
+    );
+    let scripts = [
+        ours::ScriptPublicKey {
+            version: 0,
+            script: &[0x21; 34],
+        },
+        ours::ScriptPublicKey {
+            version: 0x0102,
+            script: &[],
+        },
+    ];
+    let text = cursor_text();
+    let all = |budget| Params::GetUtxosByCovenantIds {
+        covenant_ids: &ids,
+        scripts: &scripts,
+        from_daa_score: Some(0),
+        to_daa_score: Some(u64::MAX),
+        cursor: Some(Cursor::read(text.as_bytes()).unwrap()),
+        budget: Some(budget),
+    };
+    is_upstreams(
+        &all(5_000),
+        GetUtxosByCovenantIdsRequest::new(
+            up,
+            vec![
+                UpSpk::from_vec(0, vec![0x21; 34]),
+                UpSpk::from_vec(0x0102, vec![]),
+            ],
+            Some(0),
+            Some(u64::MAX),
+            Some(cursor()),
+            Some(5_000),
+        ),
+    );
+
+    use kaspa_rpc_core::api::rpc as node;
+    assert_eq!(MAX_PAGE, node::MAX_SAFE_GET_UTXOS_BY_COVENANT_IDS_DB_OPS);
+    assert_eq!(
+        MAX_PAGE,
+        node::MAX_SAFE_GET_UTXOS_BY_COVENANT_IDS_FILTER_COUNT
+    );
+    let many = vec![[0xC0; 32]; MAX_PAGE + 1];
+    let many_scripts = vec![scripts[0]; MAX_PAGE + 1];
+    let asking = |covenant_ids, scripts| Params::GetUtxosByCovenantIds {
+        covenant_ids,
+        scripts,
+        from_daa_score: None,
+        to_daa_score: None,
+        cursor: None,
+        budget: None,
+    };
+    for encoding in [Encoding::Borsh, Encoding::Json] {
+        let most = asking(&many[1..], &many_scripts[1..]);
+        assert!(wrpc::request_len(ID, &most, encoding).is_ok());
+        for p in [asking(&many, &[]), asking(&ids, &many_scripts), all(5_001)] {
+            assert_eq!(wrpc::request_len(ID, &p, encoding), Err(WrpcError::TooLong));
+        }
+    }
+}
+
+/// A cursor's text reads back as it was; one that is not a cursor is refused,
+/// cut at any length too.
+#[test]
+fn a_cursor_that_is_not_one_is_refused() {
+    let text = cursor_text();
+    assert_eq!(kept(&Cursor::read(text.as_bytes()).unwrap()), text);
+    for n in 0..text.len() {
+        assert!(matches!(
+            Cursor::read(&text.as_bytes()[..n]),
+            Err(WrpcError::Malformed { .. })
+        ));
+    }
+    for (from, to) in [
+        ("startCovenantId", "startAddress"),
+        ("startDaaScore", "startScore"),
+        ("1002", "-1"),
+        ("1002", "18446744073709551616"),
+        ("\"index\"", "\"at\""),
+        ("d2d2", "zzzz"),
+        ("c0c0", "c0"),
+        ("aa2033", "aa203"),
+    ] {
+        assert!(text.contains(from), "{from}");
+        let bad = text.replacen(from, to, 1);
+        assert!(Cursor::read(bad.as_bytes()).is_err(), "{bad}");
+    }
+    assert!(Cursor::read(format!("{text} x").as_bytes()).is_err());
 }
 
 /// A signed transaction in both models, `version` 0 or 1, the second output
@@ -777,6 +931,212 @@ fn the_utxos_reply_reads_as_written() {
     }
 }
 
+/// The coins of [`utxos`], as a covenants' page.
+fn page(next: Option<RpcGetUtxosByCovenantIdsCursor>) -> GetUtxosByCovenantIdsResponse {
+    let entries = utxos()
+        .entries
+        .into_iter()
+        .map(|e| RpcUtxosByCovenantIdsEntry {
+            address: e.address,
+            outpoint: e.outpoint,
+            utxo_entry: e.utxo_entry,
+        })
+        .collect();
+    GetUtxosByCovenantIdsResponse::new(entries, next)
+}
+
+/// A page's message in both encodings.
+fn pages(resp: &GetUtxosByCovenantIdsResponse) -> (Vec<u8>, Vec<u8>) {
+    let call = Call::GetUtxosByCovenantIds;
+    (
+        node_borsh_reply(ID, call, resp.clone()),
+        node_json_reply(ID, call, resp),
+    )
+}
+
+/// A page reads as the node wrote it: its coins, as `getUtxosByAddresses`
+/// lists them, and where the next one starts, which goes into the next
+/// request as the node gave it.
+#[test]
+fn the_covenant_utxos_reply_reads_as_written() {
+    let listed = node_borsh_reply(ID, Call::GetUtxosByAddresses, utxos());
+    let listed = wrpc::read(&listed, Encoding::Borsh).unwrap();
+    let coins = |all: wrpc::Utxos<'_>| -> Vec<_> {
+        all.map(|u| {
+            let script: Vec<u8> = u.script.iter().collect();
+            let place = (u.address, u.outpoint, u.amount, u.script_version, script);
+            (place, u.block_daa_score, u.is_coinbase, u.covenant_id)
+        })
+        .collect()
+    };
+    let want = coins(listed.utxos().unwrap());
+    assert_eq!(listed.page().unwrap_err(), WrpcError::OtherCall);
+    for next in [None, Some(cursor())] {
+        let (borsh, json) = pages(&page(next.clone()));
+        for m in both(&borsh, &json) {
+            let call = Some(Call::GetUtxosByCovenantIds);
+            assert_eq!((m.id, m.kind, m.call), (Some(ID), Kind::Reply, call));
+            let got = m.page().unwrap();
+            assert_eq!(coins(got.utxos), want);
+            assert_eq!(
+                got.next_cursor.map(|c| kept(&c)),
+                next.as_ref().map(|_| cursor_text())
+            );
+            assert_eq!(m.utxos().unwrap_err(), WrpcError::OtherCall);
+            assert_eq!(m.missing_index(), None);
+            is_upstreams(
+                &Params::GetUtxosByCovenantIds {
+                    covenant_ids: &[[0xC0; 32]],
+                    scripts: &[],
+                    from_daa_score: None,
+                    to_daa_score: None,
+                    cursor: got.next_cursor,
+                    budget: None,
+                },
+                GetUtxosByCovenantIdsRequest::new(
+                    vec![Hash::from_bytes([0xC0; 32])],
+                    vec![],
+                    None,
+                    None,
+                    next.clone(),
+                    None,
+                ),
+            );
+        }
+    }
+}
+
+/// An empty page is an answer, with a next page or without; a node with no
+/// index refuses, and which index it lacks is told.
+#[test]
+fn a_node_without_an_index_is_told_from_an_empty_page() {
+    for next in [None, Some(cursor())] {
+        let more = next.is_some();
+        let (borsh, json) = pages(&GetUtxosByCovenantIdsResponse::new(vec![], next));
+        for m in both(&borsh, &json) {
+            let page = m.page().unwrap();
+            assert_eq!((page.utxos.len(), page.next_cursor.is_some()), (0, more));
+            assert_eq!(m.missing_index(), None);
+        }
+    }
+    for (error, index) in [
+        (RpcError::NoCovenantIndex, Some(Index::Covenant)),
+        (RpcError::NoUtxoIndex, Some(Index::Utxo)),
+        (RpcError::UnavailableInSafeMode, None),
+        (RpcError::NoConnectionManager, None),
+        (RpcError::ConsensusInTransitionalIbdState, None),
+    ] {
+        let (borsh, json) = node_errors(
+            ID,
+            Call::GetUtxosByCovenantIds,
+            ServerError::Text(error.to_string()),
+            true,
+        );
+        for m in both(&borsh, &json) {
+            assert_eq!(m.kind, Kind::Error);
+            assert_eq!(m.missing_index(), index, "{error}");
+            assert_eq!(m.page().unwrap_err(), WrpcError::Refused);
+            assert_eq!(m.error().unwrap().to_string(), error.to_string());
+        }
+    }
+}
+
+/// More coins than a node gives at once are refused; as many as it gives are
+/// read. A Borsh list whose count says fewer than it holds, which would read
+/// as a whole one, short, is refused.
+#[test]
+fn a_page_longer_or_shorter_than_it_says_is_refused() {
+    let coin = page(None).entries.remove(0);
+    for (extra, ok) in [(0, true), (1, false)] {
+        let coins = vec![coin.clone(); MAX_PAGE + extra];
+        let (borsh, json) = pages(&GetUtxosByCovenantIdsResponse::new(coins, None));
+        for m in both(&borsh, &json) {
+            assert_eq!(m.page().is_ok(), ok);
+        }
+    }
+    let (mut borsh, _) = pages(&page(Some(cursor())));
+    // The count, past the frame, the lengths and the version.
+    assert_eq!(borsh[23..27], [6, 0, 0, 0]);
+    borsh[23] = 5;
+    let m = wrpc::read(&borsh, Encoding::Borsh).unwrap();
+    assert!(matches!(m.page(), Err(WrpcError::Malformed { .. })));
+
+    // The older call has neither rule, and keeps none.
+    let coin = utxos().entries.remove(0);
+    let all = GetUtxosByAddressesResponse::new(vec![coin; MAX_PAGE + 1]);
+    let borsh = node_borsh_reply(ID, Call::GetUtxosByAddresses, all.clone());
+    let json = node_json_reply(ID, Call::GetUtxosByAddresses, &all);
+    for m in both(&borsh, &json) {
+        assert_eq!(m.utxos().unwrap().len(), MAX_PAGE + 1);
+    }
+}
+
+/// A damaged page. Cut at any length or a byte longer, it is refused. With any
+/// byte changed, what reads here reads on upstream's client too, as the same
+/// thing.
+#[test]
+fn a_damaged_page_reads_only_where_upstream_reads_it() {
+    fn ours(m: &[u8], encoding: Encoding) -> Option<String> {
+        let p = wrpc::read(m, encoding).ok()?.page().ok()?;
+        let coins: Vec<_> = p.utxos.map(|u| (u.outpoint, u.amount)).collect();
+        Some(format!("{coins:?} {:?}", p.next_cursor.map(|c| kept(&c))))
+    }
+    /// Upstream's client, which refuses bytes left over.
+    fn upstream(m: &[u8], encoding: Encoding) -> Option<String> {
+        type Resp = GetUtxosByCovenantIdsResponse;
+        let r: Resp = match encoding {
+            Encoding::Borsh => {
+                let m = BorshServerMessage::<RpcApiOps, Id64>::try_from(m).ok()?;
+                Result::<Serializable<Resp>, ServerError>::try_from_slice(m.payload)
+                    .ok()?
+                    .ok()?
+                    .into_inner()
+            }
+            Encoding::Json => {
+                let m: JSONServerMessage<RpcApiOps, Id64> = serde_json::from_slice(m).ok()?;
+                serde_json::from_value(m.params?).ok()?
+            }
+        };
+        let coins: Vec<_> = r
+            .entries
+            .iter()
+            .map(|e| {
+                let outpoint = ours::Outpoint {
+                    transaction_id: e.outpoint.transaction_id.as_bytes(),
+                    index: e.outpoint.index,
+                };
+                (outpoint, e.utxo_entry.amount)
+            })
+            .collect();
+        let next = r.next_cursor.map(|c| serde_json::to_string(&c).unwrap());
+        Some(format!("{coins:?} {next:?}"))
+    }
+    let (borsh, json) = pages(&page(Some(cursor())));
+    // Past the frame, whose call and id say what it is.
+    for (message, encoding, body) in [(borsh, Encoding::Borsh, 12), (json, Encoding::Json, 50)] {
+        let whole = ours(&message, encoding);
+        assert!(whole.is_some() && whole == upstream(&message, encoding));
+        for n in 0..message.len() {
+            assert_eq!(ours(&message[..n], encoding), None, "cut at {n}");
+        }
+        for more in [0, b'}'] {
+            let long = [&message[..], &[more]].concat();
+            assert_eq!(ours(&long, encoding), None, "a byte more");
+        }
+        for k in body..message.len() {
+            for change in [0x01, 0x5a, 0x80, 0xff] {
+                let mut bad = message.clone();
+                bad[k] ^= change;
+                let read = ours(&bad, encoding);
+                if read.is_some() {
+                    let theirs = upstream(&bad, encoding);
+                    assert_eq!(read, theirs, "byte {k} changed by {change:#x}");
+                }
+            }
+        }
+    }
+}
+
 /// A node before the covenant hardfork writes UTXO entry version 1, with no
 /// covenant id; it reads here as upstream reads it.
 #[test]
@@ -825,6 +1185,33 @@ fn an_entry_from_before_the_covenant_hardfork_reads() {
     assert_eq!(u.len(), 1);
     assert_eq!((u[0].amount, u[0].covenant_id), (55, None));
     assert_eq!(u[0].outpoint.index, 5);
+}
+
+/// A coin's script that is not one is refused at the byte where it goes
+/// wrong; a length no script has, at its start.
+#[test]
+fn a_coins_bad_script_is_refused_where_it_goes_wrong() {
+    let json = node_json_reply(ID, Call::GetUtxosByAddresses, &utxos());
+    let json = String::from_utf8(json).unwrap();
+    let whole = format!("\"0000{}\"", "21".repeat(34));
+    let at = json.find(&whole).unwrap();
+    for (script, past) in [
+        ("0000x1", 5),
+        ("00x000", 3),
+        ("00002x", 6),
+        ("00002", 0),
+        ("0x", 0),
+        ("", 0),
+        ("0\\u0030", 2),
+    ] {
+        let text = json.replacen(&whole, &format!("\"{script}\""), 1);
+        let m = wrpc::read(text.as_bytes(), Encoding::Json).unwrap();
+        assert_eq!(
+            m.utxos().unwrap_err(),
+            WrpcError::Malformed { at: at + past },
+            "{script:?}"
+        );
+    }
 }
 
 /// `submitTransaction`'s reply is the id, and a refusal the node's words as
@@ -996,6 +1383,11 @@ fn read_everything(bytes: &[u8], encoding: Encoding) {
                 let _ = u.script.iter().count();
             }
         }
+        if let Ok(p) = m.page() {
+            let _ = p.utxos.count();
+            let _ = p.next_cursor.map(|c| kept(&c));
+        }
+        let _ = m.missing_index();
         let _ = m.transaction_id();
     }
 }
@@ -1107,6 +1499,7 @@ fn the_node_vectors_are_current() {
         gas: 0,
         payload: &[9; 5],
     };
+    let text = cursor_text();
     let requests = [
         ("server_info", Params::GetServerInfo),
         ("fee_estimate", Params::GetFeeEstimate),
@@ -1117,6 +1510,20 @@ fn the_node_vectors_are_current() {
                 transaction: &tx,
                 storage_mass: 4_209,
                 allow_orphan: false,
+            },
+        ),
+        (
+            "covenant_utxos",
+            Params::GetUtxosByCovenantIds {
+                covenant_ids: &[[0xC0; 32], [0xC1; 32]],
+                scripts: &[ours::ScriptPublicKey {
+                    version: 0,
+                    script: &[0x21; 34],
+                }],
+                from_daa_score: Some(1_001),
+                to_daa_score: Some(u64::MAX),
+                cursor: Some(Cursor::read(text.as_bytes()).unwrap()),
+                budget: Some(250),
             },
         ),
     ];
@@ -1172,6 +1579,29 @@ fn the_node_vectors_are_current() {
     );
     files.push(("submit.error.borsh".into(), borsh));
     files.push(("submit.error.json".into(), json));
+    let nothing = GetUtxosByCovenantIdsResponse::new(vec![], Some(cursor()));
+    for (name, resp) in [
+        ("covenant_utxos", page(Some(cursor()))),
+        ("covenant_utxos_last", page(None)),
+        ("covenant_utxos_empty", nothing),
+    ] {
+        let (borsh, json) = pages(&resp);
+        files.push((format!("{name}.reply.borsh"), borsh));
+        files.push((format!("{name}.reply.json"), json));
+    }
+    for (name, error) in [
+        ("covenant_utxos_no_index", RpcError::NoCovenantIndex),
+        ("covenant_utxos_no_utxoindex", RpcError::NoUtxoIndex),
+    ] {
+        let (borsh, json) = node_errors(
+            ID,
+            Call::GetUtxosByCovenantIds,
+            ServerError::Text(error.to_string()),
+            true,
+        );
+        files.push((format!("{name}.error.borsh"), borsh));
+        files.push((format!("{name}.error.json"), json));
+    }
 
     if write {
         std::fs::create_dir_all(&dir).unwrap();

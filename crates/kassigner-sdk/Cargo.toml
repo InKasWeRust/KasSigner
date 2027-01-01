@@ -15,7 +15,7 @@ edition = "2021"
 license = "MPL-2.0"
 repository = "https://github.com/InKasWeRust/KasSigner"
 description = "KasSigner's companion side: import what a unit hands over, build its requests, read its replies. No key material."
-keywords = ["kaspa", "kassigner", "no-std", "hardware-wallet", "air-gap"]
+keywords = ["kaspa", "kassigner", "no-std", "air-gap"]
 categories = ["cryptography::cryptocurrencies", "no-std"]
 rust-version.workspace = true
 

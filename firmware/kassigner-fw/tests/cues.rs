@@ -236,6 +236,11 @@ fn cues_fall_where_their_events_do() {
         outcome: CardOutcome::Written,
     };
     assert_eq!(for_step(&saved, &done, false, false), None);
+    let left = Screen::CardDone {
+        job: CardJob::Delete,
+        outcome: CardOutcome::NotErased,
+    };
+    assert_eq!(for_step(&done, &left, false, false), Some(Cue::Warning));
     assert_eq!(for_step(&opening, &seeds, false, false), Some(Cue::Success));
     assert_eq!(
         for_step(
@@ -465,6 +470,33 @@ fn a_backup_check_sounds_as_it_goes() {
     assert_eq!(
         for_step(&check(0), &check(1), true, false),
         Some(Cue::Click)
+    );
+}
+
+/// **A saved backup's check sounds as it ends**: not opened is the error,
+/// opened a success, each once; the question and its answers click.
+#[test]
+fn a_saved_backup_s_check_sounds_as_it_ends() {
+    use kassigner_fw::card::{Job, Outcome};
+    use kassigner_fw::cues::for_step;
+    use kassigner_fw::flow::Screen;
+
+    let ask = Screen::ReopenAsk { photo: false };
+    let failed = Screen::ReopenFailed(Outcome::Absent);
+    let opening = Screen::RestoreOpening { done: 1, total: 2 };
+    let read = Screen::CardBusy(Job::Read);
+    assert_eq!(for_step(&ask, &read, true, true), Some(Cue::Click));
+    assert_eq!(
+        for_step(&ask, &Screen::StegoDone, true, false),
+        Some(Cue::Click)
+    );
+    assert_eq!(for_step(&read, &failed, false, false), Some(Cue::Error));
+    assert_eq!(for_step(&failed, &failed, false, false), None);
+    assert_eq!(for_step(&failed, &read, true, true), Some(Cue::Click));
+    let checked = Screen::BackupChecked;
+    assert_eq!(
+        for_step(&opening, &checked, false, false),
+        Some(Cue::Success)
     );
 }
 

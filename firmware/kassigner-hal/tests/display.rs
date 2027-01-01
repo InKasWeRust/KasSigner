@@ -217,5 +217,6 @@ fn geometry_is_consistent() {
 
     assert!(!Rect::new(0, 0, 321, 240).fits(size));
     assert!(!Rect::new(1, 0, 320, 240).fits(size));
+    assert!(!Rect::new(0, 1, 320, 240).fits(size), "too low");
     assert!(Rect::new(319, 239, 1, 1).fits(size));
 }

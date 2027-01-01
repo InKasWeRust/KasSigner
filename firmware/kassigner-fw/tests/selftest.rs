@@ -252,3 +252,34 @@ fn the_runner_reports_every_line_and_every_line_passes() {
         );
     }
 }
+
+/// **A fault in the external memory fails its line and no other.** One bit
+/// stuck, everything else healthy: a runner that did not test the region it
+/// is given, or dropped the answer, would start the unit as if healthy.
+#[test]
+fn a_fault_in_the_external_memory_fails_the_psram_line() {
+    let report = selftest::run(
+        &Tick(core::cell::Cell::new(0)),
+        &mut Plain(vec![0; selftest::INTERNAL_WORDS]),
+        &mut StuckHigh(Plain(vec![0; selftest::PSRAM_WORDS])),
+        None,
+    );
+    let failed: Vec<&str> = report.iter().filter(|l| !l.ok()).map(|l| l.name).collect();
+    assert_eq!(failed, ["PSRAM"]);
+}
+
+/// **An Argon2id check that fails, fails the seal/open line and no other.**
+/// Lent one block too few, the known answer cannot run, which counts as a
+/// failure and not as a check left out.
+#[test]
+fn a_failed_argon2id_check_fails_the_seal_line() {
+    let mut short = vec![Argon2Block::default(); kat::ARGON2ID_BLOCKS - 1];
+    let report = selftest::run(
+        &Tick(core::cell::Cell::new(0)),
+        &mut Plain(vec![0; selftest::INTERNAL_WORDS]),
+        &mut Plain(vec![0; selftest::PSRAM_WORDS]),
+        Some(&mut short[..]),
+    );
+    let failed: Vec<&str> = report.iter().filter(|l| !l.ok()).map(|l| l.name).collect();
+    assert_eq!(failed, ["seal/open"]);
+}

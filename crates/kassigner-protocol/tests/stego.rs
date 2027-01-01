@@ -10,7 +10,7 @@
 //! back. The payloads are only shaped like sealed containers; opening is
 //! `kassigner-crypto`'s.
 
-use kassigner_jpeg::exif::{tag, Tiff};
+use kassigner_jpeg::exif::{tag, Field, Kind, Tiff, Writer};
 use kassigner_jpeg::segment;
 use kassigner_protocol::container::{self, Kdf, Layout, Purpose, MAGIC_V1, SALT_SIZE};
 use kassigner_protocol::stego::blob::{self, BlobError, Shape};
@@ -188,7 +188,7 @@ fn a_v107_raw_payload_rebuilds_seed_and_hint_containers() {
 }
 
 #[test]
-fn a_v105_base64_payload_rebuilds_too() {
+fn a_base64_payload_rebuilds_too() {
     let seed = legacy_container(Purpose::Seed, 24);
     let hint = legacy_container(Purpose::Raw, 20);
     let mut p = base64(&seed);
@@ -395,6 +395,62 @@ fn a_host_block_is_carried_forward_with_our_two_tags() {
     }
 }
 
+/// Whether `file` holds `what` anywhere.
+fn holds(file: &[u8], what: &[u8]) -> bool {
+    file.windows(what.len()).any(|w| w == what)
+}
+
+/// A metadata backup written over is gone from the whole file, not only from
+/// where a reader looks: its payload, its descriptor and its directory
+/// entries, over a photo's own block in either byte order and over the
+/// software-export one. Written over again, neither is left.
+#[test]
+fn a_backup_written_over_leaves_nothing_in_the_file() {
+    const OLD_DESC: &[u8] = b"The old caption, spring 2019";
+    let old = v3_payload(113);
+    let new: Vec<u8> = old.iter().map(|b| b ^ 0x5A).collect();
+    for (name, photo) in [("BE", EXIF_BE), ("LE", EXIF_LE), ("none", GRAY)] {
+        let mut app1 = vec![0u8; 8192];
+        let n = exif::build(photo, OLD_DESC, &old, &RND, &mut app1).unwrap();
+        let mut file = photo.to_vec();
+        file.resize(photo.len() + n, 0);
+        let len = exif::place(&mut file, photo.len(), &app1[..n]).unwrap();
+        file.truncate(len);
+        assert!(
+            holds(&file, &old) && holds(&file, OLD_DESC),
+            "{name}: set up"
+        );
+        let t = Tiff::of_app1(&app1[..n]).unwrap();
+        let entries: Vec<[u8; 12]> = [tag::IMAGE_DESCRIPTION, tag::USER_COMMENT]
+            .iter()
+            .map(|&k| t.find(t.ifd0().unwrap(), k).unwrap().raw)
+            .collect();
+
+        let after = run(&file, Carrier::Descriptor, &new);
+        assert_eq!(exif::read_payload(&after), Some(&new[..]), "{name}");
+        assert_eq!(exif::read_descriptor(&after), Some(DESC), "{name}");
+        for part in old.chunks_exact(8) {
+            assert!(!holds(&after, part), "{name}: the old payload is left");
+        }
+        for part in OLD_DESC.chunks_exact(8) {
+            assert!(!holds(&after, part), "{name}: the old descriptor is left");
+        }
+        for e in &entries {
+            assert!(!holds(&after, e), "{name}: an old entry is left");
+        }
+
+        let third: Vec<u8> = old.iter().map(|b| b ^ 0x33).collect();
+        let again = run(&after, Carrier::Descriptor, &third);
+        assert_eq!(exif::read_payload(&again), Some(&third[..]), "{name}");
+        for part in old.chunks_exact(8).chain(new.chunks_exact(8)) {
+            assert!(
+                !holds(&again, part),
+                "{name}: a payload is left, twice over"
+            );
+        }
+    }
+}
+
 #[test]
 fn a_photo_with_no_block_gets_a_software_export_one() {
     let payload = v3_payload(24);
@@ -546,6 +602,210 @@ fn each_carrier_exports_and_is_read_back() {
         // A wrong key still gets the metadata's payload, not the picture's.
         assert_eq!(read(&both, &WRONG).1, Some(payload.clone()));
         assert_eq!(read(&both, &WRONG).0, None);
+    }
+}
+
+/// A photo with a metadata block of its own: `orientation` as `count`
+/// values of type `kind`, and `private` bytes of a maker's notes after the directory.
+fn with_block((kind, count): (Kind, u32), orientation: u16, private: usize) -> Vec<u8> {
+    let mut app1 = vec![0u8; private + 256];
+    let mut w = Writer::new(&mut app1, true).unwrap();
+    let ifd0 = w.offset() as u32;
+    w.ifd(2).unwrap();
+    let [lo, hi] = orientation.to_le_bytes();
+    let field = Field::Inline([lo, hi, 0, 0]);
+    w.entry(tag::ORIENTATION, kind, count, field).unwrap();
+    let notes = Field::Offset(ifd0 + 30);
+    w.entry(0x927C, Kind::Undefined, private as u32, notes)
+        .unwrap();
+    w.next_ifd(0).unwrap();
+    w.put(&vec![0x4E; private]).unwrap();
+    w.set_ifd0(ifd0);
+    let n = w.finish().unwrap();
+    let mut file = vec![0u8; COLOR_RST.len() + n];
+    let len = segment::replace_exif(COLOR_RST, &app1[..n], &mut file).unwrap();
+    file.truncate(len);
+    file
+}
+
+/// The orientation in a photo's metadata, and whether its maker's notes are
+/// still there.
+fn orientation_of(file: &[u8]) -> (Option<u32>, bool) {
+    let seg = segment::exif_app1(file).unwrap();
+    let t = Tiff::of_app1(&file[seg.start..seg.end]).unwrap();
+    let ifd0 = t.ifd0().unwrap();
+    let e = t.find(ifd0, tag::ORIENTATION);
+    (
+        e.and_then(|e| t.field_u32(&e)),
+        t.find(ifd0, 0x927C).is_some(),
+    )
+}
+
+/// **A block too large to keep still says which way up the photo is.** The
+/// block built in its place has the photo's own orientation, 1 to 8, and
+/// upright for one it cannot read or that is no orientation. A block that is
+/// kept is as it was.
+#[test]
+fn a_replaced_block_keeps_the_orientation() {
+    // As large a block as a unit's scratch holds, with no room in the segment
+    // for a backup beside it: 65,536 bytes with its marker and length.
+    const LARGE: usize = 65_536 - 4 - 6 - 8 - 30;
+    const SCRATCH: usize = 65_536 + exif::APP1_EXTRA;
+    const ONE: (Kind, u32) = (Kind::Short, 1);
+    let made = |file: &[u8]| {
+        let mut app1 = vec![0u8; SCRATCH];
+        let mut out = vec![0u8; file.len() + stego::carrier::OUT_EXTRA + 70_000];
+        let payload = v3_payload(24);
+        let e = Export {
+            descriptor: DESC,
+            payload: &payload,
+            key: &KEY,
+            random: &RND,
+        };
+        let n = export(
+            file,
+            Carrier::Descriptor,
+            &e,
+            &mut Buffers::new().window(),
+            &mut tables(),
+            &mut app1,
+            &mut out,
+        )
+        .unwrap();
+        out.truncate(n);
+        assert_eq!(read(&out, &KEY).1.as_ref(), Some(&payload));
+        out
+    };
+
+    for says in 0..=9 {
+        let kept = if (1..=8).contains(&says) { says } else { 1 };
+        let file = with_block(ONE, says, LARGE);
+        assert_eq!(orientation_of(&file), (Some(says.into()), true));
+        let out = made(&file);
+        assert_eq!(orientation_of(&out), (Some(kept.into()), false), "{says}");
+    }
+    // Not one value of the type an orientation has: not read as one.
+    for not_one in [
+        (Kind::Ascii, 1),
+        (Kind::Long, 1),
+        (Kind::Short, 0),
+        (Kind::Short, 2),
+    ] {
+        let out = made(&with_block(not_one, 6, LARGE));
+        assert_eq!(orientation_of(&out), (Some(1), false), "{not_one:?}");
+    }
+    // A block cut off in its directory cannot be read.
+    let mut damaged = with_block(ONE, 6, 64);
+    let at = segment::exif_app1(&damaged).unwrap().start + 10 + 8;
+    damaged[at..at + 2].copy_from_slice(&[0xFF, 0xFF]);
+    assert_eq!(orientation_of(&made(&damaged)), (Some(1), false));
+    // One with room is carried forward whole.
+    let out = made(&with_block(ONE, 6, 64));
+    assert_eq!(orientation_of(&out), (Some(6), true));
+}
+
+/// **A window lent again carries nothing over**: a second photo, under
+/// another key, comes out as it does with a fresh one, and opens.
+#[test]
+fn a_window_used_before_changes_nothing() {
+    let payload = v3_payload(24);
+    let made = |file: &[u8], key: &[u8; KEY_SIZE], b: &mut Buffers| {
+        let mut app1 = vec![0u8; 8192];
+        let mut out = vec![0u8; file.len() + stego::carrier::OUT_EXTRA + 8192];
+        let e = Export {
+            descriptor: DESC,
+            payload: &payload,
+            key,
+            random: &RND,
+        };
+        let n = export(
+            file,
+            Carrier::Picture,
+            &e,
+            &mut b.window(),
+            &mut tables(),
+            &mut app1,
+            &mut out,
+        )
+        .unwrap();
+        out.truncate(n);
+        out
+    };
+    let fresh = made(EXIF_BE, &KEY, &mut Buffers::new());
+    let mut used = Buffers::new();
+    made(COLOR_RST, &WRONG, &mut used);
+    assert!(made(EXIF_BE, &KEY, &mut used) == fresh);
+    assert_eq!(read(&fresh, &KEY).0, Some(payload));
+}
+
+/// **Nothing of the photo is left past the length returned.** With a large
+/// block replaced by a small one the photo gets shorter in the buffer, and
+/// the end it had before, a picture with the backup in it, would stay behind
+/// where a caller that wipes what it was given does not reach.
+#[test]
+fn nothing_is_left_past_a_photo_made_shorter() {
+    let file = with_block((Kind::Short, 1), 6, 65_400);
+    let payload = v3_payload(113);
+    let e = Export {
+        descriptor: DESC,
+        payload: &payload,
+        key: &KEY,
+        random: &RND,
+    };
+    for carrier in Carrier::ALL {
+        let mut app1 = vec![0u8; 70_000];
+        let mut out = vec![0u8; file.len() + stego::carrier::OUT_EXTRA + 70_000];
+        let n = export(
+            &file,
+            carrier,
+            &e,
+            &mut Buffers::new().window(),
+            &mut tables(),
+            &mut app1,
+            &mut out,
+        )
+        .unwrap();
+        assert_eq!(n < file.len() - 60_000, carrier != Carrier::Picture);
+        assert!(out[n..].iter().all(|&b| b == 0), "{carrier:?}");
+    }
+}
+
+/// FNV-1a over a file.
+fn fnv(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xCBF2_9CE4_8422_2325, |h, &b| {
+        (h ^ u64::from(b)).wrapping_mul(0x100_0000_01B3)
+    })
+}
+
+/// **Three passes write the bytes one call did.** The lengths and sums are
+/// of the files the code made of the same photo, descriptor, payload and
+/// random bytes when an export was one call (commit `4ee1140`). Each gives
+/// its payload back, so a photo made then still opens.
+#[test]
+fn three_passes_write_the_bytes_one_call_did() {
+    const MADE: [(usize, u64); 6] = [
+        (2618, 0x041D_71C7_9CA4_8588),
+        (1952, 0xC4DF_4BD3_91DA_3A40),
+        (2402, 0x3F44_DB33_8DBD_CD8E),
+        (1889, 0x4D5F_5537_7E5F_4106),
+        (1597, 0x3556_35F3_C51F_2C0E),
+        (1786, 0x99B6_2839_541F_D0BF),
+    ];
+    let photos = [(COLOR_RST, v3_payload(113)), (EXIF_BE, v3_payload(24))];
+    let mut made = MADE.iter();
+    for (file, payload) in &photos {
+        for carrier in Carrier::ALL {
+            let got = run(file, carrier, payload);
+            assert_eq!(
+                Some(&(got.len(), fnv(&got))),
+                made.next(),
+                "{carrier:?} of {} bytes",
+                file.len()
+            );
+            let (picture, metadata) = read(&got, &KEY);
+            let opens = Some(payload);
+            assert_eq!(picture.as_ref().or(metadata.as_ref()), opens, "{carrier:?}");
+        }
     }
 }
 

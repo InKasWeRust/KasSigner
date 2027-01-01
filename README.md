@@ -87,16 +87,15 @@ crypto. You flash it, compare the ends of the firmware's hash on its screen
 with the signed list, and can lock it so it runs only firmware signed with your
 key. No key of ours is ever trusted on your unit.
 
-**No company, no data.** No account, no vendor app, no cloud, no server of
-ours. Nobody holds a list of KasSigner owners, because there is nothing to
-register and nothing to buy from us.
+**No company, no data.** No account, no vendor app, no cloud, and no server of
+ours that a unit needs. Nobody holds a list of KasSigner owners, because there
+is nothing to register and nothing to buy from us.
 
 **Cold and stateless.** The unit's radios stay off from boot: data moves only
 as QR codes on a screen or files on an SD card. Nothing is ever written to its
-flash: you load your seed when you need it, from a SeedQR, your words, an
-encrypted card backup or a photo, and power-off erases it. Use an SD card
-only when you need one, and only one you trust. A unit at rest holds nothing
-to steal.
+flash: you load your seed when you need it, from a SeedQR, your words, a card
+backup or a photo, and power-off erases it. Use an SD card only when you need
+one, and only one you trust. A unit at rest holds nothing to steal.
 
 **Open, so you can check it.** Every line is open source, and the firmware is
 100% Rust on bare metal, with no operating system underneath. The release
@@ -105,8 +104,8 @@ compare. Knowledge is security: the more of KasSigner you understand, the less
 you need to trust anyone, us included.
 
 **Loyal to Kaspa.** Kaspa's proof-of-work BlockDAG already sets the rules.
-KasSigner follows rusty-kaspa and the published BIPs, adds no rules of its own,
-and signs mainnet only.
+KasSigner follows rusty-kaspa and the published BIPs, adds no Kaspa rules of
+its own, and is made for mainnet only.
 
 ## What it does
 
@@ -114,8 +113,8 @@ and signs mainnet only.
   passphrase, BIP85, SeedQR, six seed slots.
 - **Signing**: KasSigner's KSPT and rusty-kaspa's PSKB, single key, multisig,
   KCC-3 addresses (still a proposal), Time-Locked Savings, Sign Message.
-- **Backups**: encrypted SD card files, and your seed hidden inside ordinary
-  photos, printed on paper if you like.
+- **Backups**: SD card files, encrypted unless you choose otherwise, and your
+  seed hidden inside [ordinary photos](docs/STEGANOGRAPHY.md).
 - **Protection**: Secure Boot with your own key, self-tests at every boot, a
   wipe after 4 minutes idle or on a 6-second hold of the logo.
 
@@ -124,22 +123,26 @@ and signs mainnet only.
 | Board | Screen | Power | Camera |
 | --- | --- | --- | --- |
 | M5Stack CoreS3 | 320×240 | Battery | Built in |
-| Waveshare ESP32-S3-Touch-LCD-2 | 320×240 | USB | An OV5640 module you add, fixed focus or autofocus |
+| Waveshare ESP32-S3-Touch-LCD-2 | 320×240 | USB | Built in, swappable: fixed focus or autofocus |
 | Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5, chip revision 1.3 or 3.2 | 480×320 | Battery | Built in |
 
 ESP32 chips, made by Espressif, run millions of everyday devices. These three
 boards add a touch screen, an SD card slot and a camera, which is all a signer
-needs. One firmware runs on all of them, so units of different kinds sign
-together, multisig included. The P4 board runs it on two chip revisions,
-1.3 and 3.2, and each has its own release image:
-[docs/INSTALL.md](docs/INSTALL.md) says how to tell them apart.
+needs. The same code runs on all of them, so units of different kinds sign
+together, multisig included. The release has five images: one for the M5Stack,
+two for the Waveshare ESP32-S3, by camera module, and two for the P4, by chip
+revision. [docs/INSTALL.md](docs/INSTALL.md) says which is yours.
+
+The touch screen of some Waveshare ESP32-S3 units reports touches nobody made.
+The firmware filters most of them, not all: check yours before you trust it
+with a seed ([docs/INSTALL.md](docs/INSTALL.md), step 3).
 
 ## Where it comes from
 
-KasSigner began in March 2026 as a DIY signer on the ESP32-S3. Its second
-release, three days later, brought the first air-gapped multisig on Kaspa
-mainnet. Steganographic backups, covenants and several security reviews
-followed through v1.0.7.
+KasSigner began in March 2026 as a DIY signer on the ESP32-S3, with
+steganographic backups from its first release. The second, three days later,
+brought the first air-gapped multisig on Kaspa mainnet. Covenants and several
+security reviews followed through v1.0.7.
 
 v1.1.0 is a fresh start: all new code, built as fifteen Rust crates, a third
 board on the ESP32-P4, and an SDK so any Kaspa wallet can work with a unit.
@@ -154,7 +157,7 @@ v1.1.3 adds the P4's newer chip, revision 3.2.
 | Lock my unit with my own key | [docs/LOCKING.md](docs/LOCKING.md) |
 | Print a case for the Waveshare ESP32-S3 board | [hardware/case-waveshare](hardware/case-waveshare/README.md) |
 | Use it day to day | The User Manual, in the files of every [release](https://github.com/InKasWeRust/KasSigner/releases) |
-| Use it with a phone wallet today | [KaChat](https://home.kachat.app/): add the unit's kpub to its wallet's Cold Storage |
+| Use it with a phone wallet today | [K](https://home.kachat.app/), formerly KaChat: add the unit's kpub to its wallet's Cold Storage |
 | Try a unit before my wallet supports it | [kassigner.org](https://kassigner.org), the project's test tool. The copy hosted there cannot send; to use it in full, run your own copy from [its repository](https://github.com/InKasWeRust/kassigner-test-tools) |
 | Print cards to write my seed on | [docs/KasSigner_Seed_Cards.pdf](docs/KasSigner_Seed_Cards.pdf) |
 | Hide my seed in a photo | [docs/STEGANOGRAPHY.md](docs/STEGANOGRAPHY.md) |
@@ -170,8 +173,9 @@ v1.1.3 adds the P4's newer chip, revision 3.2.
 
 The SDK lets any Kaspa wallet use KasSigner as its signer. It imports what a
 unit hands over, builds requests in KSPT or PSKB, reads the signed replies and
-finishes the transaction, through the user's own rusty-kaspa node or a REST
-server. It holds no seed and can never reach the key crate.
+finishes the transaction, ready to send through a rusty-kaspa node or a REST
+server. The connection is the wallet's. The SDK holds no seed and can never
+reach the key crate.
 
 | Language | Crate |
 | --- | --- |
@@ -186,9 +190,9 @@ official packages are this repository and the two archives on each
 `kassigner-sdk-<version>-bindings.tar.gz`, whose hashes are in the signed
 `SHA256SUMS`. A package under the KasSigner name anywhere else is not ours.
 
-[**KaChat**](https://home.kachat.app/), on iPhone, iPad, Android and in the
-browser, works with KasSigner: the Cold Storage of its wallet, where KaPay now
-lives, watches the unit's kpub and sends through the unit.
+[**K**](https://home.kachat.app/), formerly KaChat, on iPhone, iPad, Android
+and in the browser, works with KasSigner: its wallet's Cold Storage watches the
+unit's kpub and sends through the unit.
 
 ## Inside the repository
 

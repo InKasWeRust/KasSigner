@@ -11,6 +11,7 @@ use wasm_bindgen::prelude::*;
 
 use kassigner_sdk_host::card as host;
 
+use crate::number::{self, U32};
 use crate::watch::Account;
 use crate::Fault;
 
@@ -30,12 +31,17 @@ impl Card {
     pub fn savings(
         owner: &str,
         recovery: Option<String>,
-        day: u32,
-        month: u32,
-        year: u32,
-        hour: u32,
-        minute: u32,
+        day: U32,
+        month: U32,
+        year: U32,
+        hour: U32,
+        minute: U32,
     ) -> Result<Card, Fault> {
+        let day = number::u32("day", day)?;
+        let month = number::u32("month", month)?;
+        let year = number::u32("year", year)?;
+        let hour = number::u32("hour", hour)?;
+        let minute = number::u32("minute", minute)?;
         Ok(Card {
             inner: host::Card::savings(owner, recovery.as_deref(), day, month, year, hour, minute)?,
         })
@@ -114,7 +120,8 @@ impl Card {
     /// Which of `account`'s first `depth` receive keys is this card's, the
     /// owner's if the account holds both, and whether it recovers; none if
     /// it holds neither, leaving the search to the unit.
-    pub fn signer(&self, account: &Account, depth: u32) -> Result<Option<CardSigner>, Fault> {
+    pub fn signer(&self, account: &Account, depth: U32) -> Result<Option<CardSigner>, Fault> {
+        let depth = number::u32("depth", depth)?;
         Ok(self
             .inner
             .signer(account.inner(), depth)?

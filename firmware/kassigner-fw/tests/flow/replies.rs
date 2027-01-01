@@ -255,6 +255,7 @@ fn signed_tx_saves_the_reply_plain_or_sealed() {
     f.step(key(page, keyboard::Key::Ok), &mut Live);
     job(&mut f, &mut sd, Job::Exists);
     assert_eq!(f.state(), State::KpubEncrypt, "ENCRYPT FILE? first");
+    read(&mut f);
     assert_eq!(
         f.touch(answer(dialog::Target::Accept)).command,
         Some(Command::Card(Job::Write))
@@ -275,6 +276,7 @@ fn signed_tx_saves_the_reply_plain_or_sealed() {
     };
     f.step(key(page, keyboard::Key::Ok), &mut Live);
     job(&mut f, &mut sd, Job::Exists);
+    read(&mut f);
     f.touch(answer(dialog::Target::Cancel));
     let password = b"Correct-Horse-9";
     for again in [false, true] {
@@ -377,11 +379,13 @@ fn a_sealed_reply_is_written_over_only_under_its_own_password() {
     run_job(&mut f, &mut sd, Job::NextName);
     name_as(&mut f, &mut sd, b"TX0001");
     assert_eq!(f.state(), State::KpubEncrypt);
+    read(&mut f);
     f.touch(answer(dialog::Target::Cancel));
     for _ in 0..2 {
         type_on(&mut f, password);
         press(&mut f, keyboard::Key::Ok);
     }
+    use_typed(&mut f);
     while matches!(f.state(), State::BackupSealing { .. }) {
         f.step(Event::Tick { now_us: t }, &mut Live);
     }
@@ -428,6 +432,7 @@ fn a_sealed_reply_is_written_over_only_under_its_own_password() {
     press(&mut f, keyboard::Key::Ok);
     opened_at(&mut f, &mut t);
     assert_eq!(f.state(), State::KpubEncrypt);
+    read(&mut f);
     assert_eq!(f.reply(), &reply[..]);
     f.touch(answer(dialog::Target::Accept));
     run_job(&mut f, &mut sd, Job::Write);
@@ -535,6 +540,42 @@ fn a_bundle_is_wiped_when_its_request_goes() {
     assert!(zero(&m.scripts), "its scripts");
     assert!(zero(&m.text), "the reply's generated members");
     assert!(zero(&m.edited), "the reply's bundle read back");
+}
+
+/// **A KSPT's signatures are wiped when its reply goes**: those the reply was
+/// written from, one for each of three inputs, and the reply in v1.0.7's
+/// form, which a wallet of that release's single-key request is shown.
+#[test]
+fn a_kspts_signatures_are_wiped_when_its_reply_goes() {
+    let req = corpus!("site/kspt_send_3in.bin");
+    let mut m = Memory::new();
+    {
+        let mut f: Flow<'_, 1> = booted(&mut m, &[]);
+        load(&mut f, corpus!("seedqr/abandon12.standard"));
+        f.step(home_button(), &mut Live);
+        f.step(scan(), &mut Live);
+        deliver(&mut f, req);
+        let pages = match f.step(Event::Tick { now_us: f.now_us() }, &mut Live).screen {
+            Screen::Page { pages, .. } => pages,
+            other => panic!("{other:?}"),
+        };
+        for _ in 1..pages {
+            arrow(&mut f, RIGHT);
+        }
+        confirmed(&mut f);
+        assert_eq!(f.state(), State::ReplyFormat);
+        let reply = kspt::parse(f.reply(), &P).expect("the reply");
+        let signed: usize = reply.inputs().map(|i| i.signatures().count()).sum();
+        assert_eq!(signed, 3, "a signature an input");
+        assert!(!f.reply_v107().is_empty(), "and v1.0.7's form");
+        f.touch(home_button());
+        assert_eq!(f.state(), State::Home);
+    }
+    assert!(m.reply.iter().all(|&b| b == 0), "the reply");
+    assert!(m.edited.iter().all(|&b| b == 0), "its v1.0.7 form");
+    for held in &m.signatures {
+        assert_eq!(held.signature, [0; 64], "a signature the reply was from");
+    }
 }
 
 /// **A transaction this seed signed already opens from the card to be shown
@@ -738,6 +779,119 @@ fn a_signed_transaction_opens_from_the_card_on_any_unit() {
     f.step(scan(), &mut Live);
     deliver(&mut f, single);
     assert_eq!(f.state(), State::Refused(Refusal::NoWallet));
+}
+
+/// **A signed multisig spend opened from the card says whether a descriptor
+/// is held.** The bench's 2-of-3 spend, zoo 12's reply signed here by abandon
+/// 12, so whole. With no group held TX REVIEW says "No Descriptor"; with
+/// another 2-of-3 held, "Descriptor not matched"; both say the change is
+/// unchecked and mark no output CHANGE. With its own group held it says
+/// neither, and marks its change. Each time it is only shown, the file as it
+/// was.
+#[test]
+fn a_signed_spend_says_whether_another_descriptor_is_held() {
+    use kassigner_fw::ui::review::Shown;
+    use kassigner_kaspa::kat::MULTISIG_45;
+    // Output 0 pays abandon 12's receive 1; output 1 is the group's change.
+    const YOURS_1: review::Change = review::Change::Yours(1);
+    const NO: review::Change = review::Change::No;
+    let mut m = Memory::new();
+    let mut f: Flow<'_, 6> = booted(&mut m, &[]);
+    load(&mut f, corpus!("seedqr/abandon12.standard"));
+    f.step(home_button(), &mut Live);
+
+    // Signed here over zoo 12's signature: both of the 2-of-3's.
+    f.step(scan(), &mut Live);
+    deliver(&mut f, sdk_vector!("multisig.reply.zoo12"));
+    assert_eq!(f.state(), State::Reviewing);
+    walk_review(&mut f);
+    confirmed(&mut f);
+    assert_eq!(f.state(), State::ReplyFormat);
+    assert_eq!(
+        f.reply_signers().map(|s| (s.present, s.required)),
+        Some((2, 2))
+    );
+    let signed = f.reply().to_vec();
+    f.touch(home_button());
+    assert_eq!(f.state(), State::Home);
+
+    // The file opened from the card: TX REVIEW's M of N, its warning line
+    // if any, and each output's CHANGE; then SIGNED TX QR.
+    let opened = |f: &mut Flow<'_, 6>| {
+        let mut sd = card_with(&[(b"TX0001  KSP", &signed)]);
+        open_from_card(f, &mut sd, signed.len());
+        assert_eq!(f.state(), State::Reviewing, "shown, not refused");
+        let (group, line) = f
+            .review(|s| match *s {
+                Shown::Summary {
+                    group,
+                    unchecked,
+                    held,
+                    ..
+                } => {
+                    let mut out = [0u8; 64];
+                    let line = review::unchecked_line(group, held, &mut out);
+                    (group, unchecked.then(|| line.to_string()))
+                }
+                _ => panic!("TX REVIEW first"),
+            })
+            .unwrap();
+        let mut change = Vec::new();
+        loop {
+            arrow(f, RIGHT);
+            if f.state() != State::Reviewing {
+                break;
+            }
+            if let Some(c) = f.review(|s| match *s {
+                Shown::Output { change, .. } => Some(change),
+                _ => None,
+            }) {
+                change.extend(c);
+            }
+        }
+        assert_eq!(f.state(), State::ReplyFormat, "SIGNED TX QR");
+        assert_eq!(f.reply(), &signed[..], "the file as it was");
+        f.touch(home_button());
+        assert_eq!(f.state(), State::Home);
+        (group, line, change)
+    };
+    let held = |f: &mut Flow<'_, 6>, keys: &[&str]| {
+        crate::multisig::create_group(f, 2, 3);
+        for kpub in keys {
+            crate::multisig::scan_cosigner(f, kpub.as_bytes());
+        }
+        f.step(home_button(), &mut Live);
+        assert_eq!(f.group().map(|g| g.total()), Some(3));
+    };
+
+    // No group held: today's words.
+    let (group, line, change) = opened(&mut f);
+    assert_eq!(group, Some((2, 3)));
+    assert_eq!(
+        line.as_deref(),
+        Some("2 of 3. No Descriptor: change unchecked")
+    );
+    assert_eq!(change, [YOURS_1, NO], "no output CHANGE");
+
+    // Another 2-of-3 held: a descriptor is held, not this spend's.
+    held(&mut f, &MULTISIG_45.kpubs[..3]);
+    let (group, line, change) = opened(&mut f);
+    assert_eq!(group, Some((2, 3)));
+    assert_eq!(
+        line.as_deref(),
+        Some("Descriptor not matched: change unchecked")
+    );
+    assert_eq!(change, [YOURS_1, NO], "no output CHANGE");
+
+    // Its own group held: neither, and its change CHANGE.
+    held(&mut f, &[ZOO12_KPUB45, ABANDON24_KPUB45, ABANDON12_KPUB45]);
+    let (group, line, change) = opened(&mut f);
+    assert_eq!((group, line), (Some((2, 3)), None));
+    assert_eq!(
+        change,
+        [YOURS_1, review::Change::At(0)],
+        "its change CHANGE"
+    );
 }
 
 /// **A signed transaction with an input no signature covers is not shown**:
@@ -1052,6 +1206,7 @@ fn an_overwrite_check_that_fails_halfway_leaves_nothing() {
     run_job(&mut f, &mut sd, Job::NextName);
     name_as(&mut f, &mut sd, b"TX0009");
     assert_eq!(f.state(), State::BackupOverwrite);
+    read(&mut f);
     assert_eq!(
         f.touch(answer(dialog::Target::Accept)).command,
         Some(Command::Card(Job::Read))

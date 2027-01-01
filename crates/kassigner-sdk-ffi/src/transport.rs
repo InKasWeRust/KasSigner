@@ -187,9 +187,13 @@ impl Reader {
 /// `denom`, the adaptive threshold's window divisor, is 8 for a code
 /// filling much of the image, 3 for a small one: try one, then the other.
 ///
+/// Versions 1 to 13 are read: a larger code gives none, however clear, and
+/// a picture with many codes may give none. Everything a unit shows is
+/// version 9 at most.
+///
 /// # Errors
 ///
-/// A side over 1024, or fewer pixels than the sides say.
+/// A side of zero or over 1024, or fewer pixels than the sides say.
 #[uniffi::export]
 pub fn decode_qr(
     pixels: Vec<u8>,

@@ -42,6 +42,7 @@ pub enum Setting {
     Audio,
     Camera,
     SdCard,
+    TouchFilter,
     About,
 }
 
@@ -125,7 +126,7 @@ pub static MULTISIG: Menu = Menu {
 };
 
 /// KEY k/N's rows, under CREATE MULTISIG: a cosigner's key scanned, the
-/// loaded seed's, or a kpub saved to the card (`KMnnnn.TXT`). The title is
+/// loaded seed's, or a kpub saved to the card (`KMnnnn.K45`). The title is
 /// [`super::multisig::add_key`]'s.
 pub static ADD_KEY: &[Item] = &[
     item("Scan Multisig kpub", Icon::QrCode),
@@ -221,8 +222,8 @@ pub static WATCH_ONLY: Menu = Menu {
 
 /// Signing Keys, under Export: the seed in use's keys, widest first, each
 /// named by what it controls: the master key `m`, every coin of the seed;
-/// Kaspa's, `m/44'/111111'`, every single-signature Kaspa account; an
-/// account's,
+/// Kaspa's, `m/44'/111111'`, every account under it, which KCC-3's
+/// (`m/22'`) and multisig's (`m/45'`) are not; an account's,
 /// `m/44'/111111'/n'`; and one address's. Shown as text and as a code,
 /// never stored or written to the card.
 pub static SIGNING_KEYS: Menu = Menu {
@@ -265,6 +266,7 @@ const DISPLAY: Item = setting("Display", Icon::Laptop, Setting::Display);
 const AUDIO: Item = setting("Audio", Icon::SoundHigh, Setting::Audio);
 const CAMERA: Item = setting("Camera", Icon::Camera, Setting::Camera);
 const SD_CARD: Item = setting("SD Card", Icon::FloppyDisk, Setting::SdCard);
+const TOUCH_FILTER: Item = setting("Touch filter", Icon::Fingerprint, Setting::TouchFilter);
 const ABOUT: Item = setting("About", Icon::HelpCircle, Setting::About);
 
 /// Settings on a unit with a speaker: the M5Stack and the P4.
@@ -273,10 +275,11 @@ pub static SETTINGS: Menu = Menu {
     items: &[DISPLAY, AUDIO, CAMERA, SD_CARD, ABOUT],
 };
 
-/// Settings on a unit without a speaker: the Waveshare ESP32-S3.
+/// Settings on a unit without a speaker and with a touch filter: the Waveshare
+/// ESP32-S3.
 pub static SETTINGS_NO_AUDIO: Menu = Menu {
     title: "SETTINGS",
-    items: &[DISPLAY, CAMERA, SD_CARD, ABOUT],
+    items: &[DISPLAY, CAMERA, SD_CARD, TOUCH_FILTER, ABOUT],
 };
 
 /// What a touch on a menu can land on.

@@ -79,11 +79,15 @@ mod backup_check;
 mod boot;
 mod card_files;
 mod corpus_v107;
+mod early_touch;
 mod fuzz;
 mod home_menus;
 mod kpubs;
+mod landing;
 mod messages;
 mod multisig;
+mod photo_limit;
+mod reopen;
 mod replies;
 mod savings;
 mod screens;
@@ -92,6 +96,12 @@ mod seed_tools;
 mod signing;
 mod signing_keys;
 mod stego;
+mod taken_names;
+mod touch_fails;
+mod touch_filter;
+mod typed_parts;
+mod use_typed;
+mod wiped_touch;
 mod wipes;
 
 /// SIGNED TX QR's two cards.

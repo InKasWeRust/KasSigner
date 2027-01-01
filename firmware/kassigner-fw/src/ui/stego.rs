@@ -86,39 +86,47 @@ pub fn draw(band: &mut Band<'_>, scale: Scale, kit: &Kit) {
     }
 }
 
-/// Characters of the descriptor a preview line holds, as dialog lines run
-/// in the body font.
-const LINE: usize = 24;
-
-/// The descriptor over the preview's four lines, cut at the last space that
-/// fits, else at the width: 64 characters take three lines, four at worst.
+/// A descriptor or a hint over a dialog's four lines, all of it, each line
+/// as much as [`LINE_ROOM`] takes in the body font: broken after a space,
+/// or inside a word when whole words would need a fifth line. Of the widest
+/// character, four lines hold the 64 a unit writes. A line that ends inside
+/// a word looks like one that ends at a space: nothing marks which it is.
 /// `text` is printable ASCII, so any byte is a boundary.
-pub fn lines(text: &str) -> [&str; 4] {
+pub fn lines<'t>(kit: &Kit, scale: Scale, text: &'t str) -> [&'t str; 4] {
+    let (whole, left) = broken(kit, scale, text, true);
+    if left.is_empty() {
+        whole
+    } else {
+        broken(kit, scale, text, false).0
+    }
+}
+
+/// `text` over four lines, after spaces when `words`, and what is left over.
+/// The space a line ends in stays on it and may stand past its room.
+fn broken<'t>(kit: &Kit, scale: Scale, text: &'t str, words: bool) -> ([&'t str; 4], &'t str) {
+    let room = scale.len(LINE_ROOM);
+    let fits = |s: &str| kit.body.width(s.strip_suffix(' ').unwrap_or(s)) <= room;
     let mut out = [""; 4];
     let mut rest = text;
     for line in out.iter_mut() {
-        if rest.is_empty() {
-            break;
-        }
-        let cut = if rest.len() <= LINE {
-            rest.len()
+        let most = (0..=rest.len())
+            .rev()
+            .find(|&n| fits(&rest[..n]))
+            .unwrap_or(0);
+        let cut = if words && most < rest.len() {
+            rest[..most].rfind(' ').map_or(most, |at| at + 1)
         } else {
-            rest.as_bytes()[..=LINE]
-                .iter()
-                .rposition(|&c| c == b' ')
-                .filter(|&at| at > 0)
-                .unwrap_or(LINE)
+            most
         };
-        *line = rest[..cut].trim_end();
-        rest = rest[cut..].trim_start();
+        (*line, rest) = rest.split_at(cut);
     }
-    out
+    (out, rest)
 }
 
 /// IMAGE DESCRIPTOR's preview: the text over up to four lines and, if one
 /// is free, that it is the password. EDIT goes back to the keyboard.
-pub fn preview(text: &str) -> Dialog<'_> {
-    let [a, b, c, d] = lines(text);
+pub fn preview<'t>(kit: &Kit, scale: Scale, text: &'t str) -> Dialog<'t> {
+    let [a, b, c, d] = lines(kit, scale, text);
     let d = if d.is_empty() {
         ("This caption is the password", TEXT_DIM)
     } else {
@@ -134,6 +142,7 @@ pub fn preview(text: &str) -> Dialog<'_> {
         accept_face: TEAL,
         hold: None,
         choice: false,
+        dimmed: false,
     }
 }
 
@@ -154,6 +163,7 @@ pub const fn add_hint() -> Dialog<'static> {
         accept_face: TEAL,
         hold: None,
         choice: false,
+        dimmed: false,
     }
 }
 
@@ -161,7 +171,8 @@ pub const fn add_hint() -> Dialog<'static> {
 /// the cut's three dots.
 pub const PHOTO_LINE: usize = kassigner_fat32::fat32::MAX_LONG_NAME + 3;
 
-/// Design pixels a photo's name may take: every dialog line's width.
+/// Design pixels a photo's name, a descriptor or a hint may take: every
+/// dialog line's width.
 const LINE_ROOM: i32 = 300;
 
 /// The photo's name as the list showed it, for HIDE BACKUP?, OVERWRITE?
@@ -179,12 +190,14 @@ pub fn photo_line<'o>(
 /// whether a hint goes too. Nothing is written before CONFIRM; CANCEL
 /// drops everything.
 pub fn confirm<'a>(
+    kit: &Kit,
+    scale: Scale,
     photo: &'a str,
     carrier: Carrier,
     descriptor: &'a str,
     hint: bool,
 ) -> Dialog<'a> {
-    let [first, ..] = lines(descriptor);
+    let [first, ..] = lines(kit, scale, descriptor);
     Dialog {
         title: "HIDE BACKUP?",
         title_ink: TEXT,
@@ -207,6 +220,7 @@ pub fn confirm<'a>(
         accept_face: TEAL,
         hold: None,
         choice: false,
+        dimmed: false,
     }
 }
 
@@ -296,13 +310,14 @@ pub const fn found(words: u8, carrier: Carrier, two: bool) -> Dialog<'static> {
         accept_face: GREEN_BUTTON,
         hold: None,
         choice: false,
+        dimmed: false,
     }
 }
 
 /// RECOVERY HINT: the seed's hint and, if a line is free, what it is for.
 /// NEXT is the passphrase.
-pub fn hint_shown(hint: &str) -> Dialog<'_> {
-    let [a, b, c, d] = lines(hint);
+pub fn hint_shown<'t>(kit: &Kit, scale: Scale, hint: &'t str) -> Dialog<'t> {
+    let [a, b, c, d] = lines(kit, scale, hint);
     let d = if d.is_empty() {
         ("Its answer is your 25th word", TEXT_DIM)
     } else {
@@ -318,6 +333,7 @@ pub fn hint_shown(hint: &str) -> Dialog<'_> {
         accept_face: TEAL,
         hold: None,
         choice: false,
+        dimmed: false,
     }
 }
 
@@ -340,6 +356,7 @@ pub const fn overwrite(photo: &str) -> Dialog<'_> {
         accept_face: RED_BUTTON,
         hold: None,
         choice: false,
+        dimmed: false,
     }
 }
 
@@ -361,5 +378,6 @@ pub fn done<'a>(photo: &'a str, carrier: Carrier) -> Dialog<'a> {
         accept_face: TEAL,
         hold: None,
         choice: false,
+        dimmed: false,
     }
 }

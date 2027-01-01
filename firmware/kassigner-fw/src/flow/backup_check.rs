@@ -14,14 +14,16 @@
 // You should have received a copy of the GNU General Public License
 // along with this program. If not, see <https://www.gnu.org/licenses/>.
 
-//! The backup check. A seed made here (New Seed, Dice Seed, BIP85 Child) is
-//! marked, and can only be backed up, until its backup is checked; its row
-//! says NO BACKUP instead of a fingerprint.
+//! The backup check. A seed made here (New Seed, Dice Seed, BIP85 Child, or
+//! Calc Last Word, whose last word the unit works out) is marked, and can
+//! only be backed up, until its backup is checked; its row says NO BACKUP
+//! instead of a fingerprint.
 //!
 //! The mark clears when three of its words are picked, each from four; when
 //! a copy of its SeedQR or Plain Text QR is scanned back and reads as this
-//! seed; or when a backup is written to the card. A seed loaded from outside
-//! came from a backup and is never marked.
+//! seed; or when a backup is written to the card, which on a unit that seals
+//! with Argon2id waits for the question after the save ([`super::reopen`]). A
+//! seed loaded from outside came from a backup and is never marked.
 
 use super::*;
 
@@ -154,7 +156,7 @@ impl Drop for Draws {
 
 /// Whether two phrases match, compared over all twenty-four places, as the
 /// slots compare.
-fn same_words(a: &Mnemonic, b: &Mnemonic) -> bool {
+pub(super) fn same_words(a: &Mnemonic, b: &Mnemonic) -> bool {
     let mut diff = a.len() ^ b.len();
     for i in 0..bip39::WORDS_24 {
         diff |= usize::from(a.index(i).unwrap_or(0) ^ b.index(i).unwrap_or(0));
@@ -216,11 +218,13 @@ impl<'b, const N: usize> Flow<'b, N> {
         }
     }
 
-    /// After the words: a new seed or a dice seed to its passphrase, a BIP85
-    /// child stored, Show Seed Words back to Seed Backup.
+    /// After the words: a new seed, a dice seed or Calc Last Word's to its
+    /// passphrase, a BIP85 child stored, Show Seed Words back to Seed Backup.
     pub(super) fn words_done(&mut self) {
         match self.after_words {
-            AfterWords::Passphrase | AfterWords::NewSeed => self.ask_passphrase(),
+            AfterWords::Passphrase | AfterWords::NewSeed | AfterWords::LastWord => {
+                self.ask_passphrase()
+            }
             AfterWords::Store => match self.take_pending() {
                 Some(mut m) => self.store(&mut m, b""),
                 None => self.state = State::Home,
@@ -405,7 +409,10 @@ impl<'b, const N: usize> Flow<'b, N> {
                 match (by, self.after_words) {
                     (
                         Check::Words,
-                        AfterWords::Passphrase | AfterWords::Store | AfterWords::NewSeed,
+                        AfterWords::Passphrase
+                        | AfterWords::Store
+                        | AfterWords::NewSeed
+                        | AfterWords::LastWord,
                     ) => self.words_done(),
                     _ => self.state = seed_backup(),
                 }
@@ -462,6 +469,10 @@ impl<'b, const N: usize> Flow<'b, N> {
             Event::Payload(_) => {
                 self.start_timed();
                 self.state = State::CheckFailed { by };
+                Some(Command::CameraOff)
+            }
+            Event::TooManyFrames => {
+                self.refuse(Refusal::TooManyFrames);
                 Some(Command::CameraOff)
             }
             Event::CameraLost => {

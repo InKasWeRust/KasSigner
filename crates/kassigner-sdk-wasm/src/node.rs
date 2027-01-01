@@ -24,12 +24,34 @@
 //!
 //! A request is a `Uint8Array` for Borsh, a string for JSON; `read` takes
 //! either, or an `ArrayBuffer`.
+//!
+//! A covenant's coins come in pages: the same request again, with the cursor
+//! of the last answer, until there is none.
+//!
+//! ```js
+//! let sent;                                          // the last cursor sent
+//! const ask = (cursor) => {
+//!   sent = cursor;
+//!   ws.send(node.getUtxosByCovenantIds(4, [id], [], undefined, undefined, cursor));
+//! };
+//! // in onmessage, for id 4, with coins a Map:
+//! if (a.missingIndex) …;                             // the node has no covenant index
+//! else if (a.utxos) {
+//!   for (const u of a.utxos)                         // none here is not the end
+//!     coins.set(`${u.transactionId}:${u.index}`, u); // listed twice, kept once
+//!   if (a.nextCursor !== undefined) {
+//!     if (a.nextCursor === sent) throw new Error("the node repeats a page");
+//!     ask(a.nextCursor);
+//!   }
+//! }
+//! ```
 
 use wasm_bindgen::prelude::*;
 
 use kassigner_sdk_host::node as host;
 
 use crate::coin::Coin;
+use crate::number::{self, U32, U64};
 #[cfg(feature = "transactions")]
 use crate::reply::Finalized;
 use crate::Fault;
@@ -40,7 +62,8 @@ use crate::Fault;
 impl Node {
     /// Request `id`, `submitTransaction` of `finalized`.
     #[wasm_bindgen(js_name = submitTransaction, unchecked_return_type = "Uint8Array | string")]
-    pub fn submit_transaction(&self, id: u32, finalized: &Finalized) -> Result<JsValue, Fault> {
+    pub fn submit_transaction(&self, id: U32, finalized: &Finalized) -> Result<JsValue, Fault> {
+        let id = number::u32("id", id)?;
         Ok(self.outgoing(self.inner.submit_transaction(id, finalized.inner())?))
     }
 }
@@ -78,14 +101,16 @@ impl Node {
     /// Request `id`, `getServerInfo`: the node's network, sync state, UTXO
     /// index and version.
     #[wasm_bindgen(js_name = getServerInfo, unchecked_return_type = "Uint8Array | string")]
-    pub fn get_server_info(&self, id: u32) -> Result<JsValue, Fault> {
+    pub fn get_server_info(&self, id: U32) -> Result<JsValue, Fault> {
+        let id = number::u32("id", id)?;
         Ok(self.outgoing(self.inner.get_server_info(id)?))
     }
 
     /// Request `id`, `getFeeEstimate`: fee rates and how fast each
     /// confirms.
     #[wasm_bindgen(js_name = getFeeEstimate, unchecked_return_type = "Uint8Array | string")]
-    pub fn get_fee_estimate(&self, id: u32) -> Result<JsValue, Fault> {
+    pub fn get_fee_estimate(&self, id: U32) -> Result<JsValue, Fault> {
+        let id = number::u32("id", id)?;
         Ok(self.outgoing(self.inner.get_fee_estimate(id)?))
     }
 
@@ -97,10 +122,50 @@ impl Node {
     #[wasm_bindgen(js_name = getUtxosByAddresses, unchecked_return_type = "Uint8Array | string")]
     pub fn get_utxos_by_addresses(
         &self,
-        id: u32,
+        id: U32,
         addresses: Vec<String>,
     ) -> Result<JsValue, Fault> {
+        let id = number::u32("id", id)?;
         Ok(self.outgoing(self.inner.get_utxos_by_addresses(id, &addresses)?))
+    }
+
+    /// Request `id`, `getUtxosByCovenantIds`: a page of the coins bound to
+    /// `covenant_ids`, hex (a node of 2.3.0 or later, with `--utxoindex` and
+    /// `--covenant-index`).
+    ///
+    /// Only coins locked by one of `scripts`, as `scriptOfAddress` gives them,
+    /// unless it is empty, and accepted from `from_daa_score` to
+    /// `to_daa_score`, both included, if given. `cursor` is the last answer's
+    /// `nextCursor`, with everything else as it was in that request; left out,
+    /// it asks for the first page. `budget` is how much work the node may do
+    /// for the page, 10 for each search and 1 for each coin: 1,000 if left out,
+    /// 5,000 at most. A page can come back empty and still have a next one.
+    ///
+    /// Throws for an id that is not 32 bytes of hex; `Malformed { at }` for a
+    /// `cursor` that is not one; `TooLong` for a `budget` or a list over 5,000.
+    #[allow(clippy::too_many_arguments)] // The node's own parameters.
+    #[wasm_bindgen(js_name = getUtxosByCovenantIds, unchecked_return_type = "Uint8Array | string")]
+    pub fn get_utxos_by_covenant_ids(
+        &self,
+        id: U32,
+        covenant_ids: Vec<String>,
+        scripts: Vec<js_sys::Uint8Array>,
+        from_daa_score: Option<U64>,
+        to_daa_score: Option<U64>,
+        cursor: Option<String>,
+        budget: Option<U32>,
+    ) -> Result<JsValue, Fault> {
+        let id = number::u32("id", id)?;
+        let scripts: Vec<Vec<u8>> = scripts.iter().map(js_sys::Uint8Array::to_vec).collect();
+        Ok(self.outgoing(self.inner.get_utxos_by_covenant_ids(
+            id,
+            &covenant_ids,
+            &scripts,
+            number::optional_u64("from_daa_score", from_daa_score)?,
+            number::optional_u64("to_daa_score", to_daa_score)?,
+            cursor.as_deref(),
+            number::optional_u32("budget", budget)?,
+        )?))
     }
 
     /// Read `message` from the node: a string, an `ArrayBuffer` or a
@@ -198,7 +263,13 @@ impl Answer {
             .map(|inner| FeeEstimate { inner })
     }
 
-    /// On a `getUtxosByAddresses` reply, every coin, in the node's order.
+    /// On a `getUtxosByAddresses` reply, every coin, in the node's order; on a
+    /// `getUtxosByCovenantIds` reply, the page's.
+    ///
+    /// Each read copies the whole list, so read it once and keep it in a
+    /// variable: `const coins = answer.utxos`. A loop that reads
+    /// `answer.utxos[i]` copies every coin for each one, and a thousand coins
+    /// can hold a page for a minute.
     #[wasm_bindgen(getter)]
     pub fn utxos(&self) -> Option<Vec<Utxo>> {
         self.inner
@@ -211,6 +282,24 @@ impl Answer {
     #[wasm_bindgen(getter, js_name = transactionId)]
     pub fn transaction_id(&self) -> Option<String> {
         self.inner.transaction_id.clone()
+    }
+
+    /// On a `getUtxosByCovenantIds` reply, where the next page starts, to hand
+    /// back as it is; none on the last page. Go by this and not by `utxos`: a
+    /// page can be empty with more after it.
+    #[wasm_bindgen(getter, js_name = nextCursor)]
+    pub fn next_cursor(&self) -> Option<String> {
+        self.inner.next_cursor.clone()
+    }
+
+    /// On an error for want of an index, the one the node runs without:
+    /// `"utxo"` (`--utxoindex`) or `"covenant"` (`--covenant-index`, which needs
+    /// the other). So either one, to `getUtxosByCovenantIds`, is a node with no
+    /// covenant index. With the index and nothing to list, a node answers with
+    /// empty `utxos`.
+    #[wasm_bindgen(getter, js_name = missingIndex)]
+    pub fn missing_index(&self) -> Option<String> {
+        self.inner.missing_index.clone()
     }
 }
 
@@ -248,7 +337,9 @@ impl ServerInfo {
         self.inner.network.clone()
     }
 
-    /// Whether it keeps the UTXO index `getUtxosByAddresses` needs.
+    /// Whether it keeps the UTXO index `getUtxosByAddresses` needs. It says
+    /// nothing of the covenant index: only `getUtxosByCovenantIds` tells
+    /// (`Answer.missingIndex`).
     #[wasm_bindgen(getter, js_name = hasUtxoIndex)]
     pub fn has_utxo_index(&self) -> bool {
         self.inner.has_utxo_index
@@ -295,7 +386,8 @@ impl Bucket {
     }
 }
 
-/// The node's fee estimate, fastest first.
+/// The node's fee estimate, fastest first. Each read of a list copies it: keep
+/// it in a variable.
 #[wasm_bindgen]
 #[derive(Clone, Debug, PartialEq)]
 pub struct FeeEstimate {
@@ -330,7 +422,7 @@ impl FeeEstimate {
     }
 }
 
-/// A coin an address holds.
+/// A coin an address holds, or one bound to a covenant.
 #[wasm_bindgen]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Utxo {
@@ -339,7 +431,7 @@ pub struct Utxo {
 
 #[wasm_bindgen]
 impl Utxo {
-    /// The address asked about that holds it; a node may leave it out.
+    /// The address that holds it; a node may leave it out.
     #[wasm_bindgen(getter)]
     pub fn address(&self) -> Option<String> {
         self.inner.address.clone()
@@ -385,7 +477,9 @@ impl Utxo {
         self.inner.is_coinbase
     }
 
-    /// The covenant it is bound to, hex; the SDK's requests bind none.
+    /// The covenant it is bound to, hex. A request spends such a coin when an
+    /// output continues its covenant, or when it is told it may end one
+    /// (`RequestBuilder.endCovenants`).
     #[wasm_bindgen(getter, js_name = covenantId)]
     pub fn covenant_id(&self) -> Option<String> {
         self.inner.covenant_id.clone()

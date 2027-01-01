@@ -36,8 +36,16 @@ pub(super) enum Hold {
 impl<'b, const N: usize> Flow<'b, N> {
     /// A tap on the answer that acts arms it; armed, a finger down on it
     /// starts the hold, done once long enough. A lift or a slide off during
-    /// the hold, or a tap on Cancel or Back, is Cancel.
-    pub(super) fn hold(&self, event: Event<'_>, armed: bool, held_since: Option<u64>) -> Hold {
+    /// the hold, the panel no longer read ([`crate::touch::OFF_PANEL`], a
+    /// slide off), or a tap on Cancel or Back, is Cancel. A tap counts only on
+    /// the target it went down on, `pressed_at`.
+    pub(super) fn hold(
+        &self,
+        event: Event<'_>,
+        armed: bool,
+        held_since: Option<u64>,
+        pressed_at: Option<(u16, u16)>,
+    ) -> Hold {
         let accept = dialog::zone(self.scale, dialog::Target::Accept);
         let on_accept = |x: u16, y: u16| accept.is_some_and(|z| z.contains(x, y));
         match event {
@@ -46,7 +54,7 @@ impl<'b, const N: usize> Flow<'b, N> {
                     // Lifted before the time.
                     return Hold::Cancel;
                 }
-                match dialog::target(self.scale, x, y) {
+                match tapped(pressed_at, (x, y), |x, y| dialog::target(self.scale, x, y)) {
                     Some(dialog::Target::Accept) if !armed => Hold::Arm,
                     Some(dialog::Target::Accept) => Hold::Nothing,
                     Some(dialog::Target::Nav(Nav::Home)) => Hold::Home,
@@ -74,6 +82,29 @@ impl<'b, const N: usize> Flow<'b, N> {
     /// screen up, which would otherwise answer it.
     pub(super) const fn too_soon(&self) -> bool {
         self.pressed_us.saturating_sub(self.shown_us) < SETTLE_US
+    }
+
+    /// Whether the question up counts its [`SETTLE_US`] from when it was drawn:
+    /// one the card's work puts up, under a finger that did not ask for it, or
+    /// what was typed twice, under the keyboard's OK. The step that sets one
+    /// knows only the clock from before the card's work, so its time begins as
+    /// a timed screen's does ([`Flow::start_timed`]).
+    pub(super) const fn waits_drawn(&self) -> bool {
+        matches!(
+            self.state,
+            State::ReopenAsk
+                | State::KpubEncrypt
+                | State::BackupOverwrite
+                | State::StegoOverwrite
+                | State::UseTyped { .. }
+        )
+    }
+
+    /// As [`Flow::too_soon`], for those questions: the touch ending now went
+    /// down within the time, or before it began.
+    pub(super) const fn too_soon_drawn(&self) -> bool {
+        self.waits_drawn()
+            && (self.timed_unset || self.pressed_us.saturating_sub(self.since_us) < SETTLE_US)
     }
 
     /// How far a hold has gone once armed, 0 to 100: the button's fill.

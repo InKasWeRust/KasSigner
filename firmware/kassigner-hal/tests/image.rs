@@ -126,6 +126,33 @@ fn the_hash_is_the_files() {
     assert_eq!(file.len() % 16, 0);
 }
 
+/// Parts that end on a multiple of 16 bytes still have the checksum after
+/// them, so a whole block more: the image ends there, with its digest or
+/// without.
+#[test]
+fn parts_that_end_on_sixteen_bytes_have_a_block_more() {
+    for len in [32, 2 * CHUNK] {
+        let part = vec![0xA5u8; len];
+        // The header and the part's own are 32 bytes.
+        let parts_end = 32 + len;
+        assert_eq!(parts_end % 16, 0);
+        for appended in [false, true] {
+            let file = build(&[&part], appended);
+            let digest = if appended { 32 } else { 0 };
+            assert_eq!(file.len(), parts_end + 16 + digest);
+            let mut flash = Flash::new(file.clone());
+            assert_eq!(
+                image::hash(&mut flash),
+                Ok(Hashed {
+                    len: file.len() as u32,
+                    sha256: sha256(&file)
+                }),
+                "{len} bytes, digest {appended}"
+            );
+        }
+    }
+}
+
 /// A signed image hashes as its unsigned file: padding and signature sector
 /// are neither read nor hashed.
 #[test]

@@ -8,8 +8,9 @@
 //! A KSPT becoming a transaction, decided by the payload alone. Carrying one
 //! on to a review and a signature is the device's, tested in `kassigner-fw`.
 
+use kassigner_kaspa::tx::{CovenantBinding, Transaction, TransactionInput, TransactionOutput};
 use kassigner_protocol::kspt;
-use kassigner_protocol::kspt::transaction::{build, fill, Error};
+use kassigner_protocol::kspt::transaction::{build, fill, matches, Error};
 use kassigner_protocol::profile::Profile;
 
 #[path = "../../../testkit/kspt_bytes.rs"]
@@ -21,6 +22,11 @@ use transaction::arrays;
 
 const SPK: [u8; 34] = [0x20u8; 34];
 const P: Profile = Profile::ESP32S3;
+
+/// One field changed, in a transaction, an input or an output.
+type ChangeTx = fn(&mut Transaction<'_>);
+type ChangeInput = fn(&mut TransactionInput<'_>);
+type ChangeOutput = fn(&mut TransactionOutput<'_>);
 
 /// A payload becomes a transaction with the right values.
 #[test]
@@ -127,5 +133,91 @@ fn several_bindings_all_land() {
             Some([(i + 1) as u8; 32]),
             "output {i}"
         );
+    }
+}
+
+/// A payload is the transaction made of it and no other: one field changed,
+/// any of them, and it is not. A reply's signatures are verified over the
+/// reviewed transaction's hashes, so only this shows another body.
+#[test]
+fn a_payload_matches_its_own_transaction_only() {
+    const OTHER_SPK: &[u8] = &[0x21; 34];
+    let bytes = payload_bytes(
+        &SPK,
+        &[100_000, 50_000],
+        &[(90_000, Some([0xC1; 32])), (40_000, None)],
+    );
+    let k = kspt::parse(&bytes, &P).expect("parse");
+    let (mut ins, mut outs) = arrays();
+    let (ni, no) = fill(&k, &mut ins, &mut outs).expect("fill");
+    let tx = build(&k, &ins[..ni], &outs[..no]);
+    assert!(matches(&k, &tx));
+
+    let globals: [(&str, ChangeTx); 5] = [
+        ("version", |t| t.version ^= 1),
+        ("lock time", |t| t.lock_time += 1),
+        ("subnetwork", |t| t.subnetwork_id[0] ^= 1),
+        ("gas", |t| t.gas += 1),
+        ("payload", |t| t.payload = &[0xAA]),
+    ];
+    for (what, change) in globals {
+        let mut other = tx;
+        change(&mut other);
+        assert!(!matches(&k, &other), "{what}");
+    }
+
+    // On the second input, so a walk that stopped at the first would show.
+    let inputs: [(&str, ChangeInput); 7] = [
+        ("outpoint id", |i| {
+            i.previous_outpoint.transaction_id[0] ^= 1;
+        }),
+        ("outpoint index", |i| i.previous_outpoint.index += 1),
+        ("amount", |i| i.utxo_entry.amount += 1),
+        ("sequence", |i| i.sequence += 1),
+        ("signature operations", |i| i.sig_op_count += 1),
+        ("script version", |i| {
+            i.utxo_entry.script_public_key.version += 1;
+        }),
+        ("script", |i| {
+            i.utxo_entry.script_public_key.script = OTHER_SPK;
+        }),
+    ];
+    for (what, change) in inputs {
+        let mut other = ins;
+        change(&mut other[1]);
+        let other = Transaction {
+            inputs: &other[..ni],
+            ..tx
+        };
+        assert!(!matches(&k, &other), "an input's {what}");
+    }
+
+    // Output 0 is bound and output 1 is not.
+    let outputs: [(&str, usize, ChangeOutput); 6] = [
+        ("value", 1, |o| o.value += 1),
+        ("script version", 1, |o| o.script_public_key.version += 1),
+        ("script", 1, |o| o.script_public_key.script = OTHER_SPK),
+        ("covenant, dropped", 0, |o| o.covenant = None),
+        ("covenant, another", 0, |o| {
+            o.covenant = Some(CovenantBinding {
+                authorizing_input: 0,
+                covenant_id: [0xC2; 32],
+            });
+        }),
+        ("covenant, added", 1, |o| {
+            o.covenant = Some(CovenantBinding {
+                authorizing_input: 0,
+                covenant_id: [0xC1; 32],
+            });
+        }),
+    ];
+    for (what, at, change) in outputs {
+        let mut other = outs;
+        change(&mut other[at]);
+        let other = Transaction {
+            outputs: &other[..no],
+            ..tx
+        };
+        assert!(!matches(&k, &other), "an output's {what}");
     }
 }

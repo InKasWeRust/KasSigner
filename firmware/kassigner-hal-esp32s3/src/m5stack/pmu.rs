@@ -430,21 +430,72 @@ pub fn rails<I: I2c>(i2c: &mut I) -> Result<u8, I::Error> {
     read_reg(i2c, AXP2101, REG_LDO_EN)
 }
 
+/// The rails are not known to be as asked: no two readings of their register
+/// agreed, or it never read back as it was written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NotSwitched;
+
+/// Reads of the rails' register before a change, at most: enough for two
+/// running to agree when any one of them is wrong or refused.
+const READS: u32 = 4;
+/// Times a switch-off is written, at most.
+const OFF_TRIES: u32 = 3;
+
+/// [`rails`], once two readings running agree: the bus has no CRC, and a
+/// wrong bit would be written back as another rail's.
+fn rails_agreed<I: I2c>(i2c: &mut I) -> Result<u8, NotSwitched> {
+    let mut last = None;
+    for _ in 0..READS {
+        let now = rails(i2c).ok();
+        match now {
+            Some(value) if now == last => return Ok(value),
+            _ => last = now,
+        }
+    }
+    Err(NotSwitched)
+}
+
 /// Switch the rails in `mask` on or off, leaving the others as they are.
 ///
-/// Read-modify-write: no write after a failed read, or when the rails are
-/// already as asked.
+/// Read-modify-write, over two readings that agree. Switching off always
+/// writes, whatever the register says, and reads it back: written again if
+/// it is not so, [`OFF_TRIES`] times in all. Switching on writes nothing
+/// when the rails are already on, and is not read back: a part that did not
+/// come on does not answer.
 ///
 /// # Errors
 ///
-/// The bus error.
-pub fn set_rails<I: I2c>(i2c: &mut I, mask: u8, on: bool) -> Result<(), I::Error> {
-    let current = rails(i2c)?;
-    let next = if on { current | mask } else { current & !mask };
-    if next != current {
-        write_reg(i2c, AXP2101, REG_LDO_EN, next)?;
+/// [`NotSwitched`]. When switching off, the rails may be off all the same.
+pub fn set_rails<I: I2c>(i2c: &mut I, mask: u8, on: bool) -> Result<(), NotSwitched> {
+    let current = rails_agreed(i2c)?;
+    if on {
+        if current & mask == mask {
+            return Ok(());
+        }
+        return write_reg(i2c, AXP2101, REG_LDO_EN, current | mask).map_err(|_| NotSwitched);
     }
-    Ok(())
+    // Worked out once: read again after a write that went wrong, another
+    // rail's bit could be wrong for good.
+    let next = current & !mask;
+    for _ in 0..OFF_TRIES {
+        // A write refused may have been taken: the read-back tells.
+        let _ = write_reg(i2c, AXP2101, REG_LDO_EN, next);
+        if matches!(rails(i2c), Ok(now) if now == next) {
+            return Ok(());
+        }
+    }
+    Err(NotSwitched)
+}
+
+/// Switch the rails in `mask` off at a panic, in as few steps as there are:
+/// one read, and one write unless they read as off. Nothing is read twice or
+/// tried again, and there is nobody to tell. No write after a failed read.
+pub fn rails_off_at_panic<I: I2c>(i2c: &mut I, mask: u8) {
+    if let Ok(current) = rails(i2c) {
+        if current & mask != 0 {
+            let _ = write_reg(i2c, AXP2101, REG_LDO_EN, current & !mask);
+        }
+    }
 }
 
 /// Drive an expander output high or low, leaving the rest of its port alone.

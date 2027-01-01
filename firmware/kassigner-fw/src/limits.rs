@@ -169,11 +169,18 @@ pub const KASSIGNER_FRAME_US: u64 = 1_000_000;
 // A wallet's frames turn faster than a unit's.
 const _: () = assert!(WALLET_FRAME_US < KASSIGNER_FRAME_US);
 
-/// The largest photo the steganography carriers take from the card: two
+/// The largest photo a backup is hidden in, before and after: two
 /// megabytes, a phone photo at a modest size. It is read whole into PSRAM
 /// with its re-encoded copy beside it, so the cap is memory, not the format;
-/// a larger photo is refused by name ("Photo too large").
+/// a larger photo is not listed, and one that a backup would make larger is
+/// refused by name ("Photo too large") before it is written.
 pub const PHOTO_MAX: usize = 2_000_000;
+
+/// The largest photo Stego Import takes: releases 1.1.0 to 1.1.3 hid a
+/// backup in photos up to [`PHOTO_MAX`] and wrote what came out, larger or
+/// not. Metadata adds 2,664 bytes at most, to a photo with 200 entries of its
+/// own; the picture's part, measured, under a hundred.
+pub const PHOTO_READ: usize = PHOTO_MAX + 4096;
 
 /// The buffer a photo is written into with the backup in it: the photo, the
 /// room its EXIF block and re-encoded scan can grow by, and the largest EXIF
@@ -182,8 +189,9 @@ pub const PHOTO_OUT: usize = PHOTO_MAX + kassigner_protocol::stego::carrier::OUT
 
 /// Scratch for the photo's EXIF block carried forward with the backup in
 /// it: the largest block a JPEG segment holds (a camera's, with its
-/// thumbnail) and the room the carrier adds.
-pub const APP1_SCRATCH: usize = 65_536 + kassigner_protocol::stego::exif::APP1_EXTRA;
+/// thumbnail), 65,535 bytes and the marker's two, and the room the carrier
+/// adds.
+pub const APP1_SCRATCH: usize = 65_537 + kassigner_protocol::stego::exif::APP1_EXTRA;
 
 /// Ranks the Picture carrier's window holds: the crate's.
 pub const WINDOW_RANKS: usize = kassigner_protocol::stego::picture::RANK_WINDOW;

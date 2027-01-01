@@ -3544,7 +3544,7 @@ dependencies = [
 
 [[package]]
 name = "kassigner-crypto"
-version = "1.1.3"
+version = "1.1.4"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -3563,11 +3563,11 @@ dependencies = [
 
 [[package]]
 name = "kassigner-fat32"
-version = "1.1.3"
+version = "1.1.4"
 
 [[package]]
 name = "kassigner-fw"
-version = "1.1.3"
+version = "1.1.4"
 dependencies = [
  "aes-gcm",
  "fontdue",
@@ -3584,7 +3584,7 @@ dependencies = [
 
 [[package]]
 name = "kassigner-hal"
-version = "1.1.3"
+version = "1.1.4"
 dependencies = [
  "sha2 0.11.0",
  "zeroize",
@@ -3592,7 +3592,7 @@ dependencies = [
 
 [[package]]
 name = "kassigner-hal-esp32p4"
-version = "1.1.3"
+version = "1.1.4"
 dependencies = [
  "embedded-graphics",
  "esp-alloc",
@@ -3610,7 +3610,7 @@ dependencies = [
 
 [[package]]
 name = "kassigner-hal-esp32s3"
-version = "1.1.3"
+version = "1.1.4"
 dependencies = [
  "embedded-graphics-core",
  "embedded-hal 1.0.0",
@@ -3630,11 +3630,11 @@ dependencies = [
 
 [[package]]
 name = "kassigner-jpeg"
-version = "1.1.3"
+version = "1.1.4"
 
 [[package]]
 name = "kassigner-kaspa"
-version = "1.1.3"
+version = "1.1.4"
 dependencies = [
  "blake2 0.11.0",
  "blake3",
@@ -3663,7 +3663,7 @@ dependencies = [
 
 [[package]]
 name = "kassigner-protocol"
-version = "1.1.3"
+version = "1.1.4"
 dependencies = [
  "kaspa-addresses 2.3.0 (git+https://github.com/kaspanet/rusty-kaspa?rev=2607c4629fe3eddad4e957247c6955358fc96e04)",
  "kaspa-consensus-core 2.3.0 (git+https://github.com/kaspanet/rusty-kaspa?rev=2607c4629fe3eddad4e957247c6955358fc96e04)",
@@ -3679,7 +3679,7 @@ dependencies = [
 
 [[package]]
 name = "kassigner-qr"
-version = "1.1.3"
+version = "1.1.4"
 dependencies = [
  "qrcode",
  "rqrr",
@@ -3688,7 +3688,7 @@ dependencies = [
 
 [[package]]
 name = "kassigner-sdk"
-version = "1.1.3"
+version = "1.1.4"
 dependencies = [
  "kassigner-kaspa",
  "kassigner-protocol",
@@ -3697,7 +3697,7 @@ dependencies = [
 
 [[package]]
 name = "kassigner-sdk-ffi"
-version = "1.1.3"
+version = "1.1.4"
 dependencies = [
  "kassigner-sdk-host",
  "uniffi",
@@ -3705,7 +3705,7 @@ dependencies = [
 
 [[package]]
 name = "kassigner-sdk-host"
-version = "1.1.3"
+version = "1.1.4"
 dependencies = [
  "kassigner-kaspa",
  "kassigner-protocol",
@@ -3715,7 +3715,7 @@ dependencies = [
 
 [[package]]
 name = "kassigner-sdk-wasm"
-version = "1.1.3"
+version = "1.1.4"
 dependencies = [
  "js-sys",
  "kassigner-sdk-host",
@@ -3724,7 +3724,7 @@ dependencies = [
 
 [[package]]
 name = "kassigner-signer"
-version = "1.1.3"
+version = "1.1.4"
 dependencies = [
  "esp-alloc",
  "esp-bootloader-esp-idf",

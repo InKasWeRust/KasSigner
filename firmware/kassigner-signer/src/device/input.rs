@@ -134,82 +134,15 @@ impl Passes {
     }
 }
 
-/// What a touch the tracker confirmed means to the flow.
-pub(super) fn event_of(action: Action) -> Option<Event<'static>> {
-    match action {
-        Action::Down { x, y } => Some(Event::Press { x, y }),
-        Action::Moved { x, y } => Some(Event::Drag { x, y }),
-        Action::Up { x, y } => Some(Event::Tap { x, y }),
-        Action::Ignored { .. } => None,
+/// Before the panel is read: tells the tracker what is on it, and whether to
+/// filter the touches that begin from now on, as Settings has it. A panel that
+/// went dark since the last time is said even if it is lit again.
+pub(super) fn before_reading(tracker: &mut Tracker, flow: &Flow<'_, SLOTS>, io: &mut Io<'_>) {
+    tracker.set_filter(TOUCH_FILTER.filter(|_| flow.touch_filter()));
+    if core::mem::take(&mut io.went_dark) {
+        tracker.shows(&flow.state(), true);
     }
-}
-
-/// Whether a touch event is the flow's to have. Not while dark over a
-/// screen the panel would not take: a touch nobody can see the answer to
-/// is not a tap, a hold or a confirmation. Nor what is left of a touch
-/// that began then: once lit again, the first press starts afresh, and a
-/// move or a lift before one belongs to the touch that was not seen.
-pub(super) fn in_sight(event: &Event<'_>, io: &mut Io<'_>) -> bool {
-    if io.dark {
-        io.blind = true;
-        return false;
-    }
-    if !io.blind {
-        return true;
-    }
-    match event {
-        Event::Press { .. } => {
-            io.blind = false;
-            true
-        }
-        Event::Tap { .. } => {
-            io.blind = false;
-            false
-        }
-        _ => false,
-    }
-}
-
-/// Touch read while a frame is held (every [`TOUCH_POLL_US`]), for the
-/// flow once it is let go. Four places hold a press, a move and a lift
-/// with one to spare: a move replaces the move before it, and when full
-/// a press or a lift lands over a move.
-#[derive(Default)]
-pub(super) struct Held {
-    actions: [Option<Action>; 4],
-    n: usize,
-}
-
-impl Held {
-    fn push(&mut self, action: Action) {
-        let last = self.n.checked_sub(1);
-        match (action, last.and_then(|i| self.actions[i])) {
-            (Action::Moved { .. }, Some(Action::Moved { .. })) => {
-                self.actions[self.n - 1] = Some(action);
-            }
-            _ if self.n < self.actions.len() => {
-                self.actions[self.n] = Some(action);
-                self.n += 1;
-            }
-            // Full: a lift or a press still has to land, over a move.
-            _ => {
-                if let Some(i) = (0..self.n)
-                    .rev()
-                    .find(|&i| matches!(self.actions[i], Some(Action::Moved { .. })))
-                {
-                    self.actions.copy_within(i + 1..self.n, i);
-                    self.actions[self.n - 1] = Some(action);
-                }
-            }
-        }
-    }
-
-    /// Everything held, in order, and nothing left.
-    fn take(&mut self) -> impl Iterator<Item = Action> {
-        let actions = core::mem::take(&mut self.actions);
-        let n = core::mem::take(&mut self.n);
-        actions.into_iter().take(n).flatten()
-    }
+    tracker.shows(&flow.state(), io.dark);
 }
 
 /// Hands the flow, in order, all that was held while a frame was on its
@@ -225,8 +158,8 @@ pub(super) fn release<L, C, D, T>(
     D: Decoder,
     T: Touch,
 {
-    for action in held.take() {
-        if let Some(event) = event_of(action).filter(|e| in_sight(e, io)) {
+    for event in held.take().flat_map(Action::events) {
+        if in_sight(&event, io.dark, &mut io.blind) {
             let now_us = unit.timer.now_us();
             io.tapped = tap_at(&event, io, now_us);
             let out = flow.step(event, &mut unit.rng);
@@ -235,12 +168,14 @@ pub(super) fn release<L, C, D, T>(
     }
 }
 
-/// One read of the panel for the tracker, its answer held.
+/// One read of the panel for the tracker, failed or not, its answer held.
 pub(super) fn watch<T: Touch>(touch: &mut T, tracker: &mut Tracker, now_us: u64, held: &mut Held) {
-    if let Ok(state) = touch.read() {
-        if let Some(action) = tracker.read(state, now_us) {
-            held.push(action);
-        }
+    let action = match touch.read() {
+        Ok(state) => tracker.read(state, now_us),
+        Err(_) => tracker.failed(now_us),
+    };
+    if let Some(action) = action {
+        held.push(action);
     }
 }
 

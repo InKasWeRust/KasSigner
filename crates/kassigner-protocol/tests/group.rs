@@ -14,6 +14,7 @@ use kassigner_kaspa::kat::MULTISIG_45;
 use kassigner_kaspa::multisig::MultisigError;
 use kassigner_protocol::descriptor::{self, DescriptorError};
 use kassigner_protocol::group::{Group, GroupError};
+use zeroize::Zeroize;
 
 fn key(text: &str) -> ExtendedPublicKey {
     ExtendedPublicKey::from_text(text.as_bytes())
@@ -325,4 +326,18 @@ fn a_group_of_one_key_pays_the_key() {
             Err(GroupError::NotOneKey)
         );
     }
+}
+
+/// A group let go keeps none of its keys: two groups of other keys, wiped,
+/// are one and the same, the comparison reading every key's place.
+#[test]
+fn a_wiped_group_holds_no_key() {
+    let keys = go_keys();
+    let mut one = Group::<5>::new(2, &keys[..3]).unwrap();
+    let mut other = Group::<5>::new(2, &keys[2..]).unwrap();
+    assert_ne!(one, other);
+    one.zeroize();
+    other.zeroize();
+    assert_eq!(one, other);
+    assert!(one.keys().is_empty());
 }

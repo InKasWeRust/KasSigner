@@ -423,6 +423,23 @@ pub fn probe_image() -> (usize, usize) {
     (at, at + FAST_LEN)
 }
 
+/// Bytes not zero in the last code's bytes and in its picture, for the wipe
+/// probe. `None`, and nothing read, unless the worker is `IDLE` and nobody
+/// is filling the image: with a job posted, running or not yet taken, either
+/// may rightly hold a code.
+#[cfg(all(target_arch = "xtensa", feature = "wipe-probe"))]
+pub fn probe_held() -> Option<(usize, usize)> {
+    if !is_idle() || FILLING.load(Ordering::Acquire) {
+        return None;
+    }
+    let code = core::ptr::addr_of!(PAYLOAD) as usize;
+    let picture = core::ptr::addr_of!(FAST_IMG) as usize;
+    Some((
+        crate::stack::set_in(code, code + MAX_PAYLOAD),
+        crate::stack::set_in(picture, picture + FAST_LEN),
+    ))
+}
+
 /// Panic on core 1 with the marker in this frame, as a decode would have a
 /// code's bytes in its frames.
 #[cfg(feature = "panic-probe")]
@@ -583,5 +600,90 @@ fn clear_stack_below(stack_bottom: usize) {
         // gone when it returns.
         unsafe { core::ptr::write_volatile(at as *mut u32, 0) };
         at += 4;
+    }
+}
+
+/// What the worker's memory holds once a code has gone. Here and not in
+/// `tests/`: the two buffers are this module's own, and nothing outside it
+/// may look at them in a build that ships.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SIDE: usize = 240;
+    const CODE: &[u8] = b"KasSigner, a code to be gone";
+
+    /// Bytes not zero in the code's bytes, and in its picture.
+    fn held() -> (usize, usize) {
+        // SAFETY: on a host no other core runs: a job ends inside the submit
+        // that posts it, and these tests are one function.
+        let (code, picture) = unsafe {
+            (
+                &*core::ptr::addr_of!(PAYLOAD),
+                &*core::ptr::addr_of!(FAST_IMG),
+            )
+        };
+        let set = |bytes: &[u8]| bytes.iter().filter(|&&b| b != 0).count();
+        (set(code), set(picture))
+    }
+
+    /// Paint [`CODE`], black on white, into the image.
+    fn paint() {
+        let qr = kassigner_qr::encode(CODE).expect("encodes");
+        let (side, scale) = (usize::from(qr.size), 5);
+        let at = (SIDE - side * scale) / 2;
+        assert!(fill_image(FAST_LEN, |image| {
+            image.fill(0xF0);
+            for y in 0..side * scale {
+                for x in 0..side * scale {
+                    if qr.get((x / scale) as u8, (y / scale) as u8) {
+                        image[(at + y) * SIDE + at + x] = 0x10;
+                    }
+                }
+            }
+        }));
+    }
+
+    /// **A code leaves nothing behind**: neither its bytes nor its picture,
+    /// once it is taken, once it is refused for want of room, and once its
+    /// scan is cancelled, before the decode or after it. One function, as
+    /// the worker's memory is shared.
+    #[test]
+    fn a_code_taken_or_cancelled_leaves_only_zeros() {
+        // Taken. Before it is, its bytes are there: the look is not blind.
+        paint();
+        assert_eq!(held(), (0, FAST_LEN), "the picture, whole");
+        assert!(submit(SIDE, SIDE, 8, KIND_FAST));
+        assert_eq!(held(), (CODE.len(), 0), "read, and its picture gone");
+        let mut out = [0u8; 64];
+        let (o, copied) = take_results(&mut out).expect("finished");
+        assert_eq!(o.outcome, Outcome::Found { len: CODE.len() });
+        assert!(copied && &out[..CODE.len()] == CODE);
+        assert_eq!(held(), (0, 0), "after it is taken");
+
+        // Refused: the buffer is too small for it.
+        paint();
+        assert!(submit(SIDE, SIDE, 8, KIND_FAST));
+        let (o, copied) = take_results(&mut out[..4]).expect("finished");
+        assert_eq!(o.outcome, Outcome::Found { len: CODE.len() });
+        assert!(!copied);
+        assert_eq!(held(), (0, 0), "after it is refused");
+
+        // Cancelled as both units' decoders do it, the scan moved on first:
+        // with the code read and not taken,
+        paint();
+        assert!(submit(SIDE, SIDE, 8, KIND_FAST));
+        assert_eq!(held().0, CODE.len());
+        bump_generation();
+        assert!(drain());
+        assert_eq!(held(), (0, 0), "after a cancel with a code waiting");
+
+        // and with the job posted and not taken by core 1, which a host has
+        // no moment for: posted here by its state alone.
+        paint();
+        JOB_STATE.store(READY, Ordering::Release);
+        bump_generation();
+        assert!(drain() && is_idle());
+        assert_eq!(held(), (0, 0), "after a cancel before the decode");
     }
 }

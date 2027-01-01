@@ -11,9 +11,10 @@
 //! (`wallet/core/src/message.rs`).
 //!
 //! The text goes as one bare code, or as frames of [`Format::Opaque`], which a
-//! unit takes as text ([`codes`]). [`is_signable`] says whether a unit signs
-//! it: no space ends a line or the text, and no line break ends it, which a
-//! screen shows as nothing.
+//! unit takes as text ([`codes`]). A short text a unit would take for
+//! something else, bare, goes in one frame. [`is_signable`] says whether a
+//! unit signs it: no space ends a line or the text, and no line break ends it,
+//! which a screen shows as nothing.
 //!
 //! [`verify`] checks a record; [`verify_against`] also holds it to the text
 //! sent and the address expected, as a login needs. A record from another
@@ -22,7 +23,8 @@
 use kassigner_kaspa::address::{self, Version};
 use kassigner_kaspa::bip340;
 use kassigner_kaspa::sighash::personal_message_hash;
-use kassigner_protocol::frame::Format;
+use kassigner_protocol::frame::{v107, Format};
+use kassigner_protocol::kspt;
 use kassigner_protocol::message::{self as record, read_hex, Parts};
 use kassigner_protocol::profile::Profile;
 
@@ -65,7 +67,32 @@ impl From<TransportError> for MessageError {
     }
 }
 
-/// How `text` is shown to a unit of `profile`.
+/// Whether a unit's scanner takes `text`, as one bare code, for something
+/// else: a request, by its first four bytes, or a frame of v1.0.7, which has
+/// no mark of its own, only an index below a total and the count of what
+/// follows. The scanner's own rule for a text's bytes; that the two agree is
+/// tested in `kassigner-fw/tests/scan.rs`.
+fn is_misread(text: &[u8]) -> bool {
+    if text.starts_with(&kspt::MAGIC) || text.starts_with(kassigner_kaspa::pskb::MAGIC) {
+        return true;
+    }
+    let [index, total, count, fragment @ ..] = text else {
+        return false;
+    };
+    index < total
+        && usize::from(*total) <= v107::MAX_FRAMES
+        && usize::from(*count) == fragment.len()
+}
+
+/// How `text` is shown to a unit of `profile`: bare when it fits one code, in
+/// frames past that. A text that would be misread bare (one that begins with
+/// `KSPT` or `PSKB`, or looks like a v1.0.7 frame) goes in one frame, whose
+/// format says it is a text.
+///
+/// One text gets codes and is not signed: a signed message record without its
+/// last line break. With the break [`is_signable`] refuses it; without it, a
+/// unit opens it as a message to check, since nothing in it says it is meant
+/// to be signed again.
 ///
 /// # Errors
 ///
@@ -77,7 +104,12 @@ pub fn codes(text: &[u8], profile: &Profile) -> Result<Codes, MessageError> {
     if !is_signable(text) {
         return Err(MessageError::TrailingWhitespace);
     }
-    Ok(Codes::plan(text.len(), profile)?)
+    let codes = Codes::plan(text.len(), profile)?;
+    Ok(if codes.bare && is_misread(text) {
+        codes.in_a_frame()
+    } else {
+        codes
+    })
 }
 
 /// A verified record: its parts, and the signing address's key.

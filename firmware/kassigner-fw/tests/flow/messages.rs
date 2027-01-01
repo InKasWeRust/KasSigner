@@ -314,6 +314,86 @@ fn a_typed_message_is_signed() {
     assert_eq!(out.command, Some(Command::Card(Job::NextName)));
 }
 
+/// **A message is not signed without randomness**: with a generator that has
+/// died, SIGN on SIGN MESSAGE? ends in the refusal that says so, and no
+/// signature. A message does not go through `Session`, whose own refusal
+/// `a_dead_entropy_source_refuses_to_sign` holds.
+#[test]
+fn a_dead_generator_signs_no_message() {
+    use kassigner_fw::ui::address as screen;
+    let on = |t| tap_in(screen::zone(SCALE, false, true, t).expect("on the screen"));
+    let mut mem = Memory::new();
+    {
+        let mut f: Flow<'_, 6> = seeded(&mut mem);
+        sign_message(&mut f, 0);
+        type_message(&mut f, "Hello Kaspa!");
+        f.step(on(screen::Target::Index), &mut Live);
+        f.step(on(screen::Target::Address), &mut Live);
+        assert_eq!(f.state(), State::MessageConfirm);
+        read(&mut f);
+        f.touch(answer(dialog::Target::Accept));
+        assert_eq!(f.state(), State::MessageSigning);
+
+        let now_us = f.now_us();
+        let out = f.step(Event::Tick { now_us }, &mut Dead);
+        assert_eq!(out.screen, Screen::Refused(Refusal::NoEntropy));
+        assert_eq!(f.state(), State::Refused(Refusal::NoEntropy));
+        assert_eq!(f.signature_text(), "", "no signature");
+    }
+    assert!(mem.reply.iter().all(|&b| b == 0), "nor one left in memory");
+}
+
+/// **A message signed for a change address is signed with that address's
+/// key**: SIGN WITH switched to the change chain and moved to its second
+/// address, the signature verifies against the key the address shown
+/// carries, as whoever checks the record reads it.
+#[test]
+fn a_message_is_signed_by_the_change_address_shown() {
+    use kassigner_fw::ui::address as screen;
+    use kassigner_kaspa::address::{decode, Prefix, Version};
+    use kassigner_kaspa::sighash::personal_message_hash;
+    let on = |t, first| tap_in(screen::zone(SCALE, false, first, t).expect("on the screen"));
+    let text = "Hello Kaspa!";
+    let mut mem = Memory::new();
+    let mut f: Flow<'_, 6> = seeded(&mut mem);
+    sign_message(&mut f, 0);
+    type_message(&mut f, text);
+    f.step(on(screen::Target::Index, true), &mut Live);
+    // Each address is worked out on the tick after its tap.
+    let out = f.step(on(screen::Target::Chain, true), &mut Live);
+    settled(&mut f, out);
+    let out = f.step(on(screen::Target::After, true), &mut Live);
+    let out = settled(&mut f, out);
+    assert_eq!(
+        out.screen,
+        Screen::SignWith {
+            change: true,
+            index: 1
+        }
+    );
+    f.step(on(screen::Target::Address, false), &mut Live);
+    assert_eq!(f.state(), State::MessageConfirm);
+    let shown = f.address_text().to_string();
+    assert_eq!(shown, address_of(Path::change(1)));
+    let out = message_signed(&mut f);
+    assert_eq!(out.screen, Screen::MessageResult { page: 0 });
+    assert_eq!(f.address_text(), shown, "the address beside the signature");
+
+    let mut key = [0u8; 40];
+    assert_eq!(
+        decode(shown.as_bytes(), &mut key),
+        Ok((Prefix::Mainnet, Version::PubKey, 32))
+    );
+    assert!(
+        bip340::verify(
+            key[..32].try_into().unwrap(),
+            &personal_message_hash(text.as_bytes()),
+            &unhex_array(f.signature_text()),
+        ),
+        "the signature is not the address's"
+    );
+}
+
 /// A signed message is not shown in more frames than a unit reassembles: a
 /// 3,000-character text takes 69 KasSigner frames, past the 64 a unit
 /// takes, so that card does nothing; the wallet's 15 are shown.
@@ -711,7 +791,7 @@ fn deleting_the_last_text_file_goes_back_to_sign_message() {
         unreachable!()
     };
     let t = 1_000_000_000u64;
-    f.step(answer(dialog::Target::Accept), &mut Live);
+    f.touch(answer(dialog::Target::Accept));
     f.step(Event::Tick { now_us: t }, &mut Live);
     f.step(Event::Press { x, y }, &mut Live);
     let out = f.step(
@@ -1065,4 +1145,31 @@ fn a_testnet_signed_message_is_refused() {
     f.step(scan(), &mut Live);
     f.step(Event::Code(&mainnet), &mut Live);
     assert!(matches!(f.state(), State::MessagePreview { .. }));
+}
+
+/// **A long sealed text leaves no copy in the document, and one opened to be
+/// deleted leaves nothing**: past 1,024 bytes it opens into the lent
+/// document, wiped once checked; for a delete the file read goes too.
+#[test]
+fn a_long_sealed_text_leaves_no_copy() {
+    let text = "Meet at the usual place at nine. ".repeat(40);
+    let text = text.trim_end().as_bytes();
+    assert!(text.len() > 1024);
+    let password = b"Correct-Horse-9";
+    let mut sd = card_with(&[(b"NOTE    TXT", &sealed_text(text, password))]);
+    for trash in [false, true] {
+        let mut mem = Memory::new();
+        let mut f: Flow<'_, 6> = seeded(&mut mem);
+        open_text_file(&mut f, &mut sd, password, trash);
+        if trash {
+            assert!(matches!(f.state(), State::RestoreDelete { .. }));
+        } else {
+            assert_eq!(f.message_text().as_bytes(), text);
+        }
+        drop(f);
+        assert!(mem.document.iter().all(|&b| b == 0), "delete {trash}");
+        if trash {
+            assert!(mem.request.iter().all(|&b| b == 0), "the file read");
+        }
+    }
 }

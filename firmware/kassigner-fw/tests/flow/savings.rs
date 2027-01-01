@@ -626,6 +626,7 @@ fn home_from_a_card_save_lets_the_card_go() {
     press(&mut f, keyboard::Key::Ok);
     run_job(&mut f, &mut sd, Job::Exists);
     assert_eq!(f.state(), State::KpubEncrypt, "ENCRYPT FILE?");
+    read(&mut f);
     f.touch(home_button());
     assert_eq!(f.state(), State::Home);
     assert!(f.savings_address_code().is_none(), "the card let go");
@@ -636,6 +637,7 @@ fn home_from_a_card_save_lets_the_card_go() {
     run_job(&mut f, &mut sd, Job::NextName);
     name_as(&mut f, &mut sd, b"CV0001");
     assert_eq!(f.state(), State::BackupOverwrite);
+    read(&mut f);
     f.touch(home_button());
     assert_eq!(f.state(), State::Home);
     assert!(f.savings_address_code().is_none(), "the card let go");
@@ -689,6 +691,7 @@ fn a_card_is_saved_to_the_sd_card_and_restored() {
     );
     run_job(&mut f, &mut sd, Job::Exists);
     assert_eq!(f.state(), State::KpubEncrypt, "ENCRYPT FILE?");
+    read(&mut f);
     assert_eq!(
         f.touch(answer_at(dialog::Target::Accept)).command,
         Some(Command::Card(Job::Write))
@@ -707,11 +710,13 @@ fn a_card_is_saved_to_the_sd_card_and_restored() {
     assert_eq!(f.typed().0, "CV0002");
     press(&mut f, keyboard::Key::Ok);
     run_job(&mut f, &mut sd, Job::Exists);
+    read(&mut f);
     f.touch(answer_at(dialog::Target::Cancel));
     for _ in 0..2 {
         type_on(&mut f, password);
         press(&mut f, keyboard::Key::Ok);
     }
+    use_typed(&mut f);
     while matches!(f.state(), State::BackupSealing { .. }) {
         f.step(Event::Tick { now_us: t }, &mut Live);
     }
@@ -838,7 +843,7 @@ fn a_card_is_saved_to_the_sd_card_and_restored() {
     let Event::Tap { x, y } = answer(dialog::Target::Accept) else {
         unreachable!()
     };
-    f.step(answer(dialog::Target::Accept), &mut Live);
+    f.touch(answer(dialog::Target::Accept));
     let now_us = f.now_us() + 1_000_000;
     f.step(Event::Tick { now_us }, &mut Live);
     f.step(Event::Press { x, y }, &mut Live);

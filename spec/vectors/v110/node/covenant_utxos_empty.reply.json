@@ -1,0 +1,1 @@
+{"id":7,"method":"getUtxosByCovenantIds","params":{"entries":[],"nextCursor":{"startCovenantId":"c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0","startDaaScore":1002,"startOutpoint":{"index":7,"transactionId":"d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2"},"startScriptPublicKey":"0102aa2033"}}}

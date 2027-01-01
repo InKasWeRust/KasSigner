@@ -339,7 +339,10 @@ impl Coin {
 }
 
 impl RequestBuilder {
-    /// An empty request.
+    /// An empty request, with no change address: until
+    /// [`change_to_account`](Self::change_to_account) or
+    /// [`change_to_group`](Self::change_to_group) names one, everything the
+    /// coins hold over the payments goes to the fee.
     pub fn new() -> RequestBuilder {
         RequestBuilder {
             coins: Vec::new(),
@@ -508,6 +511,10 @@ impl RequestBuilder {
     /// Spend `coin`, a UTXO of `card`, with the key that signs it when the
     /// app knows it, `account`'s receive `index` ([`Card::signer`]): both or
     /// neither. The lock time must be on or after the card's.
+    ///
+    /// Each different card takes a page of the unit's review, which has at
+    /// most 20: with one output and the lock time, 17 cards fit. A build does
+    /// not check it, and the unit refuses one more.
     pub fn spend_card(
         &mut self,
         card: &Card,
@@ -593,7 +600,8 @@ impl RequestBuilder {
 
     /// Everything the coins hold, less the fee, to `address`, a mainnet
     /// address, instead of `pay` and a change: a `22'` spend, or emptying
-    /// an account.
+    /// an account. With a payment on the builder too, before or after, every
+    /// build refuses, `PaymentAndSweep`; a change address is not used.
     pub fn sweep_to(&mut self, address: &str) -> Result<(), Fault> {
         let mut script = [0u8; PAY_TO_SCRIPT_HASH_LEN];
         let n = request::script_of_address(address.as_bytes(), &mut script).map_err(Fault::of)?;
@@ -656,21 +664,25 @@ impl RequestBuilder {
     }
 
     /// Build the KSPT the unit reads, at `fee_rate` sompi a gram but never
-    /// under the minimum relay fee.
+    /// under the minimum relay fee. With no change address, everything over
+    /// the payments goes to the fee: [`Request::fee`] says how much.
     ///
     /// # Errors
     ///
-    /// `ImmatureCoinbase { coin }` first, under a DAA score given
+    /// `PaymentAndSweep` first, for a builder with both; then
+    /// `ImmatureCoinbase { coin }`, under a DAA score given
     /// ([`at_daa_score`](Self::at_daa_score)); then the SDK's
     /// [`RequestError`](kassigner_sdk::request::RequestError): `Empty`,
     /// `TooMany`, `CoinTwice { coin }`, `Watch(..)`, `Multisig(..)`,
     /// `BadHint { coin }`,
     /// `CovenantBound { coin }`, `BadBinding { output }`, `BadChange`,
     /// `NotTheCardsKey { coin }`,
-    /// `CardLocked { coin }`, `BadOwn { output }`, `Dust { output }`,
-    /// `SweepDust`, `Insufficient { have, need }`, `StorageMass { mass }`,
-    /// `ValueOutOfRange`, `Mass`, `Kspt(..)`, `TooLong { len, limit }`.
+    /// `CardLocked { coin }`, `BadOwn { output }`, `NotStandard { output }`,
+    /// `Dust { output }`, `SweepDust`, `Insufficient { have, need }`,
+    /// `StorageMass { mass }`, `ValueOutOfRange`, `Mass`, `Kspt(..)`,
+    /// `TooLong { len, limit }`.
     pub fn build(&self, fee_rate: u64, rates: &Rates, profile: &Profile) -> Result<Request, Fault> {
+        self.pays_or_sweeps()?;
         self.matured()?;
         let p = profile.inner();
         let coins = self.sdk_coins();
@@ -695,6 +707,13 @@ impl RequestBuilder {
     /// [`build`](Self::build) makes, every coin with its whole entry and
     /// every input with its keys' paths, shown to the unit as format `pskb`.
     ///
+    /// For few coins: with one payment and a change, at most 6 of a `44'`
+    /// account or 4 of a 2-of-3 group (3 if one cosigner's signed bundle is
+    /// passed to the next), fewer with more outputs or a larger group. The
+    /// unit refuses more after the scan, as its reply would not fit
+    /// its screen, and no build checks it. Use [`build`](Self::build) for more
+    /// ([`kassigner_sdk::request`]).
+    ///
     /// # Errors
     ///
     /// `NoEntry { coin }` for a coin made without its entry, after
@@ -708,6 +727,7 @@ impl RequestBuilder {
         rates: &Rates,
         profile: &Profile,
     ) -> Result<Request, Fault> {
+        self.pays_or_sweeps()?;
         self.matured()?;
         let details = self.details()?;
         let coins = self.sdk_coins();
@@ -812,6 +832,7 @@ impl RequestBuilder {
         rates: &Rates,
         profile: &Profile,
     ) -> Result<Request, Fault> {
+        self.pays_or_sweeps()?;
         self.matured()?;
         let details = self.details()?;
         let coins = self.sdk_coins();
@@ -840,6 +861,15 @@ impl RequestBuilder {
         .map_err(Fault::of)?;
         out.truncate(r.len);
         Ok(Request::of(out, &r))
+    }
+
+    /// `PaymentAndSweep` for a builder with a payment and a sweep: the sweep
+    /// takes everything, so the payment would be left out unsaid.
+    fn pays_or_sweeps(&self) -> Result<(), Fault> {
+        if self.sweep.is_some() && !self.pays.is_empty() {
+            return Err(Fault("PaymentAndSweep".to_string()));
+        }
+        Ok(())
     }
 
     /// `ImmatureCoinbase { coin }` for the first coin not matured at the
@@ -1053,7 +1083,8 @@ impl Request {
 /// One output of a request, as [`summary`] reads it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OutputSummary {
-    /// The address the output pays, if it has one.
+    /// The mainnet address the output pays, if it has one: none under a script
+    /// version other than 0, which no address names.
     pub address: Option<String>,
     /// The locking script.
     pub script: Vec<u8>,
@@ -1067,15 +1098,16 @@ pub struct OutputSummary {
 }
 
 impl OutputSummary {
-    /// The output paying `value` to `script`, with its address.
-    pub(crate) fn of(script: &[u8], value: u64) -> OutputSummary {
+    /// The output paying `value` to `spk`, with its address.
+    pub(crate) fn of(spk: &ScriptPublicKey<'_>, value: u64) -> OutputSummary {
         let mut text = [0u8; kassigner_kaspa::address::MAX_ADDRESS_LEN];
-        let address = watch::address_of_script(script, &mut text)
-            .ok()
+        let address = (spk.version == 0)
+            .then(|| watch::address_of_script(spk.script, &mut text).ok())
+            .flatten()
             .map(|n| crate::watch::text(&text[..n]));
         OutputSummary {
             address,
-            script: script.to_vec(),
+            script: spk.script.to_vec(),
             value,
             covenant_id: None,
             authorizing_input: None,
@@ -1083,7 +1115,14 @@ impl OutputSummary {
     }
 }
 
-/// What a request or a reply carries, read back.
+/// What a request or a reply carries, read back. Not all of it: a unit's
+/// review shows more, and these are left out:
+///
+/// - a covenant that ends, the one a spent coin is bound to and no output
+///   continues;
+/// - the transaction's payload, which a unit refuses;
+/// - that the outputs are worth more than the inputs, which no node takes:
+///   [`Summary::fee`] is then 0, and `total_out` over `total_in`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Summary {
     /// Inputs.
@@ -1105,14 +1144,16 @@ pub struct Summary {
 }
 
 impl Summary {
-    /// The fee: in less out.
+    /// The fee: in less out, or 0 for outputs worth more than the inputs, a
+    /// transaction that can never be valid.
     pub fn fee(&self) -> u64 {
         self.total_in.saturating_sub(self.total_out)
     }
 }
 
 /// Read `kspt_bytes`, a request or a reply, for what it carries. Nothing
-/// is verified; [`crate::reply::read_reply`] does that.
+/// is verified; [`crate::reply::read_reply`] does that. [`Summary`] says what
+/// is left out.
 ///
 /// # Errors
 ///
@@ -1131,7 +1172,11 @@ pub fn summary(kspt_bytes: &[u8], profile: &Profile) -> Result<Summary, Fault> {
     let mut outputs = Vec::new();
     for output in k.outputs() {
         total_out = total_out.saturating_add(output.value);
-        outputs.push(OutputSummary::of(output.spk, output.value));
+        let spk = ScriptPublicKey {
+            version: output.spk_version,
+            script: output.spk,
+        };
+        outputs.push(OutputSummary::of(&spk, output.value));
     }
     // Each bound output's covenant, from its record.
     for record in k.records() {

@@ -163,7 +163,10 @@ impl<L, C, D, T> Unit<L, C, D, T> {
 static BUS: StaticCell<SharedBus> = StaticCell::new();
 
 /// Core 1's stack, 24 KB, for `rqrr` on the [`PLANE_W`] by [`PLANE_H`]
-/// plane; the guard esp-hal places at its bottom says if it is short.
+/// plane. A decode takes about 16 KB, as on the S3, and the depth does not
+/// grow with the picture: nothing in the decoder calls itself, the sort that
+/// ranks finder patterns included. The guard esp-hal places at its bottom
+/// says if it is short.
 const CORE1_STACK_BYTES: usize = 24 * 1024;
 static mut APP_CORE_STACK: Stack<CORE1_STACK_BYTES> = Stack::new();
 

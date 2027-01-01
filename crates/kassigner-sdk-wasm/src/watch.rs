@@ -12,6 +12,7 @@ use wasm_bindgen::prelude::*;
 
 use kassigner_sdk_host::watch as host;
 
+use crate::number::{self, U32};
 use crate::Fault;
 
 /// A `44'` account, watched through its kpub.
@@ -34,17 +35,23 @@ impl Account {
     /// The key at `chain`/`index`, x only, as hex. `chain` is 0 for
     /// receive, 1 for change.
     #[wasm_bindgen(js_name = publicKey)]
-    pub fn public_key(&self, chain: u32, index: u32) -> Result<String, Fault> {
+    pub fn public_key(&self, chain: U32, index: U32) -> Result<String, Fault> {
+        let chain = number::u32("chain", chain)?;
+        let index = number::u32("index", index)?;
         Ok(self.inner.public_key(chain, index)?)
     }
 
     /// The locking script of `chain`/`index`, to match UTXOs against.
-    pub fn script(&self, chain: u32, index: u32) -> Result<Vec<u8>, Fault> {
+    pub fn script(&self, chain: U32, index: U32) -> Result<Vec<u8>, Fault> {
+        let chain = number::u32("chain", chain)?;
+        let index = number::u32("index", index)?;
         Ok(self.inner.script(chain, index)?)
     }
 
     /// The mainnet address of `chain`/`index`.
-    pub fn address(&self, chain: u32, index: u32) -> Result<String, Fault> {
+    pub fn address(&self, chain: U32, index: U32) -> Result<String, Fault> {
+        let chain = number::u32("chain", chain)?;
+        let index = number::u32("index", index)?;
         Ok(self.inner.address(chain, index)?)
     }
 }
@@ -97,18 +104,27 @@ impl Group {
     }
 
     /// The redeem script at `cosigner`/`chain`/`index`.
-    pub fn redeem(&self, cosigner: u32, chain: u32, index: u32) -> Result<Vec<u8>, Fault> {
+    pub fn redeem(&self, cosigner: U32, chain: U32, index: U32) -> Result<Vec<u8>, Fault> {
+        let cosigner = number::u32("cosigner", cosigner)?;
+        let chain = number::u32("chain", chain)?;
+        let index = number::u32("index", index)?;
         Ok(self.inner.redeem(cosigner, chain, index)?)
     }
 
     /// The locking script at `cosigner`/`chain`/`index`: its script's hash,
     /// or for a group of one key that key.
-    pub fn script(&self, cosigner: u32, chain: u32, index: u32) -> Result<Vec<u8>, Fault> {
+    pub fn script(&self, cosigner: U32, chain: U32, index: U32) -> Result<Vec<u8>, Fault> {
+        let cosigner = number::u32("cosigner", cosigner)?;
+        let chain = number::u32("chain", chain)?;
+        let index = number::u32("index", index)?;
         Ok(self.inner.script(cosigner, chain, index)?)
     }
 
     /// The mainnet address at `cosigner`/`chain`/`index`.
-    pub fn address(&self, cosigner: u32, chain: u32, index: u32) -> Result<String, Fault> {
+    pub fn address(&self, cosigner: U32, chain: U32, index: U32) -> Result<String, Fault> {
+        let cosigner = number::u32("cosigner", cosigner)?;
+        let chain = number::u32("chain", chain)?;
+        let index = number::u32("index", index)?;
         Ok(self.inner.address(cosigner, chain, index)?)
     }
 
@@ -126,10 +142,13 @@ impl Group {
     #[wasm_bindgen(js_name = oneOfOneAddress)]
     pub fn one_of_one_address(
         &self,
-        cosigner: u32,
-        chain: u32,
-        index: u32,
+        cosigner: U32,
+        chain: U32,
+        index: U32,
     ) -> Result<String, Fault> {
+        let cosigner = number::u32("cosigner", cosigner)?;
+        let chain = number::u32("chain", chain)?;
+        let index = number::u32("index", index)?;
         Ok(self.inner.one_of_one_address(cosigner, chain, index)?)
     }
 }

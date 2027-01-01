@@ -98,6 +98,8 @@ pub enum Screen {
     Display { level: u8 },
     /// The volume, 0 to 255.
     Audio { level: u8 },
+    /// Settings' Touch filter, and whether it is on.
+    TouchFilter { on: bool },
     /// Settings' About: the verification screen with the unit's name, so the
     /// hash can be compared without a reboot.
     About(brand::Check),
@@ -128,10 +130,18 @@ pub enum Screen {
     ImportExport,
     /// Backup to SD's warning.
     BackupWarning,
+    /// USE THIS PASSPHRASE? or, with `password`, USE THIS PASSWORD?. Its text
+    /// is a secret and never here, where a console would print it: drawn from
+    /// [`Flow::typed`].
+    UseTyped { password: bool },
     /// Overwrite `name`, or not.
     BackupOverwrite { name: card::FileName },
     /// The seed being sealed: `done` of `total` rounds.
     BackupSealing { done: u32, total: u32 },
+    /// Check this backup?, for a file or the backup in a photo (`photo`).
+    ReopenAsk { photo: bool },
+    /// Why the backup was not checked: TRY AGAIN or BACK.
+    ReopenFailed(Outcome),
     /// SELECT BACKUP: `count` backups named by [`Flow::backups`], and
     /// `extra` more files than the list holds.
     RestoreList {
@@ -176,11 +186,12 @@ pub enum Screen {
     /// The private key as a code, drawn from `Flow::key_code`.
     PrivateKeyQr { change: bool, index: u32 },
     /// Master, Kaspa or Account key in one text form, as text from
-    /// [`Flow::key_text`]; `account` is Account key's number.
+    /// [`Flow::key_text`]; `account` is Account key's number, kept off the
+    /// console as [`Screen::KeyWarn`]'s is.
     Kprv {
         level: KeyLevel,
         form: KeyForm,
-        account: u32,
+        account: Hidden<u32>,
     },
     /// That key as a code, drawn from `Flow::key_code`.
     KprvQr { level: KeyLevel, form: KeyForm },
@@ -295,8 +306,8 @@ pub enum Screen {
     /// The kpub, frame `frame` of `frames`; public, but drawn from the flow
     /// too.
     KpubQr { frame: u8, frames: u8 },
-    /// KPUB EXPORTED.
-    KpubExported,
+    /// KPUB EXPORTED: Save to SD, dimmed without `save`, or Back to QR.
+    KpubExported { save: bool },
     /// ENCRYPT FILE?
     KpubEncrypt,
     /// The warning before a seed's backup is saved with no password.
@@ -400,10 +411,51 @@ pub enum Screen {
 }
 
 impl Screen {
+    /// Whether this screen has a keyboard, a number pad or the dice, where a
+    /// tap counts at the point the finger landed (see the flow's "Taps").
+    pub const fn has_keys(&self) -> bool {
+        matches!(
+            self,
+            Screen::Keyboard { .. }
+                | Screen::Words { .. }
+                | Screen::AddressIndex { .. }
+                | Screen::AccountNumber { .. }
+                | Screen::Bip85Index { .. }
+                | Screen::Dice { .. }
+        )
+    }
+
+    /// Whether this is another keyboard than `was`, a screen of the same kind:
+    /// another page, another thing typed, which the title says, or another
+    /// word. It is then drawn whole. Any other change on a keyboard or a
+    /// number pad is what a key did to the line and to the keys that act.
+    pub fn another_keyboard(&self, was: &Screen) -> bool {
+        match (was, self) {
+            (
+                Screen::Keyboard {
+                    typing: t, page: p, ..
+                },
+                Screen::Keyboard { typing, page, .. },
+            ) => (t, p) != (typing, page),
+            (
+                Screen::Words {
+                    action: a,
+                    pos: p,
+                    of: n,
+                    ..
+                },
+                Screen::Words {
+                    action, pos, of, ..
+                },
+            ) => (a, p, n) != (action, pos, of),
+            _ => false,
+        }
+    }
+
     /// Whether drawing this screen puts a secret on the panel: a seed's
     /// words (shown, checked or typed), a SeedQR or the words as text, a
-    /// kprv or private key, a steganography descriptor or hint, or a
-    /// keyboard typing a secret.
+    /// kprv or private key, a steganography descriptor or hint, a passphrase
+    /// or password typed twice, or a keyboard typing a secret.
     ///
     /// Drawing one leaves the secret below the caller's frame, as pixels in
     /// the band it was composed in and in the encoder's scratch, so the loop
@@ -425,15 +477,17 @@ impl Screen {
             | Screen::KprvQr { .. }
             | Screen::PrivateKey { .. }
             | Screen::PrivateKeyQr { .. }
+            | Screen::UseTyped { .. }
             | Screen::StegoPreview
             | Screen::StegoConfirm { .. }
             | Screen::StegoHintShown
             // A BIP85 child's index is a secret too (`Flow::forget_index`).
             | Screen::Bip85 { .. }
             | Screen::Bip85Index { .. }
-            // And so are an address's index and an account's number.
-            | Screen::AddressIndex { .. }
-            | Screen::AccountNumber { .. } => true,
+            // And so is an account's number. An address's index is not, but
+            // its keypad's digits are held where a child's are.
+            | Screen::AccountNumber { .. }
+            | Screen::AddressIndex { .. } => true,
             // Account key's question shows that number, in the path.
             Screen::KeyWarn { key, .. } => matches!(key, Warned::Account),
             Screen::Keyboard { typing, .. } => typing.secret(),
@@ -466,6 +520,7 @@ impl Screen {
             | Screen::Deleting { .. }
             | Screen::Display { .. }
             | Screen::Audio { .. }
+            | Screen::TouchFilter { .. }
             | Screen::About(_)
             | Screen::CameraTune { .. }
             | Screen::Card { .. }
@@ -484,6 +539,8 @@ impl Screen {
             | Screen::BackupWarning
             | Screen::BackupOverwrite { .. }
             | Screen::BackupSealing { .. }
+            | Screen::ReopenAsk { .. }
+            | Screen::ReopenFailed(_)
             | Screen::RestoreList { .. }
             | Screen::RestoreOpening { .. }
             | Screen::WordCount { .. }
@@ -516,7 +573,7 @@ impl Screen {
             | Screen::KpubFormat
             | Screen::KpubMode
             | Screen::KpubQr { .. }
-            | Screen::KpubExported
+            | Screen::KpubExported { .. }
             | Screen::KpubEncrypt
             | Screen::BackupNoPassword { .. }
             | Screen::KpubScanned

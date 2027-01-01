@@ -170,6 +170,7 @@ pub fn merge_replies(
 ///
 /// `NotTheRequest`, `Unverified(...)` as [`read_reply`];
 /// `Signatures { input, have, need }` for an input short of its threshold,
+/// `Budget { input }`, `Mass`, `StorageMass { mass }`,
 /// `FeeTooLow { fee, minimum }`, `Dust { output }`, `Redeem { input }`,
 /// `Unspendable { input }`.
 #[uniffi::export]

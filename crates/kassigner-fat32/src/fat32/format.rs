@@ -24,16 +24,15 @@ use super::*;
 /// A card that accepts a write has not necessarily kept it: a driver's write
 /// sees only the data-response token and the busy release, both of which a
 /// card can give for a write it then discards. A mismatch is the error
-/// `label` names, so a failure says which structure did not stick.
+/// `label` names, so a failure says which structure did not stick. A read the
+/// card fails is tried once more.
 pub fn verify_sector<D: BlockDevice>(
     dev: &mut D,
     sector: u32,
     expect: &[u8; 512],
     label: &'static str,
 ) -> Result<(), Fat32Error> {
-    let mut back = [0u8; 512];
-    dev.read(sector, &mut back)?;
-    if back != *expect {
+    if read_back(dev, sector)? != *expect {
         return Err(Fat32Error::Format(label));
     }
     Ok(())
@@ -78,6 +77,25 @@ pub fn csd_sectors(csd: &[u8; 16]) -> Result<u32, Fat32Error> {
                 .checked_mul(per_block)
                 .ok_or(Fat32Error::Format("CSD capacity overflow"))
         }
+        _ => Err(Fat32Error::Format("Unknown CSD version")),
+    }
+}
+
+/// Whether a card takes a block's number (true) or its byte offset, from the
+/// CSD's structure: 1 is high capacity, 0 standard. For every board's driver.
+///
+/// Bit 30 of the OCR says the same, but no CRC covers that reply, and one bit
+/// read wrong sends every block but 0 to another sector. The CSD's reply has a
+/// CRC, which the driver checks before it asks here.
+///
+/// # Errors
+///
+/// Any other structure, or a structure 0 [`csd_sectors`] cannot read: a line
+/// stuck low gives zeros, which have that structure and a right CRC.
+pub fn csd_by_block(csd: &[u8; 16]) -> Result<bool, Fat32Error> {
+    match csd[0] >> 6 {
+        1 => Ok(true),
+        0 => csd_sectors(csd).map(|_| false),
         _ => Err(Fat32Error::Format("Unknown CSD version")),
     }
 }
@@ -273,18 +291,24 @@ pub fn do_format_fat32<D: BlockDevice>(dev: &mut D) -> Result<(), Fat32Error> {
         dev.write(data_start + i, &zeros)?;
     }
 
-    // Read back every structure that decides whether the card is usable,
-    // the last FAT sector included (a partial clear leaves it stale).
-    // Checked early and at the end, so a write later lost looks different
-    // from one never kept.
-    verify_sector(dev, 0, &bpb, "Verify BPB")?;
-    verify_sector(dev, 6, &bpb, "Verify BPB backup")?;
-    verify_sector(dev, 1, &fsinfo, "Verify FSInfo")?;
-    verify_sector(dev, fat1_start, &fat_first, "Verify FAT1")?;
-    verify_sector(dev, fat2_start, &fat_first, "Verify FAT2")?;
-    verify_sector(dev, fat1_start + fat_size - 1, &zeros, "Verify FAT1 tail")?;
-    verify_sector(dev, fat2_start + fat_size - 1, &zeros, "Verify FAT2 tail")?;
-    verify_sector(dev, data_start, &zeros, "Verify root")?;
+    // Read back every sector written, all of them from 0 to the root's last:
+    // a card can lose one write among thousands. Sector 0 was also checked
+    // early, so there a write lost later looks different from one never kept.
+    for s in 0..data_start + sectors_per_cluster as u32 {
+        let (expect, label) = match s {
+            0 => (&bpb, "Verify BPB"),
+            1 => (&fsinfo, "Verify FSInfo"),
+            6 => (&bpb, "Verify BPB backup"),
+            7 => (&fsinfo, "Verify FSInfo backup"),
+            _ if s < fat1_start => (&zeros, "Verify reserved"),
+            _ if s == fat1_start => (&fat_first, "Verify FAT1"),
+            _ if s < fat2_start => (&zeros, "Verify FAT1 tail"),
+            _ if s == fat2_start => (&fat_first, "Verify FAT2"),
+            _ if s < data_start => (&zeros, "Verify FAT2 tail"),
+            _ => (&zeros, "Verify root"),
+        };
+        verify_sector(dev, s, expect, label)?;
+    }
 
     Ok(())
 }

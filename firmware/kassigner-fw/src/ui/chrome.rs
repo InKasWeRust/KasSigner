@@ -19,8 +19,9 @@
 //! is drawn as.
 //!
 //! Positions are in the design's 320 by 240 pixels, through a [`Scale`].
-//! Each tappable thing has one function saying where it is, which drawing
-//! and touch both call.
+//! Each tappable thing has one function saying where a touch on it counts.
+//! What is drawn there is the same place, or one inside it: the buttons'
+//! pictures and a list's rows are smaller than their touch.
 
 use super::band::Band;
 use super::color::{ACCENT, CARD, SHADOW_EDGE, SHADOW_FACE, SHADOW_TEXT, TEAL, TEAL_DARK, TEXT};

@@ -19,7 +19,7 @@ edition = "2021"
 license = "MPL-2.0"
 repository = "https://github.com/InKasWeRust/KasSigner"
 description = "KasSigner's companion SDK for Swift, Kotlin and Python, over a C ABI."
-keywords = ["kaspa", "kassigner", "ffi", "hardware-wallet", "air-gap"]
+keywords = ["kaspa", "kassigner", "ffi", "air-gap"]
 categories = ["cryptography::cryptocurrencies"]
 rust-version.workspace = true
 

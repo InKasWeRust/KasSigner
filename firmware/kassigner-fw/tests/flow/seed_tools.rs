@@ -29,12 +29,12 @@ const WORD_KEYS: keyboard::Mode = keyboard::Mode::Word {
 };
 
 /// A tap on the word keyboard's `k`.
-fn word_key(k: keyboard::Key) -> Event<'static> {
+pub(crate) fn word_key(k: keyboard::Key) -> Event<'static> {
     tap_in(keyboard::zone_in(SCALE, 0, WORD_KEYS, keyboard::Target::Key(k)).expect("on the grid"))
 }
 
 /// Type `word` on the word keyboard and take it with OK.
-fn type_word<const N: usize>(f: &mut Flow<'_, N>, word: &str) {
+pub(crate) fn type_word<const N: usize>(f: &mut Flow<'_, N>, word: &str) {
     for c in word.bytes() {
         f.step(word_key(keyboard::Key::Char(c)), &mut Live);
     }
@@ -177,9 +177,99 @@ fn words_are_imported_and_a_wrong_one_is_fixed_in_place() {
     ));
 }
 
+/// Seed Tools' row `tool`, a word tool, from the home grid, for `words`.
+pub(crate) fn word_tool<const N: usize>(f: &mut Flow<'_, N>, tool: usize, words: u8) {
+    use kassigner_fw::ui::words::{count_zone, Target};
+    seed_tool(f, tool);
+    f.step(
+        tap_in(count_zone(SCALE, Target::Words(words)).unwrap()),
+        &mut Live,
+    );
+}
+
+/// A tap on Calc Last Word's last word screen.
+pub(crate) fn on_last(t: kassigner_fw::ui::words::Target) -> Event<'static> {
+    tap_in(kassigner_fw::ui::words::last_zone(SCALE, t).expect("on the last word's screen"))
+}
+
+/// **Right stops at the last word of a phrase that fails its checksum**, for
+/// 12 words and 24: there is no place past it to type in. The last word
+/// stays, flagged, and typed over it completes the seed.
+#[test]
+fn right_stops_at_the_last_word_of_an_import() {
+    use kassigner_fw::flow::WordsFor;
+    for (n, last) in [(12u8, "about"), (24, "art")] {
+        let mut mem = Memory::new();
+        let mut f: Flow<'_, 6> = booted(&mut mem, &[]);
+        word_tool(&mut f, 2, n);
+        for _ in 0..n {
+            type_word(&mut f, "abandon");
+        }
+        for _ in 0..3 {
+            let out = f.step(word_key(keyboard::Key::Right), &mut Live);
+            let Screen::Words {
+                action: WordsFor::Import,
+                pos,
+                of,
+                filled,
+                invalid: true,
+                ..
+            } = out.screen
+            else {
+                panic!("{:?}", out.screen);
+            };
+            assert_eq!((pos, of, filled), (n - 1, n, n), "the last place");
+            assert_eq!(f.typed().0, "abandon", "its word");
+        }
+        for _ in 0.."abandon".len() {
+            f.step(word_key(keyboard::Key::Delete), &mut Live);
+        }
+        type_word(&mut f, last);
+        assert_eq!(f.state(), State::Passphrase { page: 0 }, "{n} words");
+    }
+}
+
+/// **The same in Calc Last Word**, whose last typed place is the one before
+/// the word it works out: Back from the last word and Right, over and over,
+/// goes no further than that place, for 12 words and 24.
+#[test]
+fn right_stops_at_the_last_word_typed_for_calc_last_word() {
+    use kassigner_fw::flow::WordsFor;
+    use kassigner_fw::ui::words::Target;
+    for n in [12u8, 24] {
+        let mut mem = Memory::new();
+        let mut f: Flow<'_, 6> = booted(&mut mem, &[]);
+        word_tool(&mut f, 6, n);
+        for _ in 0..n - 1 {
+            type_word(&mut f, "abandon");
+        }
+        for _ in 0..3 {
+            assert_eq!(f.state(), State::LastWord { choice: 0 });
+            f.step(on_last(Target::Nav(Nav::Back)), &mut Live);
+            for _ in 0..3 {
+                let out = f.step(word_key(keyboard::Key::Right), &mut Live);
+                let Screen::Words {
+                    action: WordsFor::LastWord,
+                    pos,
+                    of,
+                    filled,
+                    ..
+                } = out.screen
+                else {
+                    panic!("{:?}", out.screen);
+                };
+                assert_eq!((pos, of, filled), (n - 2, n - 1, n - 1), "{n} words");
+                assert_eq!(f.typed().0, "abandon", "its word");
+            }
+            f.step(word_key(keyboard::Key::Ok), &mut Live);
+        }
+    }
+}
+
 /// Calc Last Word: after 11 words the screen opens on the first valid last
 /// word; the arrows step and wrap, the choice not on the printed screen; OK
-/// stores the 11 words and that one.
+/// takes the 11 words and that one, and goes on as a dice seed does: its
+/// words shown, BACKUP CHECK, then its passphrase. LATER stores it marked.
 #[test]
 fn the_last_word_is_chosen_from_every_valid_one() {
     use kassigner_fw::flow::WordsFor;
@@ -227,20 +317,74 @@ fn the_last_word_is_chosen_from_every_valid_one() {
     assert_eq!(f.state(), State::LastWord { choice: 2 });
 
     f.step(tap_in(last_zone(SCALE, Target::Ok).unwrap()), &mut Live);
-    assert_eq!(f.state(), State::Passphrase { page: 0 });
-    f.step(no_passphrase(), &mut Live);
-    opened(&mut f);
     let mut all = first.clone();
     all.push(bip39::last_word(&first, 2).unwrap());
     let chosen = bip39::from_indices(&all).unwrap();
+    words_through(&mut f, &chosen);
+    assert_eq!(f.state(), State::BackupAsk { by: Check::Words });
+    f.touch(answer(dialog::Target::Accept));
+    assert_eq!(f.state(), State::Passphrase { page: 0 });
+    assert_eq!(f.seed_count(), 0, "nothing stored until then");
+    f.step(no_passphrase(), &mut Live);
+    opened(&mut f);
+    assert!(!in_use_backed(&f), "LATER: no backup yet");
     let mut scratch = vec![0u8; bip39::scratch_for(0)];
     let expected = Wallet::open(&Slot::mnemonic(chosen, b"").unwrap(), &mut scratch).unwrap();
     assert_eq!(f.fingerprint(), Some(expected.fingerprint()));
 }
 
+/// Calc Last Word's seed checked before its passphrase goes in as backed up,
+/// here with 24 words. Back from its words is the menu the tool is on, Seed
+/// Tools' second page, and drops the seed, as Home does.
+#[test]
+fn a_calculated_last_word_is_checked_or_dropped() {
+    use kassigner_fw::ui::words::Target;
+    let first = [0u16; 23];
+    let mut all = first.to_vec();
+    all.push(bip39::last_word(&first, 0).unwrap());
+    let seed = bip39::from_indices(&all).unwrap();
+    let shown = |f: &mut Flow<'_, 6>| {
+        word_tool(f, 6, 24);
+        for _ in 0..23 {
+            type_word(f, "abandon");
+        }
+        f.step(on_last(Target::Ok), &mut Live);
+        assert_eq!(f.state(), State::ShowWords { pos: 0 });
+    };
+
+    let mut mem = Memory::new();
+    let mut f: Flow<'_, 6> = booted(&mut mem, &[]);
+    shown(&mut f);
+    f.touch(back_button());
+    assert_eq!(
+        f.state(),
+        State::Menu {
+            menu: MenuId::SeedTools,
+            page: 1
+        },
+        "where Calc Last Word is"
+    );
+    assert!(!f.holds_secret(), "dropped");
+    f.step(home_button(), &mut Live);
+
+    shown(&mut f);
+    f.touch(home_button());
+    assert_eq!(f.state(), State::Home);
+    assert!(!f.holds_secret(), "dropped");
+
+    shown(&mut f);
+    words_through(&mut f, &seed);
+    f.touch(answer(dialog::Target::Cancel));
+    pass_check(&mut f, &seed);
+    assert_eq!(f.state(), State::Passphrase { page: 0 });
+    f.step(no_passphrase(), &mut Live);
+    opened(&mut f);
+    assert!(in_use_backed(&f), "checked: a backup");
+}
+
 /// 99 rolls that look like dice: every face at least 12 times (over eight
 /// percent), no long runs.
-fn fair_rolls() -> Vec<u8> {
+pub(crate) fn fair_rolls() -> Vec<u8> {
     let mut x: u32 = 0x1234_5678;
     (0..kassigner_fw::flow::DICE_ROLLS_12)
         .map(|_| {
@@ -251,7 +395,7 @@ fn fair_rolls() -> Vec<u8> {
 }
 
 /// A tap on the dice screen's `t`.
-fn on_dice(t: kassigner_fw::ui::dice::Target, rolled: usize) -> Event<'static> {
+pub(crate) fn on_dice(t: kassigner_fw::ui::dice::Target, rolled: usize) -> Event<'static> {
     tap_in(kassigner_fw::ui::dice::zone(SCALE, rolled, t).expect("on the dice screen"))
 }
 
@@ -735,7 +879,7 @@ fn a_dice_seed_put_off_and_dropped_marks_nothing_after_it() {
 
 /// `n` rolls with face 6 seen `sixes` times, spread out, the other five
 /// faces in turn: no runs, every other face well over eight percent.
-fn rolls_with_sixes(n: usize, sixes: usize) -> Vec<u8> {
+pub(crate) fn rolls_with_sixes(n: usize, sixes: usize) -> Vec<u8> {
     let mut rolls: Vec<u8> = (0..n - sixes).map(|i| (i % 5) as u8 + 1).collect();
     for k in 0..sixes {
         rolls.insert(k * (n / sixes), 6);
@@ -744,7 +888,7 @@ fn rolls_with_sixes(n: usize, sixes: usize) -> Vec<u8> {
 }
 
 /// Dice Seed for `words`, each of `rolls` tapped.
-fn rolled(f: &mut Flow<'_, 6>, words: u8, rolls: &[u8]) {
+pub(crate) fn rolled(f: &mut Flow<'_, 6>, words: u8, rolls: &[u8]) {
     use kassigner_fw::ui::dice::Target;
     use kassigner_fw::ui::words::{count_zone, Target as Count};
     seed_tool(f, 1);

@@ -9,10 +9,16 @@
 //! [`crate::reply`] handle a KSPT, under the same rules
 //! ([`kassigner_protocol::check`]).
 //!
-//! [`prepare`] refuses what a unit would and writes the derivation hints
-//! rusty-kaspa 2.3.0 leaves out; without one, a unit searches up to a thousand
-//! keys a chain for an input. A `22'` input gets none: the app holds only its
-//! address.
+//! [`prepare`] refuses what those rules refuse, as a unit would, and writes
+//! the derivation hints rusty-kaspa 2.3.0 leaves out. Some things are refused
+//! by the unit, not by [`prepare`]: a transaction payload; a storage mass over
+//! a block's limit
+//! ([`BLOCK_STORAGE_MASS_LIMIT`](kassigner_kaspa::mass::BLOCK_STORAGE_MASS_LIMIT)),
+//! as 10 KAS into an output of 0.01 has; more than 20 pages of review; and a
+//! reply too long for its screen ([`crate::request`] says how many coins a
+//! bundle can spend). Without a hint, a unit searches
+//! up to a thousand keys a chain for an input. A `22'` input gets none: the
+//! app holds only its address.
 //!
 //! [`crate::reply::finish`] writes the unlocking scripts, not rusty-kaspa's
 //! finalizer, which knows no card and makes an input with no sequence final.
@@ -588,8 +594,10 @@ pub fn read_signed<'s>(
 ///
 /// # Errors
 ///
-/// `Check(BadSignature)` for a copy of another transaction;
-/// `NotOneTransaction { count: 0 }` for none; the rest as [`merge`].
+/// `Check(BadSignature)` for a copy of another transaction with a signature
+/// on it; `NotOneTransaction { count: 0 }` for no copies; the rest as
+/// [`merge`]. A copy with no signature is not refused for its transaction,
+/// as there.
 pub fn merge_signed<'s>(
     copies: &[&[u8]],
     profile: &Profile,
@@ -647,12 +655,17 @@ impl SuppliedRedeem {
 /// are verified over the request's transaction; a KCC-3 redeem script a reply
 /// supplies goes in with them.
 ///
+/// A reply's transaction is not compared with the request's: its signatures
+/// are what is held to it. So a bundle with no signature is not refused for
+/// being of another transaction, as [`read`] refuses it: it adds no signature,
+/// and at most a KCC-3 redeem script the request's coin commits to.
+///
 /// # Errors
 ///
-/// As [`read`] for what does not read and for `Check`, a reply to another
-/// transaction being `Check(BadSignature)`; `Redeem` for a supplied redeem
-/// script the coin does not commit to; `Edit(SameKeyTwice)` for a key signing
-/// twice; the rest as [`BundleError`].
+/// As [`read`] for what does not read and for `Check`; a signed reply to
+/// another transaction is `Check(BadSignature)`, not `NotTheRequest`; `Redeem`
+/// for a supplied redeem script the coin does not commit to;
+/// `Edit(SameKeyTwice)` for a key signing twice; the rest as [`BundleError`].
 pub fn merge<'s>(
     request: &[u8],
     replies: &[&[u8]],
@@ -702,8 +715,9 @@ fn merge_into<'s>(
     if ni > profile.max_inputs {
         return Err(BundleError::ScratchTooSmall("profile"));
     }
-    // Copied out: each reply is decoded into the one buffer in turn. A reply to
-    // another request fails to verify.
+    // Copied out: each reply is decoded into the one buffer in turn. A signed
+    // reply to another request fails to verify; an unsigned one adds no
+    // signature.
     let mut n = 0usize;
     let mut supplied = 0usize;
     for reply in replies {

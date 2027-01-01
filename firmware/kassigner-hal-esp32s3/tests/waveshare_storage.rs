@@ -23,8 +23,8 @@
 use kassigner_fat32::block::{BlockDevice, Error, BLOCK_SIZE};
 use kassigner_fat32::fat32::{csd_plausible, csd_sectors};
 
-/// An unknown card size is not an empty card: a card that did not answer
-/// CMD9 leaves `blocks()` zero, which means unchecked. Empty would refuse
+/// An unknown card size is not an empty card: a size no FAT32 volume could
+/// have leaves `blocks()` zero, which means unchecked. Empty would refuse
 /// every access on a card that works.
 #[test]
 fn an_unknown_size_skips_the_bounds_check() {

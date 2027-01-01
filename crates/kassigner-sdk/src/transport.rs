@@ -9,7 +9,9 @@
 //!
 //! A request that fits one code up to version 6 goes as that bare code; past
 //! that, in the unit's frames ([`kassigner_protocol::frame`]), whose headers
-//! carry the payload's digest so two transmissions never mix. [`Codes::plan`]
+//! carry the payload's digest so two transmissions never mix. A text to sign
+//! that a unit would take for something else goes in one frame, however short
+//! ([`crate::message::codes`]). [`Codes::plan`]
 //! takes the smallest version from 6 to 9 that needs at most five frames, else
 //! version 9. A payload one denser code would hold still goes as version-6
 //! frames, which a unit reads off a phone in poor light sooner. Codes come from
@@ -135,6 +137,23 @@ impl Codes {
             bytes_per_frame: payload_per_frame(version),
             bare: false,
         })
+    }
+
+    /// A bare code's payload in one frame instead, still one code: for a
+    /// text a unit would take for something else by how it begins. Any other
+    /// plan as it is.
+    pub(crate) fn in_a_frame(self) -> Codes {
+        // The longest bare payload is a version-6 code's, and a frame's
+        // header more fits version 7.
+        match kassigner_qr::select_version(self.bytes_per_frame + FIRST_HEADER_LEN) {
+            Some(version) if self.bare => Codes {
+                version,
+                bytes_per_frame: payload_per_frame(version),
+                bare: false,
+                ..self
+            },
+            _ => self,
+        }
     }
 
     /// Milliseconds each code stays on the screen, by version:
@@ -313,6 +332,11 @@ impl<'a> Reader<'a> {
     /// held frame with other bytes, a set whose digest is wrong). The last two
     /// reset the reader, as on a unit.
     pub fn take(&mut self, code: &[u8], max_frames: usize) -> Result<Progress, TransportError> {
+        // Shorter than a frame's header and not the beginning of one:
+        // something else in view. No bare reply is this short either.
+        if code.len() < HEADER_LEN && code.first() != Some(&frame::MAGIC) {
+            return Ok(Progress::NotAReply);
+        }
         if code.starts_with(&kspt::MAGIC) || code.starts_with(kassigner_kaspa::pskb::MAGIC) {
             // A bare reply: whole in one code, held as it came.
             let held = self

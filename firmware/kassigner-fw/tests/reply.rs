@@ -662,6 +662,24 @@ fn a_kspt_replys_signatures_are_counted_as_v107_counted_them() {
         }
     );
 
+    // One more than it needs still counts as what it needs.
+    let digest = {
+        let mut req = request(
+            &[In {
+                amount: 100_000 * KAS,
+                spk: &spk,
+                redeem: &redeem,
+                sigs: &[],
+            }],
+            &[(90_000 * KAS, &spk)],
+        );
+        req.extend_from_slice(&input_hint(0, 0, 0, 0));
+        kspt_digest(&req, 0)
+    };
+    let all = SIG_HASH_ALL.to_u8();
+    let extra = count(&[(0, all, theirs), (1, all, signed_by(digest, &b, FIRST))]);
+    assert_eq!(extra, last, "three signatures on a 2-of-3");
+
     // Summed over the inputs: a multisig's two, and one for a single key's.
     let mut both = request(
         &[
@@ -1182,6 +1200,76 @@ fn a_pskb_replys_signatures_are_verified_on_read_back() {
                 position: 0
             })
         );
+    });
+}
+
+/// **A cosigner's signature is verified as it goes out too**, as a KSPT
+/// reply's is: checked on arrival, one that is not the same in the reply is
+/// refused.
+#[test]
+fn a_cosigners_signature_is_verified_on_read_back() {
+    let (a, b, c) = (hd(1), hd(2), hd(3));
+    let redeem = multisig(2, &[&a, &b, &c], FIRST);
+    let spk = p2sh(&redeem);
+    let recorded = derivation(b.signing_key(FIRST).unwrap().public_key(), FIRST_PATH);
+    let with = |partial: &str| {
+        bundle(&[bundle_tx(
+            &[PIn {
+                amount: 100_000 * KAS,
+                spk: &spk,
+                redeem: Some(&redeem),
+                sighash: Some(1),
+                partial,
+                derivations: &recorded,
+            }],
+            &[(90_000 * KAS, &spk)],
+        )])
+    };
+    let member = format!(
+        "\"{}\":{{\"schnorr\":\"",
+        hex(a.signing_key(FIRST).unwrap().public_key())
+    );
+    let signature = hex(&signed_by(pskb_digest(&with(""), 0), &a, FIRST));
+    let doc = with(&format!("{member}{signature}\"}}"));
+    with_pskb(&doc, |s| {
+        let (r, out) = pskb_reply(s, &doc, &b).expect("reply");
+        let read = |reply: &[u8]| {
+            let keys = Keyring::new(&b).expect("keyring");
+            let mut document = vec![0u8; reply.len()];
+            let mut scripts = [0u8; 2048];
+            let mut redeem = [0u8; 512];
+            let (mut ins, mut outs) = arrays();
+            reply::verify_pskb(
+                reply,
+                s.transaction(),
+                &keys,
+                r.signed,
+                reply::ReadBack {
+                    document: &mut document,
+                    scripts: &mut scripts,
+                    redeem: &mut redeem,
+                    inputs: &mut ins,
+                    outputs: &mut outs,
+                },
+            )
+            .map(|_| ())
+        };
+        assert_eq!(read(&out), Ok(()));
+        let text = unwrap(&out);
+        let at = text.find(&member).expect("the cosigner's") + member.len();
+        for digit in [0, 63, 64, 127] {
+            let mut bent = text.clone();
+            let was = &text[at + digit..at + digit + 1];
+            bent.replace_range(
+                at + digit..at + digit + 1,
+                if was == "0" { "1" } else { "0" },
+            );
+            assert_eq!(
+                read(&envelope_of(bent.as_bytes())),
+                Err(reply::Unverified::DoesNotParse),
+                "digit {digit}"
+            );
+        }
     });
 }
 
@@ -1980,6 +2068,91 @@ fn a_bundles_signatures_are_checked_on_arrival() {
             "{partial}"
         );
     }
+}
+
+/// Every signature a KSPT's input holds is checked, not only the first: a
+/// 3-of-3 with a cosigner's good one and then another's bad one is refused
+/// in the plan, and taken with both good.
+#[test]
+fn a_bad_signature_after_a_good_one_is_refused_in_a_kspt() {
+    let (a, b, c) = (hd(1), hd(2), hd(3));
+    let redeem = multisig(3, &[&a, &b, &c], FIRST);
+    let spk = p2sh(&redeem);
+    let with = |sigs: &[(u8, u8, [u8; 64])]| {
+        let mut req = request(
+            &[In {
+                amount: 100_000 * KAS,
+                spk: &spk,
+                redeem: &redeem,
+                sigs,
+            }],
+            &[(90_000 * KAS, &spk)],
+        );
+        req.extend_from_slice(&input_hint(0, 0, 0, 0));
+        req
+    };
+    let digest = kspt_digest(&with(&[]), 0);
+    let all = SIG_HASH_ALL.to_u8();
+    let first = (0, all, signed_by(digest, &a, FIRST));
+    let second = signed_by(digest, &b, FIRST);
+    let plan = |req: &[u8]| with_kspt_unconfirmed(req, |s, k| kspt_plan(s, k, &c, 14_528));
+
+    assert!(
+        plan(&with(&[first, (1, all, second)])).is_ok(),
+        "both cosigners' verify"
+    );
+    let mut bent = second;
+    bent[10] ^= 1;
+    assert_eq!(
+        plan(&with(&[first, (1, all, bent)])).err(),
+        Some(Error::BadSignature { input: 0 })
+    );
+}
+
+/// [`a_bad_signature_after_a_good_one_is_refused_in_a_kspt`] for a bundle,
+/// whose reply's read-back verifies only the unit's own signatures.
+#[test]
+fn a_bad_signature_after_a_good_one_is_refused_in_a_bundle() {
+    let (a, b, c) = (hd(1), hd(2), hd(3));
+    let redeem = multisig(3, &[&a, &b, &c], FIRST);
+    let spk = p2sh(&redeem);
+    let recorded = derivation(c.signing_key(FIRST).unwrap().public_key(), FIRST_PATH);
+    let with = |partial: &str| {
+        bundle(&[bundle_tx(
+            &[PIn {
+                amount: 100_000 * KAS,
+                spk: &spk,
+                redeem: Some(&redeem),
+                sighash: Some(1),
+                partial,
+                derivations: &recorded,
+            }],
+            &[(90_000 * KAS, &spk)],
+        )])
+    };
+    let digest = pskb_digest(&with(""), 0);
+    let member = |w: &Wallet, sig: &[u8; 64]| {
+        let key = w.signing_key(FIRST).unwrap();
+        format!(
+            "\"{}\":{{\"schnorr\":\"{}\"}}",
+            hex(key.public_key()),
+            hex(sig)
+        )
+    };
+    let first = member(&a, &signed_by(digest, &a, FIRST));
+    let second = signed_by(digest, &b, FIRST);
+    let plan = |doc: &[u8]| with_pskb_unconfirmed(doc, |s| pskb_plan(s, doc, &c, 1 << 20));
+
+    assert!(
+        plan(&with(&format!("{first},{}", member(&b, &second)))).is_ok(),
+        "both cosigners' verify"
+    );
+    let mut bent = second;
+    bent[10] ^= 1;
+    assert_eq!(
+        plan(&with(&format!("{first},{}", member(&b, &bent)))).err(),
+        Some(Error::BadSignature { input: 0 })
+    );
 }
 
 /// A version 0 multisig input committing fewer signature operations than keys
@@ -3237,7 +3410,8 @@ fn a_card_claim_is_planned_signed_and_read_back() {
             let plan = kspt_plan(s, k, w, 1 << 20).expect("planned");
             assert_eq!((plan.signatures, plan.inputs, plan.group), (1, 1, None));
             assert_eq!(plan.second, u32::from(position));
-            let (_, out) = kspt_reply(s, k, w).expect("signed");
+            let (r, out) = kspt_reply(s, k, w).expect("signed");
+            assert_eq!((r.signed, r.second), (1, u32::from(position)), "as signed");
             let sigs = sigs_on(&out, 0);
             assert_eq!(sigs.len(), 1);
             assert_eq!((sigs[0].0, sigs[0].1), (position, SIG_HASH_ALL.to_u8()));
@@ -3408,7 +3582,7 @@ fn a_card_in_a_bundle_is_planned_signed_and_read_back() {
             (1, 1, None, u32::from(position))
         );
         let (r, out) = with_pskb(&doc, |s| pskb_reply(s, &doc, w)).expect("signed");
-        assert_eq!(r.signed, 1);
+        assert_eq!((r.signed, r.second), (1, u32::from(position)), "as signed");
         let text = unwrap(&out);
         let member = format!("\"{}\":{{\"schnorr\":\"", hex(signer));
         let at = text.find(&member).expect("the signer's member") + member.len();

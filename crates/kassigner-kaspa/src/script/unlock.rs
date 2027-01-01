@@ -221,6 +221,12 @@ mod tests {
             script_hash(&[at(0, &a), at(0, &b)], 2, &redeem, &mut out),
             Err(UnlockError::Signatures)
         );
+        // Two at one position with a third elsewhere: enough signatures, and
+        // still two for one key.
+        assert_eq!(
+            script_hash(&[at(0, &a), at(0, &b), at(1, &c)], 2, &redeem, &mut out),
+            Err(UnlockError::Signatures)
+        );
         let n = single_key(&a, 1, &mut out).unwrap();
         assert_eq!(n, SIGNATURE_PUSH_LEN);
         assert_eq!(&out[1..65], &a);

@@ -42,6 +42,27 @@ fn push_bounded(list: &mut Vec<Neighbor>, cand: Neighbor) {
     }
 }
 
+/// A horizontal and a vertical neighbour that may make a QR code with a
+/// capstone, and how unequal their distances from it are: 0 for equal.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct NeighborSet {
+    score: f32,
+    h_index: usize,
+    v_index: usize,
+}
+
+impl NeighborSet {
+    /// Whether this pair is ranked before `other`: the lower score, and for
+    /// equal scores the lower indices, so no two pairs tie.
+    fn before(&self, other: &Self) -> bool {
+        self.score
+            .total_cmp(&other.score)
+            .then(self.h_index.cmp(&other.h_index))
+            .then(self.v_index.cmp(&other.v_index))
+            .is_lt()
+    }
+}
+
 /// Return each pair Capstone indexes that are likely to be from a QR code
 /// Ordered from most symmetric to least symmetric
 pub fn find_and_rank_possible_neighbors(capstones: &[CapStone], idx: usize) -> Vec<(usize, usize)> {
@@ -49,11 +70,6 @@ pub fn find_and_rank_possible_neighbors(capstones: &[CapStone], idx: usize) -> V
 
     let (hlist, vlist) = find_possible_neighbors(capstones, idx);
     let mut res = Vec::new();
-    struct NeighborSet {
-        score: f32,
-        h_index: usize,
-        v_index: usize,
-    }
     /* Test each possible grouping */
     for hn in hlist {
         for vn in vlist.iter() {
@@ -74,12 +90,39 @@ pub fn find_and_rank_possible_neighbors(capstones: &[CapStone], idx: usize) -> V
         }
     }
 
-    res.sort_unstable_by(|a, b| {
-        (a.score)
-            .partial_cmp(&(b.score))
-            .expect("Neighbor distance should never cause a div by 0")
-    });
+    sort_flat(&mut res, NeighborSet::before);
     res.iter().map(|n| (n.h_index, n.v_index)).collect()
+}
+
+/// KASSIGNER: sort `items` by `before`, in place: a heap sort, two loops
+/// that call nothing deeper as the list grows. Upstream's `sort_unstable_by`
+/// calls itself, up to 20 deep for the full `MAX_NEIGHBORS` squared pairs in
+/// an unlucky order, and a picture made for it could use up the 24 KB of
+/// stack that two of the boards give the decoder.
+fn sort_flat<T>(items: &mut [T], mut before: impl FnMut(&T, &T) -> bool) {
+    let n = items.len();
+    // The first `n` steps build a heap, its last-ranked item on top; each
+    // later one moves the top past the heap's end and mends what is left.
+    for step in 0..2 * n {
+        let (mut parent, end) = if step < n {
+            (n - 1 - step, n)
+        } else {
+            let end = 2 * n - 1 - step;
+            items.swap(0, end);
+            (0, end)
+        };
+        loop {
+            let mut child = 2 * parent + 1;
+            if child + 1 < end && before(&items[child], &items[child + 1]) {
+                child += 1;
+            }
+            if child >= end || !before(&items[parent], &items[child]) {
+                break;
+            }
+            items.swap(parent, child);
+            parent = child;
+        }
+    }
 }
 
 fn find_possible_neighbors(capstones: &[CapStone], idx: usize) -> (Vec<Neighbor>, Vec<Neighbor>) {
@@ -136,6 +179,8 @@ mod tests {
 
     #[test]
     fn bounded_list_never_exceeds_the_cap() {
+        // As written in `MAX_NEIGHBORS`: the pairs ranked are its square.
+        assert_eq!(MAX_NEIGHBORS, 32);
         // Without the bound a list grows with the capstones.
         let mut l = Vec::new();
         for i in 0..10_000 {
@@ -184,6 +229,86 @@ mod tests {
         assert_eq!(l.len(), 5);
         for (i, e) in l.iter().enumerate() {
             assert_eq!(e.index, i);
+        }
+    }
+
+    /// Lists of `n` pairs whose scores come in the orders a sort may find
+    /// hard: shuffled, already in order, reversed, all equal, few values, and
+    /// rising then falling.
+    fn lists(n: usize) -> [Vec<NeighborSet>; 6] {
+        let mut st = 0x2545_F491u32;
+        let mut next = || {
+            st = st.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            st >> 12
+        };
+        let list = |score: &mut dyn FnMut(usize) -> u32| {
+            (0..n)
+                .map(|i| NeighborSet {
+                    score: score(i) as f32 / 4_194_304.0,
+                    // Pairs come out of the two lists in this order.
+                    h_index: i / 32,
+                    v_index: i % 32,
+                })
+                .collect()
+        };
+        [
+            list(&mut |_| next()),
+            list(&mut |i| i as u32),
+            list(&mut |i| (n - i) as u32),
+            list(&mut |_| 7),
+            list(&mut |i| (i * 5 % 7) as u32),
+            list(&mut |i| i.min(n - i) as u32),
+        ]
+    }
+
+    #[test]
+    fn pairs_are_ranked_by_score_and_ties_by_index() {
+        for n in [0, 1, 2, 3, 10, 21, 100, MAX_NEIGHBORS * MAX_NEIGHBORS] {
+            for (kind, list) in lists(n).into_iter().enumerate() {
+                let mut ranked = list.clone();
+                sort_flat(&mut ranked, NeighborSet::before);
+                // The same pairs, by an unrelated way: each one's place is
+                // the number of pairs ranked before it.
+                assert_eq!(ranked.len(), n);
+                for (place, pair) in ranked.iter().enumerate() {
+                    let earlier = list
+                        .iter()
+                        .filter(|o| {
+                            (o.score, o.h_index, o.v_index)
+                                < (pair.score, pair.h_index, pair.v_index)
+                        })
+                        .count();
+                    assert_eq!(place, earlier, "{n} pairs, kind {kind}");
+                }
+            }
+        }
+    }
+
+    /// The stack the sort uses does not grow with the pairs: read inside the
+    /// comparison, as the span of the addresses its local takes.
+    #[test]
+    fn ranking_more_pairs_goes_no_deeper() {
+        let span = |list: &[NeighborSet]| {
+            let mut list = list.to_vec();
+            let (mut low, mut high) = (usize::MAX, 0);
+            sort_flat(&mut list, |a, b| {
+                let here = 0u8;
+                let at = core::hint::black_box(&here) as *const u8 as usize;
+                low = low.min(at);
+                high = high.max(at);
+                a.before(b)
+            });
+            high - low
+        };
+        let few = lists(10);
+        let many = lists(MAX_NEIGHBORS * MAX_NEIGHBORS);
+        for (kind, (few, many)) in few.iter().zip(&many).enumerate() {
+            assert!(
+                span(many) <= span(few),
+                "kind {kind}: {} bytes for 1,024 pairs, {} for 10",
+                span(many),
+                span(few)
+            );
         }
     }
 }

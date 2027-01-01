@@ -7,11 +7,9 @@
 
 //! QR conformance.
 //!
-//! No module-by-module comparison with a reference encoder: two correct
-//! encoders can choose different masks, and a mask flips every data module,
-//! so that would measure mask agreement, not conformance. Compared instead:
-//! the mask-independent parts, and whether an independent decoder reads
-//! back what we encoded.
+//! Whether the vendored decoder reads back what we encoded, and how both
+//! behave at their edges. `standard.rs` has the rest: what we draw against a
+//! reference encoder, module by module, and damaged codes.
 
 use kassigner_qr::{
     byte_capacity, encode, encode_at, encode_numeric, numeric_capacity, select_version,
@@ -344,10 +342,11 @@ fn capacity_tables_agree_with_the_encoder() {
     );
 }
 
-/// A code reads at every module width from two pixels up: every version,
-/// drawn at every side from two to six pixels a module, each module as wide
-/// as its share of the side rounds to, as a panel draws it and a camera
-/// samples it, so some modules are a pixel wider than the rest.
+/// A code reads at every module width from two pixels to the most a frame of
+/// `MAX_SIDE` takes, at every version the decoder reads: to 6 pixels a
+/// module at every side, each module as wide as its share of the side rounds
+/// to, as a panel draws it and a camera samples it, so some modules are a
+/// pixel wider than the rest; from there in whole pixels.
 ///
 /// At some sides a finder pattern's centre gets the wide modules and its
 /// four one-module runs the narrow (2, 2, 8, 2, 2 at 2.4 pixels a module),
@@ -356,54 +355,114 @@ fn capacity_tables_agree_with_the_encoder() {
 /// module.
 #[test]
 fn a_code_reads_at_every_module_width() {
-    let mut scratch = Scratch::new();
-    let (mut missed, mut skipped) = (Vec::new(), Vec::new());
-    for version in 1..=MAX_VERSION {
-        let len = byte_capacity(version).unwrap();
-        // The version's full byte capacity, so `encode` picks this version.
-        let data: Vec<u8> = (0..len).map(|i| b'a' + (i % 26) as u8).collect();
-        let qr = encode(&data).unwrap();
-        let n = usize::from(qr.size);
-        assert_eq!(n, 17 + 4 * usize::from(version));
-        for side in 2 * n..=6 * n {
-            let per = side as f64 / n as f64;
-            if !finders_pass(n, side) {
-                skipped.push(format!("v{version} {side} px ({per:.2} a module)"));
-                assert!(
-                    per < 2.5,
-                    "v{version} {side} px: finders refused at {per:.2} a module"
-                );
-                continue;
-            }
-            // Four modules of white, and the code's modules spread over
-            // `side` pixels as the panel spreads them.
-            let quiet = (4 * side).div_ceil(n);
-            let w = side + 2 * quiet;
-            let mut px = vec![0xFFu8; w * w];
-            for y in 0..side {
-                for x in 0..side {
-                    if qr.get((x * n / side) as u8, (y * n / side) as u8) {
-                        px[(y + quiet) * w + x + quiet] = 0;
-                    }
-                }
-            }
-            let mut d = Decoder::new(&mut scratch);
-            let mut out = [0u8; 256];
-            match d.decode(w, w, 8, &mut px, &mut out) {
-                Ok(got) if out[..got.len] == data[..] => {}
-                other => missed.push(format!(
-                    "v{version} {side} px ({per:.2} a module): {other:?}"
-                )),
-            }
-        }
-    }
+    let missed: Vec<String> = std::thread::scope(|threads| {
+        let versions: Vec<_> = (1..=13)
+            .map(|version| threads.spawn(move || missed_widths(version)))
+            .collect();
+        versions
+            .into_iter()
+            .flat_map(|v| v.join().unwrap())
+            .collect()
+    });
     assert!(
         missed.is_empty(),
-        "{} missed, {} skipped as past the finder check:\n{}",
+        "{} missed:\n{}",
         missed.len(),
-        skipped.len(),
         missed.join("\n")
     );
+}
+
+/// The widths at which a code of `version` does not read.
+fn missed_widths(version: u8) -> Vec<String> {
+    use qrcode::{Color, EcLevel, QrCode, Version};
+    let n = 17 + 4 * usize::from(version);
+    // The version's full byte capacity. Past our encoder's versions, any
+    // length that takes most of the code, from the reference encoder.
+    let len = byte_capacity(version).unwrap_or(4 * usize::from(version) * usize::from(version) / 2);
+    let data: Vec<u8> = (0..len).map(|i| b'a' + (i % 26) as u8).collect();
+    let dark: Vec<bool> = if version <= MAX_VERSION {
+        let qr = encode_at(&data, version).unwrap();
+        (0..n * n)
+            .map(|i| qr.get((i % n) as u8, (i / n) as u8))
+            .collect()
+    } else {
+        let version = Version::Normal(version.into());
+        let code = QrCode::with_version(&data, version, EcLevel::L).unwrap();
+        let colors = code.to_colors();
+        colors.iter().map(|&c| c == Color::Dark).collect()
+    };
+
+    let mut scratch = Scratch::new();
+    let mut missed = Vec::new();
+    let whole = (7..).map(|per| per * n);
+    for side in (2 * n..=6 * n).chain(whole) {
+        let per = side as f64 / n as f64;
+        // Four modules of white, and the code's modules spread over `side`
+        // pixels as the panel spreads them.
+        let quiet = (4 * side).div_ceil(n);
+        let w = side + 2 * quiet;
+        if w > MAX_SIDE {
+            break;
+        }
+        if !finders_pass(n, side) {
+            assert!(
+                per < 2.5,
+                "v{version} {side} px: finders refused at {per:.2} a module"
+            );
+            continue;
+        }
+        let mut px = vec![0xFFu8; w * w];
+        for y in 0..side {
+            for x in 0..side {
+                if dark[y * n / side * n + x * n / side] {
+                    px[(y + quiet) * w + x + quiet] = 0;
+                }
+            }
+        }
+        let mut out = [0u8; 512];
+        match Decoder::new(&mut scratch).decode(w, w, 8, &mut px, &mut out) {
+            Ok(got) if out[..got.len] == data[..] => {}
+            other => missed.push(format!(
+                "v{version} {side} px ({per:.2} a module): {other:?}"
+            )),
+        }
+    }
+    missed
+}
+
+/// Three full version 9 codes, 4 pixels a module in a unit's 240 by 240,
+/// whose joined dark modules are more than the 5,000 pixels the decoder
+/// paints at once, and so are left in two colours. The change of colour is
+/// not an edge of the timing pattern: taken for one, the code counts as a
+/// larger version and does not read. Three of 9,000 such codes did not.
+#[test]
+fn a_dark_region_in_two_colours_is_still_one() {
+    let mut scratch = Scratch::new();
+    for seed in [46u32, 218, 2082] {
+        let mut state = seed.wrapping_mul(0x9E37_79B9) | 1;
+        let data: Vec<u8> = (0..230)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                state as u8
+            })
+            .collect();
+        let qr = encode_at(&data, 9).unwrap();
+        let mut px = vec![0xFFu8; 240 * 240];
+        for y in 0..212 {
+            for x in 0..212 {
+                if qr.get((x / 4) as u8, (y / 4) as u8) {
+                    px[(y + 14) * 240 + x + 14] = 0;
+                }
+            }
+        }
+        let mut out = [0u8; 512];
+        let got = Decoder::new(&mut scratch)
+            .decode(240, 240, 8, &mut px, &mut out)
+            .unwrap_or_else(|e| panic!("code {seed}: {e:?}"));
+        assert_eq!(&out[..got.len], &data[..], "code {seed}");
+    }
 }
 
 /// Whether the decoder's finder check (`rqrr`'s `detect.rs`) passes the
@@ -527,8 +586,10 @@ fn a_frame_of_impossible_sides_is_refused() {
         (64, 0),
         (65, 64),
         (64, 65),
-        (MAX_SIDE + 1, 1),
-        (1, MAX_SIDE + 1),
+        // One past 1,024. A frame wider than that is past the decoder's row
+        // accumulator, and it panics.
+        (1025, 1),
+        (1, 1025),
     ] {
         assert_eq!(
             d.decode(w, h, 8, &mut pixels, &mut out).err(),
@@ -541,6 +602,13 @@ fn a_frame_of_impossible_sides_is_refused() {
         Some(DecodeError::NotFound),
         "the frame itself is fine"
     );
+    for (w, h) in [(1024, 1), (1, 1024)] {
+        assert_eq!(
+            d.decode(w, h, 8, &mut pixels, &mut out).err(),
+            Some(DecodeError::NotFound),
+            "{w} by {h}, the most it takes"
+        );
+    }
 }
 
 /// Outside the matrix is light: a column past the right edge is not the

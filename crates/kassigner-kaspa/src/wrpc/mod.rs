@@ -5,7 +5,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! A node's wRPC: the four calls a spend makes, written and read.
+//! A node's wRPC: the calls a spend makes, written and read.
 //!
 //! Upstream: rusty-kaspa's wRPC (`rpc/wrpc/`), workflow-rpc 0.19.0's
 //! protocol (`src/messages.rs`) over the types of `rpc/core/src/model/`
@@ -19,6 +19,11 @@
 //! | `getFeeEstimate` | nothing | fee rates and expected seconds ([`FeeEstimate`]) |
 //! | `getUtxosByAddresses` | addresses | every coin they hold ([`Utxos`]); needs `--utxoindex` |
 //! | `submitTransaction` | a signed transaction | its id, or the node's refusal |
+//! | `getUtxosByCovenantIds` | covenant ids | the coins bound to them, by [`Page`]; needs `--utxoindex` and `--covenant-index` |
+//!
+//! The last is new in rusty-kaspa 2.3.0. An older node cannot read the request,
+//! and closes the connection rather than answer: [`ServerInfo::server_version`]
+//! says which it is.
 //!
 //! An app sends a [`request`] and [`read`]s the answer, matched by id.
 //! Borsh's request is an `Option<u64>` id, a one-byte op, the params. The
@@ -43,7 +48,8 @@
 mod borsh;
 pub(crate) mod json;
 // The request's writing, the message's reading, and what a reply holds: the
-// server's info and fees here, the coins in `utxos`.
+// server's info and fees in `reply`, the coins in `utxos` and `pages`.
+mod pages;
 mod reading;
 mod reply;
 mod utxos;
@@ -53,11 +59,12 @@ use core::fmt;
 
 use crate::address::{self, AddressError, Prefix, Version, MAX_ADDRESS_LEN};
 use crate::rpc::{self, RpcError, Shape, Sink};
-use crate::tx::{Outpoint, Transaction, TransactionId};
+use crate::tx::{Outpoint, ScriptPublicKey, Transaction, TransactionId};
 
 use borsh::Reader;
 use json::{At, Span, Unescaped};
 
+pub use pages::*;
 pub use reading::*;
 pub use reply::*;
 pub use utxos::*;
@@ -101,15 +108,17 @@ pub enum Call {
     GetFeeEstimate,
     GetUtxosByAddresses,
     SubmitTransaction,
+    GetUtxosByCovenantIds,
 }
 
 impl Call {
-    /// The four.
-    pub const ALL: [Call; 4] = [
+    /// The five.
+    pub const ALL: [Call; 5] = [
         Call::GetServerInfo,
         Call::GetFeeEstimate,
         Call::GetUtxosByAddresses,
         Call::SubmitTransaction,
+        Call::GetUtxosByCovenantIds,
     ];
 
     /// Its op, Borsh's name for it: the `RpcApiOps` discriminant.
@@ -119,6 +128,7 @@ impl Call {
             Call::GetFeeEstimate => 147,
             Call::GetUtxosByAddresses => 135,
             Call::SubmitTransaction => 125,
+            Call::GetUtxosByCovenantIds => 155,
         }
     }
 
@@ -129,15 +139,16 @@ impl Call {
             Call::GetFeeEstimate => "getFeeEstimate",
             Call::GetUtxosByAddresses => "getUtxosByAddresses",
             Call::SubmitTransaction => "submitTransaction",
+            Call::GetUtxosByCovenantIds => "getUtxosByCovenantIds",
         }
     }
 
-    /// The call an op names, if it is one of the four.
+    /// The call an op names, if it is one of the five.
     pub fn from_op(op: u8) -> Option<Call> {
         Call::ALL.into_iter().find(|c| c.op() == op)
     }
 
-    /// The call a method names, if it is one of the four.
+    /// The call a method names, if it is one of the five.
     pub fn from_method(method: &[u8]) -> Option<Call> {
         Call::ALL
             .into_iter()
@@ -150,7 +161,8 @@ impl Call {
 pub enum WrpcError {
     /// The caller's buffer cannot hold what is written.
     BufferTooSmall,
-    /// Something to write is longer than a `u32` length holds.
+    /// Something to write is longer than a `u32` length holds, or a request
+    /// asks for more than a node gives at once ([`MAX_PAGE`]).
     TooLong,
     /// An address does not decode: its place in the list, and why.
     Address { index: usize, error: AddressError },

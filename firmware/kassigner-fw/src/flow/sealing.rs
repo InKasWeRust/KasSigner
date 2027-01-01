@@ -62,6 +62,7 @@ impl<'b, const N: usize> Flow<'b, N> {
                 // The result goes back where the save began, whatever a
                 // refused overwrite set.
                 self.card_exit = self.save_back;
+                self.replace = false;
                 self.state = State::CardBusy(Job::Exists);
                 return Some(Command::Card(Job::Exists));
             }
@@ -147,6 +148,7 @@ impl<'b, const N: usize> Flow<'b, N> {
         );
         if !sealed(file) {
             self.drop_old_file();
+            self.replace = true;
             return self.named();
         }
         let why = match parse(file) {
@@ -285,7 +287,10 @@ impl<'b, const N: usize> Flow<'b, N> {
         self.first.clear();
         self.drop_old_file();
         match checked {
-            Ok(_) => return self.named(),
+            Ok(_) => {
+                self.replace = true;
+                return self.named();
+            }
             Err(OpenError::Authentication) => self.replace_failed(Outcome::Failed(
                 card::Error::Backup("Wrong password or damaged file"),
             )),
@@ -325,7 +330,8 @@ impl<'b, const N: usize> Flow<'b, N> {
     }
 
     /// The password, typed twice: the first OK only once it passes the
-    /// policy, the second only if it matches; a mismatch starts both again.
+    /// policy, the second only if it matches, which shows it before it is used
+    /// ([`Flow::on_use_typed`]); a mismatch starts both again.
     pub(super) fn on_backup_password(
         &mut self,
         event: Event<'_>,
@@ -336,7 +342,12 @@ impl<'b, const N: usize> Flow<'b, N> {
             return None;
         };
         let target = keyboard::target(self.scale, page, self.text_keys(), x, y)?;
-        if let keyboard::Target::Key(_) = target {
+        // "No match" goes with the first key that changes the screen. It comes
+        // with an empty line, where the others do nothing.
+        if let keyboard::Target::Key(
+            keyboard::Key::Char(_) | keyboard::Key::Space | keyboard::Key::Page,
+        ) = target
+        {
             self.mismatch = false;
         }
         match target {
@@ -350,9 +361,7 @@ impl<'b, const N: usize> Flow<'b, N> {
             }
             keyboard::Target::Key(keyboard::Key::Ok) => {
                 if self.typed.as_bytes() == self.first.as_bytes() {
-                    self.typed.clear();
-                    self.steps = None;
-                    self.state = State::BackupSealing { done: 0 };
+                    self.ask_typed(true);
                 } else {
                     self.typed.clear();
                     self.first.clear();
@@ -371,6 +380,13 @@ impl<'b, const N: usize> Flow<'b, N> {
             }
         }
         None
+    }
+
+    /// The password typed is the file's: seal on the next tick.
+    pub(super) fn start_sealing(&mut self) {
+        self.first = core::mem::take(&mut self.typed);
+        self.steps = None;
+        self.state = State::BackupSealing { done: 0 };
     }
 
     /// Seal the seed in use under the password, a tick at a time, then write
@@ -398,6 +414,7 @@ impl<'b, const N: usize> Flow<'b, N> {
             if rng.fill(&mut self.salt).is_err() || rng.fill(&mut self.nonce).is_err() {
                 return self.seal_failed(Refusal::NoEntropy);
             }
+            self.under_password = !self.first.is_empty();
             // Argon2id is one call, with nothing drawn during it: the bar
             // goes to half first, and the seal is the next tick's.
             if argon {
@@ -647,9 +664,10 @@ impl<'b, const N: usize> Flow<'b, N> {
         event: Event<'_>,
         armed: bool,
         held_since: Option<u64>,
+        pressed_at: Option<(u16, u16)>,
     ) -> Option<Command> {
         let at = |armed, held_since| State::BackupNoPassword { armed, held_since };
-        match self.hold(event, armed, held_since) {
+        match self.hold(event, armed, held_since, pressed_at) {
             Hold::Nothing => {}
             Hold::Cancel => self.state = State::KpubEncrypt,
             Hold::Home => self.leave_card(State::Home),
@@ -739,6 +757,7 @@ impl<'b, const N: usize> Flow<'b, N> {
             | State::BackupPassword { .. }
             | State::RestorePassword { .. }
             | State::OverwritePassword { .. }
+            | State::ReopenPassword { .. }
             | State::MessageType { .. }
             | State::BackupName { .. }
             | State::RawKey
@@ -794,9 +813,9 @@ impl<'b, const N: usize> Flow<'b, N> {
 
 /// Whether a file is sealed, by its first bytes: `KAS` and a layout byte
 /// below 0x20, a control byte that text rarely puts there. This firmware
-/// opens `\x03`, `\x04` and `\x06`; v1.0.5's `\x01` and `\x02`, and layouts
-/// to come, it does not, but they count as sealed. Text starting `KASPA` is
-/// not.
+/// opens `\x03`, `\x04` and `\x06`; `\x01` and `\x02`, of v1.0.4 and earlier,
+/// and layouts to come, it does not, but they count as sealed. Text starting
+/// `KASPA` is not.
 pub(super) fn sealed(file: &[u8]) -> bool {
     file.len() >= 4 && file[..3] == *b"KAS" && file[3] < 0x20
 }

@@ -300,3 +300,36 @@ fn der_integer(s: &[u8]) -> Option<&[u8]> {
     }
     Some(&rest[len..])
 }
+
+#[cfg(test)]
+mod der {
+    use super::der_signature;
+
+    /// **A length led by a zero is refused, as libsecp256k1 refuses it.** A
+    /// bundle's signature is at most 72 bytes and no long-form length fits
+    /// one, so this asks the reader itself: two 62-byte integers, 128 bytes,
+    /// under the shortest length and under one with a zero ahead.
+    #[test]
+    fn a_length_led_by_a_zero_is_refused() {
+        let mut body = [0x01u8; 128];
+        for at in [0, 64] {
+            body[at] = 0x02;
+            body[at + 1] = 62;
+        }
+        for (head, reads) in [
+            (&[0x30, 0x81, 0x80][..], true),
+            (&[0x30, 0x82, 0x00, 0x80], false),
+        ] {
+            let mut sig = [0u8; 132];
+            let n = head.len() + body.len();
+            sig[..head.len()].copy_from_slice(head);
+            sig[head.len()..n].copy_from_slice(&body);
+            assert_eq!(der_signature(&sig[..n]), reads, "{head:02x?}");
+            assert_eq!(
+                secp256k1::ecdsa::Signature::from_der(&sig[..n]).is_ok(),
+                reads,
+                "libsecp256k1, {head:02x?}"
+            );
+        }
+    }
+}

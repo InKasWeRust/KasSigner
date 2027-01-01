@@ -45,11 +45,25 @@ pub fn core0() -> (usize, usize) {
     (bottom, top)
 }
 
-/// What a panic's zeros must reach, `top` exclusive: every static, core 1's
+/// What a wipe's zeros must reach, `top` exclusive: every static, core 1's
 /// stack among them, and the main stack, last in RAM.
 fn statics_and_stack() -> (usize, usize) {
     let bottom = core::ptr::addr_of!(_data_start) as usize;
     (bottom, core0().1)
+}
+
+/// Write the data cache back over every static and both stacks, in its
+/// 64-byte lines, so the zeros of a wipe are in memory: for the panic's wipe,
+/// and for the signer after each scrub. It drops nothing, so the stacks may
+/// be in use. Whether it completed.
+///
+/// Inlined, so at a panic it adds no frame to [`halt_here`]'s.
+#[inline(always)]
+pub fn write_back() -> bool {
+    let (bottom, top) = statics_and_stack();
+    let from = bottom & !63;
+    let to = top.next_multiple_of(64);
+    crate::soc::cache::writeback(from as u32, (to - from) as u32)
 }
 
 /// Core 1's stack bounds once the unit has started it; zero before.
@@ -144,8 +158,40 @@ fn clear_also() -> usize {
 /// `None`, and nothing read, unless the range is inside [`core0`] or
 /// [`core1`].
 pub fn find(from: usize, to: usize, needle: &[u8], each: impl FnMut(usize)) -> Option<u32> {
+    on_a_stack(from, to).then(|| scan(from, to, needle, each))
+}
+
+/// Whether `from..to` is inside [`core0`] or [`core1`].
+fn on_a_stack(from: usize, to: usize) -> bool {
     let inside = |(bottom, top): (usize, usize)| bottom <= from && from <= to && to <= top;
-    (inside(core0()) || core1().is_some_and(inside)).then(|| scan(from, to, needle, each))
+    inside(core0()) || core1().is_some_and(inside)
+}
+
+/// From an address in L2MEM to the same byte with no cache between: ESP-IDF
+/// v6.1's `SOC_NON_CACHEABLE_OFFSET_SRAM` (`soc.h`), one for every revision,
+/// which its DMA drivers use (`gdma_link.c`). Our program may read there on
+/// both: the bootloader's PMA entries (`cpu_region_protect.c`) forbid only
+/// what is above `0x8FFC_0000`, past both builds' RAM, and esp-hal's PMP
+/// entries name only the cached addresses.
+#[cfg(feature = "wipe-probe")]
+pub(crate) const UNCACHED_OFFSET: usize = 0x4000_0000;
+
+/// [`find`] in memory itself, past the data cache, for the wipe probe: a zero
+/// that is only in the cache does not hide what memory still has. The
+/// addresses handed to `each` are the stack's own. It reads, and neither
+/// writes the cache back nor drops a line of it.
+#[cfg(feature = "wipe-probe")]
+pub fn find_in_memory(
+    from: usize,
+    to: usize,
+    needle: &[u8],
+    mut each: impl FnMut(usize),
+) -> Option<u32> {
+    on_a_stack(from, to).then(|| {
+        scan(from + UNCACHED_OFFSET, to + UNCACHED_OFFSET, needle, |at| {
+            each(at - UNCACHED_OFFSET);
+        })
+    })
 }
 
 /// Drop the data cache's lines over `from..to`, so the panic probe reads
@@ -188,14 +234,16 @@ pub fn find_in_cleared(needle: &[u8], mut each: impl FnMut(usize)) -> u32 {
 }
 
 /// Bytes not zero in `from..to`, for the panic probe to check the buffers
-/// the board's `quiesce` clears: the board names them, its own statics and
-/// allocations, mapped while the unit runs.
-#[cfg(feature = "panic-probe")]
+/// the board's `quiesce` clears, and the wipe probe the decode worker's:
+/// statics and allocations of this crate, which names them, mapped while the
+/// unit runs, the statics at [`UNCACHED_OFFSET`] too.
+#[cfg(any(feature = "panic-probe", feature = "wipe-probe"))]
 pub(crate) fn set_in(from: usize, to: usize) -> usize {
     (from..to)
         .filter(|&at| {
-            // SAFETY: inside one of the board's own buffers, as the board's
-            // probe hook names them; volatile byte reads, never a write.
+            // SAFETY: inside one of this crate's own buffers, as its probe
+            // hooks name them, by its own address or its uncached one;
+            // volatile byte reads, never a write.
             unsafe { core::ptr::read_volatile(at as *const u8) != 0 }
         })
         .count()
@@ -220,11 +268,12 @@ fn scan(from: usize, to: usize, needle: &[u8], mut each: impl FnMut(usize)) -> u
     let mut found = 0;
     let mut at = from;
     while at + needle.len() <= to {
-        // SAFETY: inside a range the four callers above checked or were
-        // lent (a stack of this unit, the decode image, a buffer lent to
-        // `clear_on_panic`, the caller's own allocation), all mapped while
-        // the unit runs. Volatile byte reads, never a write: the memory's
-        // bytes, initialised or not, which is what a probe asks about.
+        // SAFETY: inside a range the callers above checked or were lent (a
+        // stack of this unit, by its own addresses or its uncached ones, the
+        // decode image, a buffer lent to `clear_on_panic`, the caller's own
+        // allocation), all mapped while the unit runs. Volatile byte reads,
+        // never a write: the memory's bytes, initialised or not, which is
+        // what a probe asks about.
         let same = needle
             .iter()
             .enumerate()
@@ -273,8 +322,10 @@ const PAD: usize = 512;
 ///
 /// # What is not
 ///
-/// The heap (PSRAM, which should hold no secret) but for the buffers lent
-/// to [`clear_on_panic`]; statics but for those `quiesce` clears.
+/// The heap (PSRAM) but for the buffers lent to [`clear_on_panic`]: a panic
+/// inside Argon2id leaves its blocks, worked from a backup's password, until
+/// the watchdog's reset and the boot's clear ([`crate::psram`]). Statics but
+/// for those `quiesce` clears.
 ///
 /// # Order
 ///
@@ -358,12 +409,8 @@ fn halt_here(pad: &[u8; PAD], floor_margin: usize, quiesce: fn(), report: fn(usi
     // The buffers lent to `clear_on_panic`, before `quiesce`, as the stacks.
     let _ = clear_also();
     quiesce();
-    // The cache written back over the statics and both stacks, in its
-    // 64-byte lines.
-    let (bottom, top) = statics_and_stack();
-    let from = bottom & !63;
-    let to = top.next_multiple_of(64);
-    crate::soc::cache::writeback(from as u32, (to - from) as u32);
+    // The cache written back over the statics and both stacks.
+    let _ = write_back();
     report(cleared);
     loop {
         core::hint::spin_loop();

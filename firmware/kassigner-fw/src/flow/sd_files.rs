@@ -120,15 +120,15 @@ impl<'b, const N: usize> Flow<'b, N> {
         &mut self,
         event: Event<'_>,
         page: usize,
-        armed: bool,
-        held_since: Option<u64>,
+        (armed, held_since): (bool, Option<u64>),
+        pressed_at: Option<(u16, u16)>,
     ) -> Option<Command> {
         let at = |armed, held_since| State::RestoreDelete {
             page,
             armed,
             held_since,
         };
-        match self.hold(event, armed, held_since) {
+        match self.hold(event, armed, held_since, pressed_at) {
             Hold::Nothing => {}
             Hold::Cancel => self.state = State::RestoreList { page },
             Hold::Home => self.state = State::Home,
@@ -397,7 +397,11 @@ impl<'b, const N: usize> Flow<'b, N> {
         if let Err(why) = self.set_kpub(key) {
             return self.refuse(why);
         }
-        self.kpub_key = KpubKey::Single;
+        self.kpub_key = if self.cosigner_file() {
+            KpubKey::Cosigner
+        } else {
+            KpubKey::Single
+        };
         self.kpub_exit = State::RestoreList { page: 0 };
         self.state = State::KpubFormat;
     }

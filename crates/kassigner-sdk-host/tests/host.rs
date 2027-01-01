@@ -388,6 +388,46 @@ fn a_text_is_planned_as_the_sdk_plans_it() {
     }
 }
 
+/// **A text a unit's scanner would take for something else goes in a frame**,
+/// whole and in one code: one beginning as a request does, or shaped as a
+/// v1.0.7 frame, its third character counting what follows. Any other short
+/// text stays bare.
+#[test]
+fn a_text_the_scanner_would_misread_goes_in_a_frame() {
+    use kassigner_protocol::frame::{self, Format};
+    let p = profile();
+    for text in [
+        "KSPT is the format I sign for",
+        "PSKB",
+        "01 I own the address ending 8f3k2qz",
+    ] {
+        let c = message_codes(text, &p).unwrap();
+        assert_eq!((c.frames(), c.bare()), (1, false), "{text}");
+        let code = c.bytes(0).unwrap();
+        let f = frame::parse(&code, 64).unwrap();
+        assert_eq!((f.format, f.index, f.total), (Format::Opaque, 0, 1));
+        assert_eq!(f.fragment, text.as_bytes());
+        c.matrix(0).expect("one code");
+    }
+    // 134 bytes, all a version 6 code holds, which any other text of that
+    // length goes in bare: with a frame's header it takes a version 7 code,
+    // and the plan says so.
+    let longest = format!("KSPT{}", "x".repeat(130));
+    let c = message_codes(&longest, &p).unwrap();
+    assert_eq!((c.frames(), c.bare(), c.version()), (1, false, 7));
+    assert_eq!(c.matrix(0).unwrap().size, 17 + 4 * 7);
+    for text in [
+        "I own KSPT",
+        "kspt",
+        "01 I own the address ending 8f3k2q",
+        "10 I own the address ending 8f3k2qz",
+    ] {
+        let c = message_codes(text, &p).unwrap();
+        assert!(c.bare(), "{text}");
+        assert_eq!(c.bytes(0).unwrap(), text.as_bytes());
+    }
+}
+
 /// **An envelope past the longest a bundle call takes is refused by name**
 /// in every call, before anything is read of it; one at the limit is read
 /// and refused for what it is.
@@ -1566,4 +1606,159 @@ fn a_group_of_one_key_pays_its_key() {
         .unwrap()
         .one_of_one_address(0, RECEIVE, 0)
         .is_err());
+}
+
+/// The builder's three builds of `b`, at the minimum rate.
+fn builds(b: &RequestBuilder) -> [Result<kassigner_sdk_host::request::Request, Fault>; 3] {
+    let (p, rates) = (profile(), Rates::mainnet());
+    [
+        b.build(100, &rates, &p),
+        b.build_bundle(100, &rates, &p),
+        b.build_safe_json(100, &rates, &p),
+    ]
+}
+
+/// A coin with its entry, which a bundle and the safe JSON need.
+fn entered(n: u8, amount: u64) -> Coin {
+    Coin::with_entry(&hex(&[n; 32]), u32::from(n), amount, 1, false).unwrap()
+}
+
+/// **A payment and a sweep on one builder are refused**, whichever came
+/// first, in every build: the sweep would take everything and the payment
+/// would be left out. A change beside a sweep is allowed, and not used.
+#[test]
+fn a_payment_and_a_sweep_on_one_builder_are_refused() {
+    let a = Account::from_kpub(ABANDON12_KPUB44).unwrap();
+    let to = a.address(RECEIVE, 3).unwrap();
+    let mut spend = RequestBuilder::new();
+    spend.spend_account(&a, RECEIVE, 0, &entered(1, 10 * KAS));
+    let refused = Fault("PaymentAndSweep".to_string());
+
+    let mut paid_first = spend.clone();
+    paid_first.pay_account(&a, 7, 3 * KAS).unwrap();
+    paid_first.sweep_to(&to).unwrap();
+    let mut swept_first = spend.clone();
+    swept_first.sweep_to_account(&a, RECEIVE, 3).unwrap();
+    swept_first.pay_script(&a.script(RECEIVE, 7).unwrap(), 3 * KAS);
+    for b in [paid_first, swept_first] {
+        for built in builds(&b) {
+            assert_eq!(built.unwrap_err(), refused);
+        }
+    }
+
+    let mut plain = spend.clone();
+    plain.sweep_to(&to).unwrap();
+    let mut with_change = plain.clone();
+    with_change.change_to_account(&a, CHANGE, 0);
+    assert_eq!(
+        builds(&with_change).map(Result::unwrap),
+        builds(&plain).map(Result::unwrap)
+    );
+}
+
+/// **An output script of no standard form is refused by every build**, by
+/// its place, before its value: a unit and a node refuse such an output. An
+/// ECDSA key's script is a standard form, and is paid.
+#[test]
+fn an_output_script_of_no_standard_form_is_refused() {
+    let a = Account::from_kpub(ABANDON12_KPUB44).unwrap();
+    let builder = |script: &[u8]| {
+        let mut b = RequestBuilder::new();
+        b.spend_account(&a, RECEIVE, 0, &entered(1, 10 * KAS));
+        b.pay_account(&a, 7, KAS).unwrap();
+        b.pay_script(script, 5 * KAS);
+        b.change_to_account(&a, CHANGE, 0);
+        b
+    };
+    for script in [&[0u8; 34][..], &[], &[0x51], &[0x51; 600]] {
+        for built in builds(&builder(script)) {
+            assert_eq!(
+                built.unwrap_err(),
+                Fault("NotStandard { output: 1 }".to_string()),
+                "{} bytes",
+                script.len()
+            );
+        }
+    }
+    let mut ecdsa = [0x02u8; 35];
+    ecdsa[0] = 33;
+    ecdsa[34] = 0xab;
+    for built in builds(&builder(&ecdsa)) {
+        built.expect("an ECDSA key is paid");
+    }
+}
+
+/// **A summary gives no address for an output under a script version other
+/// than 0**, as a KSPT and as a bundle: the address is the version 0
+/// script's, which such an output does not pay.
+#[test]
+fn a_summary_gives_no_address_under_another_script_version() {
+    use kassigner_sdk_host::bundle::bundle_summary;
+    let a = Account::from_kpub(ABANDON12_KPUB44).unwrap();
+    let p = profile();
+    let to = a.address(RECEIVE, 3).unwrap();
+    let script = a.script(RECEIVE, 3).unwrap();
+    let mut b = RequestBuilder::new();
+    b.spend_account(&a, RECEIVE, 0, &entered(1, 10 * KAS));
+    b.sweep_to(&to).unwrap();
+    let [kspt, bundle, _] = builds(&b).map(|r| r.unwrap().bytes);
+    assert_eq!(
+        summary(&kspt, &p).unwrap().outputs[0].address.as_ref(),
+        Some(&to)
+    );
+    assert_eq!(
+        bundle_summary(&bundle, &p).unwrap().outputs[0]
+            .address
+            .as_ref(),
+        Some(&to)
+    );
+
+    // The version is the two bytes before the script's length.
+    let at = kspt.windows(34).position(|w| w == script).unwrap();
+    let mut other = kspt.clone();
+    assert_eq!(other[at - 3..at], [0, 0, 34]);
+    other[at - 3] = 1;
+    let read = &summary(&other, &p).unwrap().outputs[0];
+    assert_eq!(
+        kassigner_protocol::kspt::parse(&other, p.inner())
+            .unwrap()
+            .outputs()
+            .next()
+            .unwrap()
+            .spk_version,
+        1
+    );
+    assert_eq!((&read.address, &read.script), (&None, &script));
+
+    // In a bundle, hex in the document, the document hex in the envelope.
+    let written = |version: &str| hex(format!("{version}{}", hex(&script)).as_bytes());
+    let text = String::from_utf8(bundle).unwrap();
+    assert_eq!(text.matches(&written("0000")).count(), 1);
+    let other = text.replace(&written("0000"), &written("0001"));
+    let read = &bundle_summary(other.as_bytes(), &p).unwrap().outputs[0];
+    assert_eq!((&read.address, &read.script), (&None, &script));
+}
+
+/// **A change the fee leaves as dust goes to the fee**: the change covers
+/// the fee with 1,000 sompi over, and no output is written for them.
+#[test]
+fn a_change_left_as_dust_goes_to_the_fee() {
+    let a = Account::from_kpub(ABANDON12_KPUB44).unwrap();
+    let have = 3 * 400_000;
+    let pay = |amount: u64| {
+        let mut b = RequestBuilder::new();
+        for n in 1..=3 {
+            b.spend_account(&a, RECEIVE, 0, &coin(n, 400_000));
+        }
+        b.pay_account(&a, 7, amount).unwrap();
+        b.change_to_account(&a, CHANGE, 0);
+        b.build(100, &Rates::mainnet(), &profile()).unwrap()
+    };
+    let kept = pay(600_000);
+    assert_eq!(kept.change, Some(have - 600_000 - kept.fee));
+    let dust = pay(have - kept.fee - 1_000);
+    assert_eq!((dust.change, dust.fee), (None, kept.fee + 1_000));
+    assert_eq!(dust.mass, kept.mass);
+    let s = summary(&dust.bytes, &profile()).unwrap();
+    assert_eq!((s.outputs.len(), s.fee()), (1, dust.fee));
 }

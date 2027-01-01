@@ -101,6 +101,47 @@ diff -ruN a/esp-hal/src/clock/mod.rs b/esp-hal/src/clock/mod.rs
              esp32p4 => Self::_400MHz,
              esp32s31 => Self::_320MHz,
              _ => Self::_240MHz,
+diff -ruN a/esp-hal/src/dma/mod.rs b/esp-hal/src/dma/mod.rs
+--- a/esp-hal/src/dma/mod.rs
++++ b/esp-hal/src/dma/mod.rs
+@@ -661,8 +661,17 @@
+     UnsupportedMemoryRegion,
+     /// Invalid DMA chunk size.
+     InvalidChunkSize,
++    /// KASSIGNER: the channel was started and gave neither bytes nor a flag
++    /// within `START_LIMIT`.
++    #[cfg(esp32p4)]
++    Timeout,
+ }
+ 
++/// KASSIGNER: the P4's limit in time for a started TX channel to have its
++/// first bytes.
++#[cfg(esp32p4)]
++const START_LIMIT: crate::time::Duration = crate::time::Duration::from_millis(100);
++
+ impl From<DmaBufError> for DmaError {
+     fn from(error: DmaBufError) -> Self {
+         // FIXME: use nested errors
+@@ -1344,7 +1353,18 @@
+ 
+     pub(crate) fn start_transfer(&mut self) -> Result<(), DmaError> {
+         self.tx_impl.start();
+-        while self.tx_impl.is_fifo_empty() && self.pending_out_interrupts().is_empty() {}
++        #[cfg(esp32p4)]
++        let start = crate::time::Instant::now();
++        while self.tx_impl.is_fifo_empty() && self.pending_out_interrupts().is_empty() {
++            // KASSIGNER: on the P4, not for ever. The caller gets its buffer
++            // back with the error, so the channel must be done with it.
++            #[cfg(esp32p4)]
++            if start.elapsed() > START_LIMIT {
++                self.tx_impl.stop();
++                self.tx_impl.reset();
++                return Err(DmaError::Timeout);
++            }
++        }
+ 
+         if self
+             .pending_out_interrupts()
 diff -ruN a/esp-hal/src/lib.rs b/esp-hal/src/lib.rs
 --- a/esp-hal/src/lib.rs
 +++ b/esp-hal/src/lib.rs
@@ -114,6 +155,209 @@ diff -ruN a/esp-hal/src/lib.rs b/esp-hal/src/lib.rs
 +/// false in a v3 build. For the board crate, whose checks follow the same
 +/// switch.
 +pub const KASSIGNER_ECO2: bool = cfg!(kassigner_eco2);
+diff -ruN a/esp-hal/src/sdmmc/mod.rs b/esp-hal/src/sdmmc/mod.rs
+--- a/esp-hal/src/sdmmc/mod.rs
++++ b/esp-hal/src/sdmmc/mod.rs
+@@ -356,6 +356,14 @@
+ 
+ /// Spin-poll bound for self-clearing hardware bits.
+ const POLL_LIMIT: u32 = 1_000_000;
++/// KASSIGNER: the P4's limit in time for each of the controller's own steps
++/// (a command taken, its answer, a reset bit): how long a count of tries
++/// lasts is not known. The slowest, a long answer at 400 kHz, takes under a
++/// millisecond.
++const STEP_LIMIT: Duration = Duration::from_millis(100);
++/// KASSIGNER: the longest a good card stays busy after a block written to
++/// it, an SDXC card's (SD Physical Layer specification, 4.6.2.2).
++const CARD_BUSY: Duration = Duration::from_millis(500);
+ 
+ // `rintsts` event bits (see `sdmmc_ll.h` `SDMMC_LL_EVENT_*`).
+ const EVT_RESP_ERR: u32 = 1 << 1;
+@@ -574,6 +582,45 @@
+         wait_command_accepted()
+     }
+ 
++    /// KASSIGNER: makes the host usable again after a wait was cut. The
++    /// controller can still be in the transfer, and the next command would
++    /// wait behind it, so all of it is reset, as Linux's `dw_mci_reset` does.
++    ///
++    /// The reset takes the card's clock away, and a busy card lets go of DAT0
++    /// only on a clock edge (SD specification, 4.4). So the clock comes back
++    /// here: without waiting for the card, not stopped while idle, and at the
++    /// slowest divider, which suits a card in any state. The next operation
++    /// sets the slot's own again.
++    fn reset_after_timeout(&mut self, slot: SlotId) {
++        let r = SDHOST::regs();
++        disable_idmac();
++        SdHostController::reset_engine();
++        // SAFETY, for every block here: writes to the SD host's own registers,
++        // each value inside its field. The caller holds the engine, so no
++        // other transfer is using them, and the DMA is off.
++        r.rintsts()
++            .write(|w| unsafe { w.bits(!(EVT_IO_SLOT0 | EVT_IO_SLOT1)) });
++        r.idsts().write(|w| unsafe { w.bits(0xFFFF_FFFF) });
++
++        let bit = 1 << slot.index();
++        r.clkdiv().modify(|_, w| unsafe {
++            w.clk_divider0().bits(0xFF);
++            w.clk_divider1().bits(0xFF)
++        });
++        r.clkena().modify(|rd, w| unsafe {
++            w.cclk_enable().bits(rd.cclk_enable().bits() | bit);
++            w.lp_enable().bits(rd.lp_enable().bits() & !bit)
++        });
++        r.cmdarg().write(|w| unsafe { w.bits(0) });
++        r.cmd().write(|w| unsafe {
++            w.update_clock_registers_only().set_bit();
++            w.card_number().bits(slot.index());
++            w.start_cmd().set_bit()
++        });
++        let _ = wait_command_accepted();
++        self.active_slot = None;
++    }
++
+     fn send_init_sequence(&mut self, slot: SlotId) -> Result<(), Error> {
+         let r = SDHOST::regs();
+         r.rintsts().write(|w| unsafe { w.bits(EVT_CMD_DONE) });
+@@ -654,7 +701,7 @@
+         let auto_stop = needs_auto_stop(index, block_count);
+         self.issue_data_command(slot, index, arg, write, auto_stop)?;
+ 
+-        let result = run_data_phase(&mut t, ring, write, auto_stop);
++        let result = run_data_phase(&mut t, ring, write, auto_stop, block_count);
+ 
+         disable_idmac();
+         r.rintsts().write(|w| unsafe { w.bits(0xFFFF_FFFF) });
+@@ -979,8 +1026,14 @@
+     f: impl FnOnce(&mut EngineSession) -> Result<R, Error>,
+ ) -> Result<R, BlockingError> {
+     let mut session = ENGINE.try_lock().map_err(|_| BlockingError::Busy)?;
+-    session.select_and_apply(slot).map_err(BlockingError::Op)?;
+-    f(&mut session).map_err(BlockingError::Op)
++    let result = session
++        .select_and_apply(slot)
++        .and_then(|()| f(&mut session));
++    // KASSIGNER: a wait was cut, wherever it was.
++    if cfg!(esp32p4) && matches!(result, Err(Error::Timeout)) {
++        session.reset_after_timeout(slot);
++    }
++    result.map_err(BlockingError::Op)
+ }
+ 
+ async fn lock_engine(slot: SlotId) -> Result<MutexGuard<'static, RawMutex, EngineSession>, Error> {
+@@ -1304,7 +1357,7 @@
+         // dividers from. The clock setup must precede `reset_engine` because
+         // the module clock drives the FIFO reset.
+         chip_specific::set_module_clock(config.clock_source, config.module_div);
+-        this.reset_engine();
++        Self::reset_engine();
+ 
+         SETTINGS.with(|s| s.module = config);
+         let r = SDHOST::regs();
+@@ -1319,7 +1372,7 @@
+     }
+ 
+     /// Resets the controller, FIFO and DMA blocks, waiting for self-clear.
+-    fn reset_engine(&self) {
++    fn reset_engine() {
+         let r = SDHOST::regs();
+         r.ctrl().modify(|_, w| {
+             w.controller_reset().set_bit();
+@@ -1999,6 +2052,10 @@
+ 
+ /// Spins up to `POLL_LIMIT` times until `ready` holds, else times out.
+ fn poll_until(mut ready: impl FnMut() -> bool) -> Result<(), Error> {
++    // KASSIGNER: by the clock on the P4.
++    if cfg!(esp32p4) {
++        return poll_until_timeout(STEP_LIMIT, ready);
++    }
+     for _ in 0..POLL_LIMIT {
+         if ready() {
+             return Ok(());
+@@ -2015,11 +2072,21 @@
+         }
+     }
+     Ok(())
++}
++
++/// KASSIGNER: waits for the card, not the controller: on the P4, twice what a
++/// good one may take.
++fn poll_card(ready: impl FnMut() -> bool) -> Result<(), Error> {
++    if cfg!(esp32p4) {
++        return poll_until_timeout(CARD_BUSY * 2, ready);
++    }
++    poll_until(ready)
+ }
+ 
+ /// Spins until the CIU accepts the command (`start_cmd` self-clears).
+ fn wait_command_accepted() -> Result<(), Error> {
+     let r = SDHOST::regs();
++    let start = Instant::now();
+     for _ in 0..POLL_LIMIT {
+         if !r.cmd().read().start_cmd().bit_is_set() {
+             return Ok(());
+@@ -2030,6 +2097,10 @@
+             r.rintsts().write(|w| unsafe { w.bits(HW_LOCKED) });
+             return Err(Error::Timeout);
+         }
++        // KASSIGNER: by the clock too on the P4.
++        if cfg!(esp32p4) && start.elapsed() > STEP_LIMIT {
++            return Err(Error::Timeout);
++        }
+     }
+     Err(Error::Timeout)
+ }
+@@ -2162,7 +2233,7 @@
+ 
+ /// Polls DAT0 until the card releases the busy signal.
+ fn wait_busy_cleared() -> Result<(), Error> {
+-    poll_until(|| !SDHOST::regs().status().read().data_busy().bit_is_set())
++    poll_card(|| !SDHOST::regs().status().read().data_busy().bit_is_set())
+ }
+ 
+ /// Validates a buffer address for the SDMMC IDMAC and returns its DMA pointer.
+@@ -2198,6 +2269,7 @@
+     mut ring: DmaAlignedMut<'_, [Desc; RING_LEN]>,
+     write: bool,
+     auto_stop: bool,
++    block_count: u32,
+ ) -> Result<(), Error> {
+     let r = SDHOST::regs();
+     let consume = EVT_CMD_DONE | EVT_RTO | EVT_RCRC | EVT_RESP_ERR | EVT_HLE;
+@@ -2217,6 +2289,14 @@
+     // FIFO starvation is terminated by the controller's data timeout
+     // (DRTO/HTO), and a DMA fault by IDMAC FBE/DU, so the loop can only spin
+     // while the transfer is genuinely making progress.
++    //
++    // KASSIGNER: except for a card that stays busy between two blocks of a
++    // write, for which the controller has no timeout. So on the P4 the loop
++    // has a limit: the longest busy after every block, and one more for the
++    // data, which also leaves a lone read's DRTO (0.84 s at 20 MHz) to come
++    // first.
++    let limit = CARD_BUSY * (block_count + 1);
++    let start = Instant::now();
+     let data_err = EVT_DCRC | EVT_DTO | EVT_HTO | EVT_SBE | EVT_EBE | EVT_FRUN;
+     loop {
+         let sts = r.rintsts().read().bits();
+@@ -2237,6 +2317,9 @@
+         if sts & EVT_DATA_OVER != 0 {
+             break;
+         }
++        if cfg!(esp32p4) && start.elapsed() > limit {
++            return Err(Error::Timeout);
++        }
+     }
+ 
+     // Open-ended memory multi-block transfers append an auto-stop (CMD12);
+@@ -2245,7 +2328,7 @@
+     // silently ignored. SDIO CMD53 sends no CMD12, so there is nothing to wait
+     // for.
+     if auto_stop {
+-        poll_until(|| r.rintsts().read().bits() & EVT_ACD != 0)?;
++        poll_card(|| r.rintsts().read().bits() & EVT_ACD != 0)?;
+     }
+     if write {
+         wait_busy_cleared()?;
 diff -ruN a/esp-hal/src/soc/esp32p4/clocks.rs b/esp-hal/src/soc/esp32p4/clocks.rs
 --- a/esp-hal/src/soc/esp32p4/clocks.rs
 +++ b/esp-hal/src/soc/esp32p4/clocks.rs

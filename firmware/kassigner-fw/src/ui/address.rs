@@ -136,7 +136,8 @@ pub fn key_title<'a>(
 /// Bytes the longest account path takes, `m/44'/111111'/99999'`.
 pub const ACCOUNT_PATH_MAX: usize = 20;
 
-/// Where Kaspa key is, and every single-key account under it.
+/// Where Kaspa key is, and every `44'` account under it: not KCC-3's
+/// (`m/22'`), which are single-key too.
 pub const KASPA_PATH: &str = "m/44'/111111'";
 
 /// An account key's path, as `m/44'/111111'/3'`: Account key's question

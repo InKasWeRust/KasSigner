@@ -200,8 +200,13 @@ impl<'b, const N: usize> Flow<'b, N> {
 
     /// Show a new seed's words, one at a time.
     pub(super) fn show_new_words(&mut self, m: Mnemonic, after: AfterWords) {
-        self.word_count = m.len();
         self.pending = Some(m);
+        self.show_pending_words(after);
+    }
+
+    /// The same for a seed already waiting in [`Flow::pending`].
+    pub(super) fn show_pending_words(&mut self, after: AfterWords) {
+        self.word_count = self.pending.as_ref().map_or(0, Mnemonic::len);
         self.after_words = after;
         self.made_later = false;
         self.state = State::ShowWords { pos: 0 };
@@ -225,6 +230,7 @@ impl<'b, const N: usize> Flow<'b, N> {
                 (true, _) => State::Home,
                 (false, AfterWords::Passphrase) => seed_tools(CountFor::Dice),
                 (false, AfterWords::Store) => seed_tools(CountFor::Bip85),
+                (false, AfterWords::LastWord) => seed_tools(CountFor::Words(WordsFor::LastWord)),
                 (false, AfterWords::NewSeed) => State::Menu {
                     menu: MenuId::SeedTools,
                     page: 0,

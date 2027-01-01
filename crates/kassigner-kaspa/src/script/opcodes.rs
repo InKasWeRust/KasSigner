@@ -7,7 +7,7 @@
 
 // The opcode table of rusty-kaspa 2607c4629fe3eddad4e957247c6955358fc96e04
 // (v2.3.0), crypto/txscript/src/opcodes/mod.rs: names and encoded sizes, no
-// semantics, so the device can show what it signs.
+// semantics. The sizes are how a script is walked; no unit shows the names.
 //
 // Checked in tests/upstream.rs: `opcode_table_matches_upstream` samples the
 // names, `opcode_lengths_match_upstream` every length. If the pin moves,
